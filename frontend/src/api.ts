@@ -137,19 +137,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ source_dir: sourceDir }),
     }),
-  compilePreview: (architectureId: string, harness: HarnessType) =>
-    request<CompilationResult>(`/blueprints/${architectureId}/compile/${harness}`),
-  compilePreviewInline: (blueprint: AgentArchitecture, harness: HarnessType) =>
+  compilePreview: (
+    architectureId: string,
+    harness: HarnessType,
+    skipGlobalMcpDuplicates = true
+  ) =>
+    request<CompilationResult>(
+      `/blueprints/${architectureId}/compile/${harness}?skip_global_mcp_duplicates=${skipGlobalMcpDuplicates}`
+    ),
+  compilePreviewInline: (
+    blueprint: AgentArchitecture,
+    harness: HarnessType,
+    skipGlobalMcpDuplicates = true
+  ) =>
     request<CompilationResult>("/blueprints/compile-preview", {
       method: "POST",
-      body: JSON.stringify({ blueprint, harness }),
+      body: JSON.stringify({
+        blueprint,
+        harness,
+        skip_global_mcp_duplicates: skipGlobalMcpDuplicates,
+      }),
     }),
   exportBlueprint: (
     architectureId: string,
     harness: HarnessType,
     targetDirectory: string,
     taskId?: string,
-    docsDirectory?: string
+    docsDirectory?: string,
+    skipGlobalMcpDuplicates = true
   ) =>
     request<{
       exported: boolean;
@@ -161,6 +176,8 @@ export const api = {
       installed_commands: string[];
       files_written: string[];
       launch_command: string;
+      skipped_global_mcps?: string[];
+      notes?: string[];
     }>(`/blueprints/${architectureId}/export`, {
       method: "POST",
       body: JSON.stringify({
@@ -168,6 +185,7 @@ export const api = {
         target_directory: targetDirectory,
         docs_directory: docsDirectory || null,
         task_id: taskId || null,
+        skip_global_mcp_duplicates: skipGlobalMcpDuplicates,
       }),
     }),
   evaluateDeployedDirectory: (payload: {

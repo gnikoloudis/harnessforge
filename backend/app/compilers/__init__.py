@@ -32,6 +32,7 @@ def compile_architecture(
     run_id: str = "preview-run",
     server_url: str = "http://127.0.0.1:8765",
     workspace_dir: str | None = None,
+    skip_global_mcp_duplicates: bool = True,
 ) -> CompilationResult:
     adapter = get_adapter(harness)
     return adapter.compile(
@@ -39,6 +40,7 @@ def compile_architecture(
         run_id=run_id,
         server_url=server_url,
         workspace_dir=workspace_dir,
+        skip_global_mcp_duplicates=skip_global_mcp_duplicates,
     )
 
 
@@ -66,6 +68,14 @@ def deploy_compiled_files(
                 shutil.rmtree(stale_path, ignore_errors=True)
             elif stale_path.is_file():
                 stale_path.unlink(missing_ok=True)
+        compiled_paths = {f.relative_path for f in compilation.files}
+        plugin_mcp_rel = f".agents/plugins/{compilation.architecture_id}/mcp_config.json"
+        if plugin_mcp_rel not in compiled_paths:
+            stale_plugin_mcp = (
+                workspace_dir / ".agents" / "plugins" / compilation.architecture_id / "mcp_config.json"
+            )
+            if stale_plugin_mcp.is_file():
+                stale_plugin_mcp.unlink(missing_ok=True)
     elif compilation.harness == "claude_code":
         for stale_rel in (".claude/agents", ".claude/commands", ".agent"):
             stale_dir = workspace_dir / stale_rel

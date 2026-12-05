@@ -299,6 +299,7 @@ export interface CompilationResult {
   interactive_launch_command: string;
   notes: string[];
   memory_excludes?: string[];
+  skipped_global_mcps?: string[];
 }
 
 export type VerificationCheckType =

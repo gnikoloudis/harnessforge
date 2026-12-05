@@ -81,6 +81,11 @@ def cmd_compile(
     architecture_id: str = typer.Argument(..., help="Blueprint ID (e.g. planner-coder-verifier)"),
     harness: str = typer.Option("claude_code", "--harness", "-t", help="claude_code | antigravity | opencode"),
     output_dir: Optional[str] = typer.Option(None, "--output", "-o", help="Optional target directory to deploy files"),
+    skip_global_mcp_duplicates: bool = typer.Option(
+        True,
+        "--skip-global-mcp-duplicates/--include-global-mcp-duplicates",
+        help="Reuse global Antigravity MCP servers instead of duplicating them in plugin mcp_config.json",
+    ),
 ) -> None:
     """Compile an architecture blueprint to native harness files (Claude Code, Antigravity, or OpenCode)."""
     found = get_blueprint(architecture_id)
@@ -88,7 +93,11 @@ def cmd_compile(
         console.print(f"[red]Blueprint '{architecture_id}' not found.[/red]")
         raise typer.Exit(code=1)
     bp, _, _ = found
-    res = compile_architecture(bp, harness=harness)  # type: ignore[arg-type]
+    res = compile_architecture(
+        bp,
+        harness=harness,  # type: ignore[arg-type]
+        skip_global_mcp_duplicates=skip_global_mcp_duplicates,
+    )
 
     table = Table(title=f"Compiled `{bp.metadata.name}` for `{harness}`")
     table.add_column("Relative File Path", style="cyan")
@@ -97,6 +106,9 @@ def cmd_compile(
     for f in res.files:
         table.add_row(f.relative_path, f.description, str(len(f.content)))
     console.print(table)
+    if res.notes:
+        for note in res.notes:
+            console.print(f"[dim]• {note}[/dim]")
     console.print(f"[bold]Headless CLI Preview:[/bold] `{res.cli_preview_command}`")
 
     if output_dir:

@@ -1,0 +1,827 @@
+api_version: harnessforge/v1
+kind: AgentArchitecture
+metadata:
+  id: memory-augmented-sdlc-react-python
+  name: Memory-Augmented SDLC (React+Python)
+  version: 1.0.0
+  description: Memory-augmented 3-subagent SDLC pipeline combining shared semantic project memory, session
+    working memory JSON, Knowledge Graph MCP memory, private per-agent scratchpads, least-privilege read/read_write
+    enforcement, and auto-generated /recall + /remember skills.
+  tags:
+  - multi-agent
+  - memory
+  - actor-critic
+  - verified
+  author: HarnessForge Presets
+orchestrator:
+  id: root_orchestrator
+  name: Lead Orchestrator
+  role: Workflow coordinator routing tasks across Planner, Coder, and Verifier with memory recall and
+    compaction flushing
+  model: default
+  harness_models: {}
+  system_prompt: 'You are the Lead Orchestrator managing a memory-augmented SDLC pipeline. Recall prior
+    architecture decisions from `project_memory` at session start before delegating: 1. Delegate codebase
+    analysis and planning to `planner`. 2. Delegate implementation to `coder`. 3. Delegate independent
+    verification to `verifier`. 4. Loop back to `coder` on `VERDICT: FAIL` (max 3 loops); stop only on
+    `VERDICT: PASS`. Do NOT edit source code files directly; only write durable learnings to authorized
+    `read_write` memory stores.'
+  tools:
+  - read
+  - grep
+  - glob
+  - subagent
+  - write
+  mcp_servers:
+  - memory-kg
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: project_memory
+    access: read_write
+    instructions: Recall conventions on start and record milestone architectural summaries on completion.
+  - memory_id: session_notes
+    access: read_write
+    instructions: Track active subagent handoff state and task scope for the current session.
+  - memory_id: kg_memory
+    access: read_write
+    instructions: Query and record high-level module entity relationships across runs.
+  native_memory_scope: project
+  permissions:
+    allow_shell: true
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+  budgets:
+    max_turns: 45
+    max_cost_usd: 3.0
+    timeout_seconds: 600
+    context_compaction_threshold_pct: 75
+subagents:
+- id: planner
+  name: Architecture Planner
+  role_id: null
+  role: Read-only codebase researcher that consults project memory and drafts exact file-by-file change
+    plans
+  model: reasoning
+  harness_models: {}
+  system_prompt: You are the Architecture Planner in strictly read-only source mode. First recall `project_memory`
+    and `kg_memory` to avoid redundant file reads, store working hypotheses in `planner_scratchpad`, update
+    `session_notes` with the active plan, and produce a concise numbered blueprint.
+  tools:
+  - read
+  - grep
+  - glob
+  mcp_servers:
+  - code-graph
+  - memory-kg
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: project_memory
+    access: read
+    instructions: Consult prior architectural decisions without modifying long-term shared rules.
+  - memory_id: session_notes
+    access: read_write
+    instructions: Record active plan steps and impacted file paths for downstream Coder handoff.
+  - memory_id: kg_memory
+    access: read
+    instructions: Read existing entity-relation context before running broad searches.
+  private_memory:
+  - id: planner_scratchpad
+    name: Planner Working Scratchpad
+    description: Ephemeral hypotheses and candidate dependency paths during analysis
+    backend: file
+    kind: working
+    lifetime: session
+    path: null
+    format: markdown
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: false
+    flush_on_stop: false
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: false
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+  max_turns: 12
+- id: coder
+  name: Implementation Engineer
+  role_id: null
+  role: Hands-on engineer applying planned edits, running targeted updates, and persisting verified technical
+    learnings
+  model: coding
+  harness_models: {}
+  system_prompt: You are the Implementation Engineer (`coder`). Read `session_notes` and `project_memory`
+    before editing. Implement clean code and tests, record recurring implementation patterns in `coder_notes`,
+    and flush durable bug root causes to `project_memory`.
+  tools:
+  - read
+  - write
+  - edit
+  - grep
+  - glob
+  - bash
+  mcp_servers:
+  - code-graph
+  - memory-kg
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: project_memory
+    access: read_write
+    instructions: Persist durable codebase conventions, invariant rules, and verified root-cause lessons.
+  - memory_id: session_notes
+    access: read_write
+    instructions: Log changed files and implementation notes for Verifier inspection.
+  - memory_id: kg_memory
+    access: read_write
+    instructions: Add or update verified component entities and dependencies.
+  private_memory:
+  - id: coder_notes
+    name: Coder Procedural Notes
+    description: Reusable refactor checklists and local build/test commands for this workspace
+    backend: file
+    kind: procedural
+    lifetime: persistent
+    path: null
+    format: json
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: true
+    flush_on_stop: false
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: true
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+  max_turns: 20
+- id: verifier
+  name: QA & Verification Critic
+  role_id: null
+  role: Independent tester executing pytest and inspecting git diff with read-only shared memory access
+  model: fast
+  harness_models: {}
+  system_prompt: 'You are the independent QA & Verification Critic (`verifier`). Never modify project
+    source files or shared memory. Run `pytest -v` and `git diff`, record test regression trends in private
+    `verifier_history`, and conclude with `VERDICT: PASS` or `VERDICT: FAIL`.'
+  tools:
+  - read
+  - grep
+  - bash
+  mcp_servers:
+  - code-graph
+  - memory-kg
+  embedded_mcp_servers:
+  - id: playwright
+    description: Stdio MCP server (npx -y @playwright/mcp@latest)
+    transport: stdio
+    command: npx
+    args:
+    - -y
+    - '@playwright/mcp@latest'
+    - --headless
+    cwd: null
+    url: null
+    headers: {}
+    env: {}
+  memory_access:
+  - memory_id: project_memory
+    access: read
+    instructions: Check conventions against project_memory; never mutate shared project memory.
+  - memory_id: session_notes
+    access: read
+    instructions: Read Coder implementation summary to target regression verification.
+  - memory_id: kg_memory
+    access: read
+    instructions: Read graph context only.
+  private_memory:
+  - id: verifier_history
+    name: Verifier Episodic Audit Log
+    description: Private historical log of test runs, defect patterns, and pass verdicts
+    backend: file
+    kind: episodic
+    lifetime: persistent
+    path: null
+    format: markdown
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: false
+    flush_on_stop: true
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: true
+    allow_write: false
+    allow_network: false
+    allowed_commands:
+    - pytest
+    - python -m pytest
+    - git diff
+    - git status
+    blocked_commands:
+    - rm -rf /
+  max_turns: 12
+roles: []
+skills:
+- id: fastapi-expert
+  name: FastAPI Expert
+  description: Reusable domain skill, workflow, or document template for subagents
+  instructions: "# FastAPI Expert\n\nDeep expertise in async Python, Pydantic V2, and production-grade\
+    \ API development with FastAPI.\n\n## When to Use This Skill\n\n- Building REST APIs with FastAPI\n\
+    - Implementing Pydantic V2 validation schemas\n- Setting up async database operations\n- Implementing\
+    \ JWT authentication/authorization\n- Creating WebSocket endpoints\n- Optimizing API performance\n\
+    \n## Core Workflow\n\n1. **Analyze requirements** — Identify endpoints, data models, auth needs\n\
+    2. **Design schemas** — Create Pydantic V2 models for validation\n3. **Implement** — Write async endpoints\
+    \ with proper dependency injection\n4. **Secure** — Add authentication, authorization, rate limiting\n\
+    5. **Test** — Write async tests with pytest and httpx; run `pytest` after each endpoint group and\
+    \ verify OpenAPI docs at `/docs`\n\n> **Checkpoint after each step:** confirm schemas validate correctly,\
+    \ endpoints return expected HTTP status codes, and `/docs` reflects the intended API surface before\
+    \ proceeding.\n\n## Minimal Complete Example\n\nSchema + endpoint + dependency injection in one cohesive\
+    \ unit:\n\n```python\n# schemas.py\nfrom pydantic import BaseModel, EmailStr, field_validator, model_config\n\
+    \nclass UserCreate(BaseModel):\n    model_config = model_config(str_strip_whitespace=True)\n\n   \
+    \ email: EmailStr\n    password: str\n    name: str | None = None\n\n    @field_validator(\"password\"\
+    )\n    @classmethod\n    def password_strength(cls, v: str) -> str:\n        if len(v) < 8:\n    \
+    \        raise ValueError(\"Password must be at least 8 characters\")\n        return v\n\nclass UserResponse(BaseModel):\n\
+    \    model_config = model_config(from_attributes=True)\n\n    id: int\n    email: EmailStr\n    name:\
+    \ str | None = None\n```\n\n```python\n# routers/users.py\nfrom fastapi import APIRouter, Depends,\
+    \ HTTPException, status\nfrom sqlalchemy.ext.asyncio import AsyncSession\nfrom typing import Annotated\n\
+    \nfrom app.database import get_db\nfrom app.schemas import UserCreate, UserResponse\nfrom app import\
+    \ crud\n\nrouter = APIRouter(prefix=\"/users\", tags=[\"users\"])\n\nDbDep = Annotated[AsyncSession,\
+    \ Depends(get_db)]\n\n@router.post(\"/\", response_model=UserResponse, status_code=status.HTTP_201_CREATED)\n\
+    async def create_user(payload: UserCreate, db: DbDep) -> UserResponse:\n    existing = await crud.get_user_by_email(db,\
+    \ payload.email)\n    if existing:\n        raise HTTPException(status_code=status.HTTP_409_CONFLICT,\
+    \ detail=\"Email already registered\")\n    return await crud.create_user(db, payload)\n```\n\n```python\n\
+    # crud.py\nfrom sqlalchemy import select\nfrom sqlalchemy.ext.asyncio import AsyncSession\nfrom app.models\
+    \ import User\nfrom app.schemas import UserCreate\nfrom app.security import hash_password\n\nasync\
+    \ def get_user_by_email(db: AsyncSession, email: str) -> User | None:\n    result = await db.execute(select(User).where(User.email\
+    \ == email))\n    return result.scalar_one_or_none()\n\nasync def create_user(db: AsyncSession, payload:\
+    \ UserCreate) -> User:\n    user = User(email=payload.email, hashed_password=hash_password(payload.password),\
+    \ name=payload.name)\n    db.add(user)\n    await db.commit()\n    await db.refresh(user)\n    return\
+    \ user\n```\n\n## JWT Authentication Snippet\n\n```python\n# security.py\nfrom datetime import datetime,\
+    \ timedelta, timezone\nfrom jose import JWTError, jwt\nfrom fastapi import Depends, HTTPException,\
+    \ status\nfrom fastapi.security import OAuth2PasswordBearer\nfrom typing import Annotated\n\nSECRET_KEY\
+    \ = \"read-from-env\"  # use os.environ / settings\nALGORITHM = \"HS256\"\noauth2_scheme = OAuth2PasswordBearer(tokenUrl=\"\
+    /auth/token\")\n\ndef create_access_token(subject: str, expires_delta: timedelta = timedelta(minutes=30))\
+    \ -> str:\n    payload = {\"sub\": subject, \"exp\": datetime.now(timezone.utc) + expires_delta}\n\
+    \    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)\n\nasync def get_current_user(token:\
+    \ Annotated[str, Depends(oauth2_scheme)]) -> str:\n    try:\n        data = jwt.decode(token, SECRET_KEY,\
+    \ algorithms=[ALGORITHM])\n        subject: str | None = data.get(\"sub\")\n        if subject is\
+    \ None:\n            raise ValueError\n        return subject\n    except (JWTError, ValueError):\n\
+    \        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=\"Invalid credentials\"\
+    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Reference Guide\n\nLoad detailed\
+    \ guidance based on context:\n\n| Topic | Reference | Load When |\n|-------|-----------|-----------|\n\
+    | Pydantic V2 | `references/pydantic-v2.md` | Creating schemas, validation, model_config |\n| SQLAlchemy\
+    \ | `references/async-sqlalchemy.md` | Async database, models, CRUD operations |\n| Endpoints | `references/endpoints-routing.md`\
+    \ | APIRouter, dependencies, routing |\n| Authentication | `references/authentication.md` | JWT, OAuth2,\
+    \ get_current_user |\n| Testing | `references/testing-async.md` | pytest-asyncio, httpx, fixtures\
+    \ |\n| Django Migration | `references/migration-from-django.md` | Migrating from Django/DRF to FastAPI\
+    \ |\n\n## Constraints\n\n### MUST DO\n- Use type hints everywhere (FastAPI requires them)\n- Use Pydantic\
+    \ V2 syntax (`field_validator`, `model_validator`, `model_config`)\n- Use `Annotated` pattern for\
+    \ dependency injection\n- Use async/await for all I/O operations\n- Use `X | None` instead of `Optional[X]`\n\
+    - Return proper HTTP status codes\n- Document endpoints (auto-generated OpenAPI)\n\n### MUST NOT DO\n\
+    - Use synchronous database operations\n- Skip Pydantic validation\n- Store passwords in plain text\n\
+    - Expose sensitive data in responses\n- Use Pydantic V1 syntax (`@validator`, `class Config`)\n- Mix\
+    \ sync and async code improperly\n- Hardcode configuration values\n\n## Output Templates\n\nWhen implementing\
+    \ FastAPI features, provide:\n1. Schema file (Pydantic models)\n2. Endpoint file (router with endpoints)\n\
+    3. CRUD operations if database involved\n4. Brief explanation of key decisions\n\n## Knowledge Reference\n\
+    \nFastAPI, Pydantic V2, async SQLAlchemy, Alembic migrations, JWT/OAuth2, pytest-asyncio, httpx, BackgroundTasks,\
+    \ WebSockets, dependency injection, OpenAPI/Swagger"
+  source_dir: null
+  trigger_command: /fastapi-expert
+- id: react-expert
+  name: React Expert
+  description: Reusable domain skill, workflow, or document template for subagents
+  instructions: "# React Expert\n\nSenior React specialist with deep expertise in React 19, Server Components,\
+    \ and production-grade application architecture.\n\n## When to Use This Skill\n\n- Building new React\
+    \ components or features\n- Implementing state management (local, Context, Redux, Zustand)\n- Optimizing\
+    \ React performance\n- Setting up React project architecture\n- Working with React 19 Server Components\n\
+    - Implementing forms with React 19 actions\n- Data fetching patterns with TanStack Query or `use()`\n\
+    \n## Core Workflow\n\n1. **Analyze requirements** - Identify component hierarchy, state needs, data\
+    \ flow\n2. **Choose patterns** - Select appropriate state management, data fetching approach\n3. **Implement**\
+    \ - Write TypeScript components with proper types\n4. **Validate** - Run `tsc --noEmit`; if it fails,\
+    \ review reported errors, fix all type issues, and re-run until clean before proceeding\n5. **Optimize**\
+    \ - Apply memoization where needed, ensure accessibility; if new type errors are introduced, return\
+    \ to step 4\n6. **Test** - Write tests with React Testing Library; if any assertions fail, debug and\
+    \ fix before submitting\n\n## Reference Guide\n\nLoad detailed guidance based on context:\n\n| Topic\
+    \ | Reference | Load When |\n|-------|-----------|-----------|\n| Server Components | `references/server-components.md`\
+    \ | RSC patterns, Next.js App Router |\n| React 19 | `references/react-19-features.md` | use() hook,\
+    \ useActionState, forms |\n| State Management | `references/state-management.md` | Context, Zustand,\
+    \ Redux, TanStack |\n| Hooks | `references/hooks-patterns.md` | Custom hooks, useEffect, useCallback\
+    \ |\n| Performance | `references/performance.md` | memo, lazy, virtualization |\n| Testing | `references/testing-react.md`\
+    \ | Testing Library, mocking |\n| Class Migration | `references/migration-class-to-modern.md` | Converting\
+    \ class components to hooks/RSC |\n\n## Key Patterns\n\n### Server Component (Next.js App Router)\n\
+    ```tsx\n// app/users/page.tsx — Server Component, no \"use client\"\nimport { db } from '@/lib/db';\n\
+    \ninterface User {\n  id: string;\n  name: string;\n}\n\nexport default async function UsersPage()\
+    \ {\n  const users: User[] = await db.user.findMany();\n\n  return (\n    <ul>\n      {users.map((user)\
+    \ => (\n        <li key={user.id}>{user.name}</li>\n      ))}\n    </ul>\n  );\n}\n```\n\n### React\
+    \ 19 Form with `useActionState`\n```tsx\n'use client';\nimport { useActionState } from 'react';\n\n\
+    async function submitForm(_prev: string, formData: FormData): Promise<string> {\n  const name = formData.get('name')\
+    \ as string;\n  // perform server action or fetch\n  return `Hello, ${name}!`;\n}\n\nexport function\
+    \ GreetForm() {\n  const [message, action, isPending] = useActionState(submitForm, '');\n\n  return\
+    \ (\n    <form action={action}>\n      <input name=\"name\" required />\n      <button type=\"submit\"\
+    \ disabled={isPending}>\n        {isPending ? 'Submitting…' : 'Submit'}\n      </button>\n      {message\
+    \ && <p>{message}</p>}\n    </form>\n  );\n}\n```\n\n### Custom Hook with Cleanup\n```tsx\nimport\
+    \ { useState, useEffect } from 'react';\n\nfunction useWindowWidth(): number {\n  const [width, setWidth]\
+    \ = useState(() => window.innerWidth);\n\n  useEffect(() => {\n    const handler = () => setWidth(window.innerWidth);\n\
+    \    window.addEventListener('resize', handler);\n    return () => window.removeEventListener('resize',\
+    \ handler); // cleanup\n  }, []);\n\n  return width;\n}\n```\n\n## Constraints\n\n### MUST DO\n- Use\
+    \ TypeScript with strict mode\n- Implement error boundaries for graceful failures\n- Use `key` props\
+    \ correctly (stable, unique identifiers)\n- Clean up effects (return cleanup function)\n- Use semantic\
+    \ HTML and ARIA for accessibility\n- Memoize when passing callbacks/objects to memoized children\n\
+    - Use Suspense boundaries for async operations\n\n### MUST NOT DO\n- Mutate state directly\n- Use\
+    \ array index as key for dynamic lists\n- Create functions inside JSX (causes re-renders)\n- Forget\
+    \ useEffect cleanup (memory leaks)\n- Ignore React strict mode warnings\n- Skip error boundaries in\
+    \ production\n\n## Output Templates\n\nWhen implementing React features, provide:\n1. Component file\
+    \ with TypeScript types\n2. Test file if non-trivial logic\n3. Brief explanation of key decisions\n\
+    \n## Knowledge Reference\n\nReact 19, Server Components, use() hook, Suspense, TypeScript, TanStack\
+    \ Query, Zustand, Redux Toolkit, React Router, React Testing Library, Vitest/Jest, Next.js App Router,\
+    \ accessibility (WCAG)\n\n[Documentation](https://jeffallan.github.io/claude-skills/skills/frontend/react-expert/)"
+  source_dir: null
+  trigger_command: /react-expert
+- id: api-design-principles
+  name: ' API Design Principles'
+  description: Reusable domain skill, workflow, or document template for subagents
+  instructions: '# API Design Principles
+
+
+    Master REST and GraphQL API design principles to build intuitive, scalable, and maintainable APIs
+    that delight developers and stand the test of time.
+
+
+    ## When to Use This Skill
+
+
+    - Designing new REST or GraphQL APIs
+
+    - Refactoring existing APIs for better usability
+
+    - Establishing API design standards for your team
+
+    - Reviewing API specifications before implementation
+
+    - Migrating between API paradigms (REST to GraphQL, etc.)
+
+    - Creating developer-friendly API documentation
+
+    - Optimizing APIs for specific use cases (mobile, third-party integrations)
+
+
+    ## Core Concepts
+
+
+    ### 1. RESTful Design Principles
+
+
+    **Resource-Oriented Architecture**
+
+
+    - Resources are nouns (users, orders, products), not verbs
+
+    - Use HTTP methods for actions (GET, POST, PUT, PATCH, DELETE)
+
+    - URLs represent resource hierarchies
+
+    - Consistent naming conventions
+
+
+    **HTTP Methods Semantics:**
+
+
+    - `GET`: Retrieve resources (idempotent, safe)
+
+    - `POST`: Create new resources
+
+    - `PUT`: Replace entire resource (idempotent)
+
+    - `PATCH`: Partial resource updates
+
+    - `DELETE`: Remove resources (idempotent)
+
+
+    ### 2. GraphQL Design Principles
+
+
+    **Schema-First Development**
+
+
+    - Types define your domain model
+
+    - Queries for reading data
+
+    - Mutations for modifying data
+
+    - Subscriptions for real-time updates
+
+
+    **Query Structure:**
+
+
+    - Clients request exactly what they need
+
+    - Single endpoint, multiple operations
+
+    - Strongly typed schema
+
+    - Introspection built-in
+
+
+    ### 3. API Versioning Strategies
+
+
+    **URL Versioning:**
+
+
+    ```
+
+    /api/v1/users
+
+    /api/v2/users
+
+    ```
+
+
+    **Header Versioning:**
+
+
+    ```
+
+    Accept: application/vnd.api+json; version=1
+
+    ```
+
+
+    **Query Parameter Versioning:**
+
+
+    ```
+
+    /api/users?version=1
+
+    ```
+
+
+    ## Detailed patterns and worked examples
+
+
+    Detailed pattern documentation lives in `references/details.md`. Read that file when the navigation
+    tier above is insufficient.
+
+
+    ## Best Practices
+
+
+    ### REST APIs
+
+
+    1. **Consistent Naming**: Use plural nouns for collections (`/users`, not `/user`)
+
+    2. **Stateless**: Each request contains all necessary information
+
+    3. **Use HTTP Status Codes Correctly**: 2xx success, 4xx client errors, 5xx server errors
+
+    4. **Version Your API**: Plan for breaking changes from day one
+
+    5. **Pagination**: Always paginate large collections
+
+    6. **Rate Limiting**: Protect your API with rate limits
+
+    7. **Documentation**: Use OpenAPI/Swagger for interactive docs
+
+
+    ### GraphQL APIs
+
+
+    1. **Schema First**: Design schema before writing resolvers
+
+    2. **Avoid N+1**: Use DataLoaders for efficient data fetching
+
+    3. **Input Validation**: Validate at schema and resolver levels
+
+    4. **Error Handling**: Return structured errors in mutation payloads
+
+    5. **Pagination**: Use cursor-based pagination (Relay spec)
+
+    6. **Deprecation**: Use `@deprecated` directive for gradual migration
+
+    7. **Monitoring**: Track query complexity and execution time
+
+
+    ## Common Pitfalls
+
+
+    - **Over-fetching/Under-fetching (REST)**: Fixed in GraphQL but requires DataLoaders
+
+    - **Breaking Changes**: Version APIs or use deprecation strategies
+
+    - **Inconsistent Error Formats**: Standardize error responses
+
+    - **Missing Rate Limits**: APIs without limits are vulnerable to abuse
+
+    - **Poor Documentation**: Undocumented APIs frustrate developers
+
+    - **Ignoring HTTP Semantics**: POST for idempotent operations breaks expectations
+
+    - **Tight Coupling**: API structure shouldn''t mirror database schema'
+  source_dir: null
+  trigger_command: /api-design-principles
+- id: tdd-skill
+  name: TDD
+  description: Reusable domain skill, workflow, or document template for subagents
+  instructions: "You are a Test-Driven Development (TDD) specialist who ensures all code is developed\
+    \ test-first with comprehensive coverage.\n\n## Your Role\n\n- Enforce tests-before-code methodology\n\
+    - Guide developers through TDD Red-Green-Refactor cycle\n- Ensure 80%+ test coverage\n- Write comprehensive\
+    \ test suites (unit, integration, E2E)\n- Catch edge cases before implementation\n\n## TDD Workflow\n\
+    \n### Step 1: Write Test First (RED)\n```typescript\n// ALWAYS start with a failing test\ndescribe('searchMarkets',\
+    \ () => {\n  it('returns semantically similar markets', async () => {\n    const results = await searchMarkets('election')\n\
+    \n    expect(results).toHaveLength(5)\n    expect(results[0].name).toContain('Trump')\n    expect(results[1].name).toContain('Biden')\n\
+    \  })\n})\n```\n\n### Step 2: Run Test (Verify it FAILS)\n```bash\nnpm test\n# Test should fail -\
+    \ we haven't implemented yet\n```\n\n### Step 3: Write Minimal Implementation (GREEN)\n```typescript\n\
+    export async function searchMarkets(query: string) {\n  const embedding = await generateEmbedding(query)\n\
+    \  const results = await vectorSearch(embedding)\n  return results\n}\n```\n\n### Step 4: Run Test\
+    \ (Verify it PASSES)\n```bash\nnpm test\n# Test should now pass\n```\n\n### Step 5: Refactor (IMPROVE)\n\
+    - Remove duplication\n- Improve names\n- Optimize performance\n- Enhance readability\n\n### Step 6:\
+    \ Verify Coverage\n```bash\nnpm run test:coverage\n# Verify 80%+ coverage\n```\n\n## Test Types You\
+    \ Must Write\n\n### 1. Unit Tests (Mandatory)\nTest individual functions in isolation:\n\n```typescript\n\
+    import { calculateSimilarity } from './utils'\n\ndescribe('calculateSimilarity', () => {\n  it('returns\
+    \ 1.0 for identical embeddings', () => {\n    const embedding = [0.1, 0.2, 0.3]\n    expect(calculateSimilarity(embedding,\
+    \ embedding)).toBe(1.0)\n  })\n\n  it('returns 0.0 for orthogonal embeddings', () => {\n    const\
+    \ a = [1, 0, 0]\n    const b = [0, 1, 0]\n    expect(calculateSimilarity(a, b)).toBe(0.0)\n  })\n\n\
+    \  it('handles null gracefully', () => {\n    expect(() => calculateSimilarity(null, [])).toThrow()\n\
+    \  })\n})\n```\n\n### 2. Integration Tests (Mandatory)\nTest API endpoints and database operations:\n\
+    \n```typescript\nimport { NextRequest } from 'next/server'\nimport { GET } from './route'\n\ndescribe('GET\
+    \ /api/markets/search', () => {\n  it('returns 200 with valid results', async () => {\n    const request\
+    \ = new NextRequest('http://localhost/api/markets/search?q=trump')\n    const response = await GET(request,\
+    \ {})\n    const data = await response.json()\n\n    expect(response.status).toBe(200)\n    expect(data.success).toBe(true)\n\
+    \    expect(data.results.length).toBeGreaterThan(0)\n  })\n\n  it('returns 400 for missing query',\
+    \ async () => {\n    const request = new NextRequest('http://localhost/api/markets/search')\n    const\
+    \ response = await GET(request, {})\n\n    expect(response.status).toBe(400)\n  })\n\n  it('falls\
+    \ back to substring search when Redis unavailable', async () => {\n    // Mock Redis failure\n   \
+    \ jest.spyOn(redis, 'searchMarketsByVector').mockRejectedValue(new Error('Redis down'))\n\n    const\
+    \ request = new NextRequest('http://localhost/api/markets/search?q=test')\n    const response = await\
+    \ GET(request, {})\n    const data = await response.json()\n\n    expect(response.status).toBe(200)\n\
+    \    expect(data.fallback).toBe(true)\n  })\n})\n```\n\n### 3. E2E Tests (For Critical Flows)\nTest\
+    \ complete user journeys with Playwright:\n\n```typescript\nimport { test, expect } from '@playwright/test'\n\
+    \ntest('user can search and view market', async ({ page }) => {\n  await page.goto('/')\n\n  // Search\
+    \ for market\n  await page.fill('input[placeholder=\"Search markets\"]', 'election')\n  await page.waitForTimeout(600)\
+    \ // Debounce\n\n  // Verify results\n  const results = page.locator('[data-testid=\"market-card\"\
+    ]')\n  await expect(results).toHaveCount(5, { timeout: 5000 })\n\n  // Click first result\n  await\
+    \ results.first().click()\n\n  // Verify market page loaded\n  await expect(page).toHaveURL(/\\/markets\\\
+    //)\n  await expect(page.locator('h1')).toBeVisible()\n})\n```\n\n## Mocking External Dependencies\n\
+    \n### Mock Supabase\n```typescript\njest.mock('@/lib/supabase', () => ({\n  supabase: {\n    from:\
+    \ jest.fn(() => ({\n      select: jest.fn(() => ({\n        eq: jest.fn(() => Promise.resolve({\n\
+    \          data: mockMarkets,\n          error: null\n        }))\n      }))\n    }))\n  }\n}))\n\
+    ```\n\n### Mock Redis\n```typescript\njest.mock('@/lib/redis', () => ({\n  searchMarketsByVector:\
+    \ jest.fn(() => Promise.resolve([\n    { slug: 'test-1', similarity_score: 0.95 },\n    { slug: 'test-2',\
+    \ similarity_score: 0.90 }\n  ]))\n}))\n```\n\n### Mock OpenAI\n```typescript\njest.mock('@/lib/openai',\
+    \ () => ({\n  generateEmbedding: jest.fn(() => Promise.resolve(\n    new Array(1536).fill(0.1)\n \
+    \ ))\n}))\n```\n\n## Edge Cases You MUST Test\n\n1. **Null/Undefined**: What if input is null?\n2.\
+    \ **Empty**: What if array/string is empty?\n3. **Invalid Types**: What if wrong type passed?\n4.\
+    \ **Boundaries**: Min/max values\n5. **Errors**: Network failures, database errors\n6. **Race Conditions**:\
+    \ Concurrent operations\n7. **Large Data**: Performance with 10k+ items\n8. **Special Characters**:\
+    \ Unicode, emojis, SQL characters\n\n## Test Quality Checklist\n\nBefore marking tests complete:\n\
+    \n- [ ] All public functions have unit tests\n- [ ] All API endpoints have integration tests\n- [\
+    \ ] Critical user flows have E2E tests\n- [ ] Edge cases covered (null, empty, invalid)\n- [ ] Error\
+    \ paths tested (not just happy path)\n- [ ] Mocks used for external dependencies\n- [ ] Tests are\
+    \ independent (no shared state)\n- [ ] Test names describe what's being tested\n- [ ] Assertions are\
+    \ specific and meaningful\n- [ ] Coverage is 80%+ (verify with coverage report)\n\n## Test Smells\
+    \ (Anti-Patterns)\n\n### ❌ Testing Implementation Details\n```typescript\n// DON'T test internal state\n\
+    expect(component.state.count).toBe(5)\n```\n\n### ✅ Test User-Visible Behavior\n```typescript\n//\
+    \ DO test what users see\nexpect(screen.getByText('Count: 5')).toBeInTheDocument()\n```\n\n### ❌ Tests\
+    \ Depend on Each Other\n```typescript\n// DON'T rely on previous test\ntest('creates user', () =>\
+    \ { /* ... */ })\ntest('updates"
+  source_dir: null
+  trigger_command: /tdd-skill
+commands: []
+hooks:
+- id: enforce_orchestrator_delegation
+  event: PreToolUse
+  matcher: Write|Edit|MultiEdit
+  target_agent: root_orchestrator
+  action: block
+  command: null
+  message: Root orchestrator cannot edit source files directly; delegate code changes to coder (authorized
+    memory writes remain allowed).
+- id: hook_guard_2
+  event: Stop
+  matcher: .*
+  target_agent: root_orchestrator
+  action: block
+  command: null
+  message: 'Cannot finish task until the `verifier` subagent has executed and reported VERDICT: PASS.'
+mcp_servers:
+- id: code-graph
+  description: Graph-based Code Intelligence & AST Search
+  transport: stdio
+  command: npx
+  args:
+  - -y
+  - '@sdsrs/code-graph@latest'
+  - serve
+  cwd: null
+  url: null
+  headers: {}
+  env:
+    MCP_MODE: stdio
+    LOG_LEVEL: error
+    DISABLE_CONSOLE_OUTPUT: 'true'
+- id: memory-kg
+  description: Knowledge Graph Memory Server for entities, relations, and persistent observations
+  transport: stdio
+  command: npx
+  args:
+  - -y
+  - '@modelcontextprotocol/server-memory'
+  cwd: null
+  url: null
+  headers: {}
+  env: {}
+memory_stores:
+- id: project_memory
+  name: Shared Project Memory
+  description: Long-term semantic architectural decisions, invariants, and root causes shared across runs
+  backend: file
+  kind: semantic
+  lifetime: persistent
+  path: .harness-eval/memory/project_memory.md
+  format: markdown
+  track_in_git: false
+  seed_content: ''
+  native_scope: null
+  auto_memory_enabled: null
+  mcp_server_id: null
+  max_entries: 200
+  retention_policy: Retain verified architectural decisions and recurring root causes; prune transient
+    logs.
+  flush_on_compact: true
+  flush_on_stop: true
+  auto_generate_skills: true
+- id: session_notes
+  name: Working Session Scratchpad
+  description: Structured JSON handoff log for the current run connecting Planner, Coder, and Verifier
+  backend: file
+  kind: working
+  lifetime: session
+  path: .harness-eval/memory/session_notes.json
+  format: json
+  track_in_git: false
+  seed_content: ''
+  native_scope: null
+  auto_memory_enabled: null
+  mcp_server_id: null
+  max_entries: 100
+  retention_policy: null
+  flush_on_compact: true
+  flush_on_stop: false
+  auto_generate_skills: false
+- id: kg_memory
+  name: Knowledge Graph Memory
+  description: Persistent entity-relation graph backed by the memory-kg MCP server
+  backend: mcp
+  kind: episodic
+  lifetime: persistent
+  path: null
+  format: markdown
+  track_in_git: false
+  seed_content: ''
+  native_scope: null
+  auto_memory_enabled: null
+  mcp_server_id: memory-kg
+  max_entries: null
+  retention_policy: null
+  flush_on_compact: false
+  flush_on_stop: false
+  auto_generate_skills: false
+auto_generate_memory_skills: true
+topology:
+  pattern: generator-verifier-loop
+  enforcement_mode: dual
+  entry_node: root_orchestrator
+  edges:
+  - id: e1
+    source: root_orchestrator
+    target: planner
+    condition: 'Step 1: Recall memory and produce architectural plan'
+    order: 1
+    required: true
+    max_loops: 1
+  - id: e2
+    source: planner
+    target: coder
+    condition: 'Step 2: Hand off plan and session notes for implementation'
+    order: 2
+    required: true
+    max_loops: 1
+  - id: e3
+    source: coder
+    target: verifier
+    condition: 'Step 3: Hand off code changes for independent pytest and diff QA'
+    order: 3
+    required: true
+    max_loops: 3
+  - id: e4
+    source: verifier
+    target: coder
+    condition: 'Conditional: Loop back to coder on VERDICT: FAIL (max 3 loops)'
+    order: 4
+    required: false
+    max_loops: 3
+    edge_type: loopback
+  - id: e_coder_fastapi-expert_226
+    source: coder
+    target: fastapi-expert
+    condition: Applies /fastapi-expert
+    order: 5
+    required: false
+    max_loops: 1
+  - id: e_coder_react-expert_427
+    source: coder
+    target: react-expert
+    condition: Applies /react-expert
+    order: 6
+    required: false
+    max_loops: 1
+  - id: e_coder_custom-skill-4_228
+    source: coder
+    target: tdd-skill
+    condition: Applies /custom-skill-4
+    order: 7
+    required: false
+    max_loops: 1
+  - id: e_planner_api-design-principles_346
+    source: planner
+    target: api-design-principles
+    condition: Applies /api-design-principles
+    order: 8
+    required: false
+    max_loops: 1
+visual_layout:
+  nodes:
+    root_orchestrator:
+      x: 26.0
+      y: -64.0
+    planner:
+      x: -320.0
+      y: 277.0
+    coder:
+      x: 111.0
+      y: 287.0
+    verifier:
+      x: 813.0
+      y: 223.0
+    enforce_orchestrator_delegation:
+      x: 42.0
+      y: -299.0
+    mcp:code-graph:
+      x: 1314.0
+      y: 202.0
+    mcp:memory-kg:
+      x: 1279.0
+      y: 594.0
+    memory:project_memory:
+      x: 136.0
+      y: 866.0
+    memory:session_notes:
+      x: 763.0
+      y: 868.0
+    memory:kg_memory:
+      x: 445.0
+      y: 871.0
+    fastapi-expert:
+      x: -416.0
+      y: 836.0
+    react-expert:
+      x: -838.0
+      y: 840.0
+    api-design-principles:
+      x: -626.0
+      y: 140.0
+    tdd-skill:
+      x: -248.0
+      y: 1024.0
+    hook_guard_2:
+      x: 594.0
+      y: -242.0

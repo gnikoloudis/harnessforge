@@ -2904,6 +2904,7 @@ def compile_and_deploy_system(
     external_docs_dir: str = "",
     blueprint_yaml: str = "",
     blueprint_spec: Optional[Union[Dict[str, Any], str]] = None,
+    skip_global_mcp_duplicates: bool = True,
 ) -> str:
     """Compile an agent architecture and deploy native files directly to a target workspace.
 
@@ -2918,6 +2919,7 @@ def compile_and_deploy_system(
         external_docs_dir: Optional path to external reference documentation directory.
         blueprint_yaml: Optional inline YAML string of the AgentArchitecture blueprint.
         blueprint_spec: Optional inline structured AgentArchitecture dict or JSON string.
+        skip_global_mcp_duplicates: For Antigravity, omit MCP servers already present in ~/.gemini/config from plugin mcp_config.json (default True).
 
     Returns:
         JSON string listing all generated files, target harness, discovered docs, and deployment status.
@@ -3001,6 +3003,7 @@ def compile_and_deploy_system(
         blueprint=blueprint,
         harness=harness,  # type: ignore
         workspace_dir=str(out_dir),
+        skip_global_mcp_duplicates=skip_global_mcp_duplicates,
     )
 
     discovered_docs = (
@@ -3021,6 +3024,8 @@ def compile_and_deploy_system(
             "discovered_docs": discovered_docs,
             "files_count": len(compilation.files),
             "deployed_files": [f.relative_path for f in compilation.files],
+            "skipped_global_mcps": compilation.skipped_global_mcps,
+            "compilation_notes": compilation.notes,
             **_summarize_blueprint_mcps(blueprint),
         },
         indent=2,

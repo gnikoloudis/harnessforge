@@ -36,9 +36,9 @@ MCP_PRESETS: Dict[str, MCPServerSpec] = {
         id="code-graph",
         description="Graph-based Code Intelligence & AST Search. Provides call graphs, semantic search, symbol references, and architecture impact analysis.",
         transport="stdio",
-        command="cgc",
-        args=["mcp", "start"],
-        env={"DEFAULT_DATABASE": "falkordb", "INDEX_SOURCE": "true"},
+        command="npx",
+        args=["-y", "@sdsrs/code-graph@latest", "serve"],
+        env={"MCP_MODE": "stdio", "LOG_LEVEL": "error", "DISABLE_CONSOLE_OUTPUT": "true"},
     ),
     "stitch": MCPServerSpec(
         id="stitch",
@@ -69,7 +69,7 @@ MCP_PRESETS: Dict[str, MCPServerSpec] = {
         description="Browser Automation & End-to-End Testing. Navigates pages, interacts with DOM elements, captures screenshots, and validates UI behavior.",
         transport="stdio",
         command="npx",
-        args=["-y", "@modelcontextprotocol/server-playwright"],
+        args=["-y", "@playwright/mcp@latest", "--headless"],
         env={},
     ),
     "filesystem": MCPServerSpec(
@@ -112,8 +112,166 @@ def get_mcp_presets() -> List[MCPServerSpec]:
     return list(MCP_PRESETS.values())
 
 
+def _default_gemini_config_dir() -> Path:
+    """Return the host Antigravity global configuration directory (~/.gemini/config)."""
+    return Path.home() / ".gemini" / "config"
+
+
+def _parse_mcp_servers_from_file(cfg_path: Path) -> List[MCPServerSpec]:
+    """Parse MCPServerSpec entries from a JSON config supporting mcpServers, mcp_servers, or mcp."""
+    if not cfg_path.is_file():
+        return []
+    try:
+        raw = read_text_sanitized(cfg_path)
+        data = json_loads_sanitized(raw)
+        if not isinstance(data, dict):
+            return []
+        mcp_servers = data.get("mcpServers") or data.get("mcp_servers") or data.get("mcp") or {}
+        if not isinstance(mcp_servers, dict):
+            return []
+
+        parsed: List[MCPServerSpec] = []
+        for raw_name, spec in mcp_servers.items():
+            name = str(raw_name).strip()
+            if not name or not isinstance(spec, dict):
+                continue
+            url = spec.get("url") or spec.get("serverUrl")
+            raw_type = str(spec.get("type") or spec.get("transport") or "").lower().strip()
+            if raw_type in ("sse", "http", "stdio"):
+                transport = raw_type
+            elif raw_type == "local":
+                transport = "stdio"
+            elif raw_type == "remote" or url:
+                transport = "http"
+            else:
+                transport = "stdio"
+
+            raw_cmd = spec.get("command")
+            raw_args = spec.get("args", [])
+            if isinstance(raw_cmd, list):
+                cmd = str(raw_cmd[0]) if raw_cmd else None
+                args = [str(a) for a in raw_cmd[1:]]
+            else:
+                cmd = str(raw_cmd) if raw_cmd is not None else None
+                args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+
+            raw_cwd = spec.get("cwd")
+            cwd = str(raw_cwd).strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
+
+            raw_env = spec.get("env") if isinstance(spec.get("env"), dict) else spec.get("environment")
+            env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+
+            raw_headers = spec.get("headers")
+            headers = {str(k): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
+
+            parsed.append(
+                MCPServerSpec(
+                    id=name,
+                    description=spec.get("description", f"Host-detected MCP server: {name}"),
+                    transport=transport,  # type: ignore[arg-type]
+                    command=cmd,
+                    args=args,
+                    cwd=cwd,
+                    url=url,
+                    headers=headers,
+                    env=env,
+                )
+            )
+        return parsed
+    except Exception:
+        return []
+
+
+def detect_antigravity_global_mcp_servers_with_sources(
+    gemini_config_dir: Optional[Path] = None,
+) -> List[tuple[MCPServerSpec, str]]:
+    """Detect MCP servers configured in global Antigravity config and enabled global plugins."""
+    config_dir = gemini_config_dir or _default_gemini_config_dir()
+    if not config_dir.is_dir():
+        return []
+
+    results: List[tuple[MCPServerSpec, str]] = []
+    seen_ids: set[str] = set()
+
+    def _add_entries(entries: List[MCPServerSpec], source_label: str) -> None:
+        for srv in entries:
+            if srv.id not in seen_ids:
+                seen_ids.add(srv.id)
+                results.append((srv, source_label))
+
+    # 1. Global mcp_config.json (takes precedence over plugin MCPs)
+    _add_entries(
+        _parse_mcp_servers_from_file(config_dir / "mcp_config.json"),
+        "~/.gemini/config/mcp_config.json",
+    )
+
+    # 2. Global plugins map in config.json (overrides plugin.json disabled flag)
+    config_plugins: Dict[str, Any] = {}
+    config_json_path = config_dir / "config.json"
+    if config_json_path.is_file():
+        try:
+            cfg_data = json_loads_sanitized(read_text_sanitized(config_json_path))
+            if isinstance(cfg_data, dict) and isinstance(cfg_data.get("plugins"), dict):
+                config_plugins = cfg_data["plugins"]
+        except Exception:
+            config_plugins = {}
+
+    # 3. Scan ~/.gemini/config/plugins/*
+    plugins_dir = config_dir / "plugins"
+    if plugins_dir.is_dir():
+        for plugin_dir in sorted(plugins_dir.iterdir(), key=lambda p: p.name):
+            if not plugin_dir.is_dir():
+                continue
+            enabled = True
+            manifest_path = plugin_dir / "plugin.json"
+            if manifest_path.is_file():
+                try:
+                    manifest = json_loads_sanitized(read_text_sanitized(manifest_path))
+                    if isinstance(manifest, dict):
+                        enabled = not bool(manifest.get("disabled", False))
+                except Exception:
+                    pass
+
+            cfg_override = config_plugins.get(plugin_dir.name)
+            if isinstance(cfg_override, dict) and isinstance(cfg_override.get("enabled"), bool):
+                enabled = cfg_override["enabled"]
+
+            if not enabled:
+                continue
+
+            cfg_file = plugin_dir / "mcp_config.json"
+            if not cfg_file.is_file():
+                alt_cfg = plugin_dir / ".mcp.json"
+                if alt_cfg.is_file():
+                    cfg_file = alt_cfg
+                else:
+                    continue
+
+            source_label = f"~/.gemini/config/plugins/{plugin_dir.name}/{cfg_file.name}"
+            _add_entries(_parse_mcp_servers_from_file(cfg_file), source_label)
+
+    return results
+
+
+def detect_antigravity_global_mcp_servers(
+    gemini_config_dir: Optional[Path] = None,
+) -> List[MCPServerSpec]:
+    """Return MCPServerSpec list detected from global Antigravity config and enabled plugins."""
+    return [spec for spec, _ in detect_antigravity_global_mcp_servers_with_sources(gemini_config_dir)]
+
+
+def get_antigravity_global_mcp_sources(
+    gemini_config_dir: Optional[Path] = None,
+) -> Dict[str, str]:
+    """Return mapping of global Antigravity MCP server ID to its source config path label."""
+    return {
+        spec.id: source
+        for spec, source in detect_antigravity_global_mcp_servers_with_sources(gemini_config_dir)
+    }
+
+
 def detect_host_mcp_servers(workspace_dir: Optional[Path] = None) -> List[MCPServerSpec]:
-    """Auto-detect configured MCP servers from host environment and config files."""
+    """Auto-detect configured MCP servers from workspace files and Antigravity global config."""
     detected: Dict[str, MCPServerSpec] = {}
     base_dir = workspace_dir or ROOT_DIR
 
@@ -126,60 +284,13 @@ def detect_host_mcp_servers(workspace_dir: Optional[Path] = None) -> List[MCPSer
     ]
 
     for cfg_path in candidate_files:
-        if not cfg_path.exists():
-            continue
-        try:
-            raw = read_text_sanitized(cfg_path)
-            data = json_loads_sanitized(raw)
-            # Standard mcpServers structure or OpenCode "mcp" structure
-            mcp_servers = data.get("mcpServers") or data.get("mcp_servers") or data.get("mcp") or {}
-            if not isinstance(mcp_servers, dict):
-                continue
-            for name, spec in mcp_servers.items():
-                if name in detected or not isinstance(spec, dict):
-                    continue
-                url = spec.get("url") or spec.get("serverUrl")
-                raw_type = str(spec.get("type") or spec.get("transport") or "").lower().strip()
-                if raw_type in ("sse", "http", "stdio"):
-                    transport = raw_type
-                elif raw_type == "local":
-                    transport = "stdio"
-                elif raw_type == "remote" or url:
-                    transport = "http"
-                else:
-                    transport = "stdio"
+        for srv in _parse_mcp_servers_from_file(cfg_path):
+            if srv.id not in detected:
+                detected[srv.id] = srv
 
-                raw_cmd = spec.get("command")
-                raw_args = spec.get("args", [])
-                if isinstance(raw_cmd, list):
-                    cmd = str(raw_cmd[0]) if raw_cmd else None
-                    args = [str(a) for a in raw_cmd[1:]]
-                else:
-                    cmd = str(raw_cmd) if raw_cmd is not None else None
-                    args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
-
-                raw_cwd = spec.get("cwd")
-                cwd = str(raw_cwd).strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
-
-                raw_env = spec.get("env") if isinstance(spec.get("env"), dict) else spec.get("environment")
-                env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
-
-                raw_headers = spec.get("headers")
-                headers = {str(k): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
-
-                detected[name] = MCPServerSpec(
-                    id=name,
-                    description=spec.get("description", f"Host-detected MCP server: {name}"),
-                    transport=transport,  # type: ignore[arg-type]
-                    command=cmd,
-                    args=args,
-                    cwd=cwd,
-                    url=url,
-                    headers=headers,
-                    env=env,
-                )
-        except Exception:
-            continue
+    for srv in detect_antigravity_global_mcp_servers():
+        if srv.id not in detected:
+            detected[srv.id] = srv
 
     return list(detected.values())
 

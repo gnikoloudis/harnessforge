@@ -1233,3 +1233,4 @@ class CompilationResult(SanitizedBaseModel):
     interactive_launch_command: str
     notes: List[str] = Field(default_factory=list)
     memory_excludes: List[str] = Field(default_factory=list)
+    skipped_global_mcps: List[str] = Field(default_factory=list)

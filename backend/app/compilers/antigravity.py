@@ -49,6 +49,8 @@ class AntigravityAdapter(HarnessAdapter):
         run_id: str = "preview-run",
         server_url: str = "http://127.0.0.1:8765",
         workspace_dir: Optional[str] = None,
+        skip_global_mcp_duplicates: bool = True,
+        global_mcp_sources_override: Optional[Dict[str, str]] = None,
     ) -> CompilationResult:
         files: List[CompiledFile] = []
 
@@ -405,9 +407,52 @@ class AntigravityAdapter(HarnessAdapter):
         )
 
         # 7. MCP Servers -> .agents/plugins/<arch_id>/mcp_config.json (official Antigravity location)
-        if registry.all_compiled_specs:
+        from app.mcp.catalog import get_antigravity_global_mcp_sources
+
+        notes: List[str] = [
+            "Compiled always-on workspace rule & subagent orchestration contract into GEMINI.md",
+            f"Generated {len(blueprint.subagents)} subagent definition(s) under {plugin_prefix}/agents/",
+            f"Generated native plugin manifest in {plugin_prefix}/plugin.json + skills",
+        ]
+        skipped_global_mcps: List[str] = []
+        specs_to_emit = list(registry.all_compiled_specs)
+
+        if skip_global_mcp_duplicates and registry.entries:
+            global_sources = (
+                global_mcp_sources_override
+                if global_mcp_sources_override is not None
+                else get_antigravity_global_mcp_sources()
+            )
+            filtered_specs = []
+            reused_descriptions: List[str] = []
+            for entry in registry.entries:
+                matched_source: Optional[str] = None
+                if entry.compiled_id in global_sources:
+                    matched_source = global_sources[entry.compiled_id]
+                elif entry.raw_id in global_sources:
+                    matched_source = global_sources[entry.raw_id]
+
+                if matched_source is not None:
+                    skipped_global_mcps.append(entry.compiled_id)
+                    if entry.compiled_id != entry.raw_id:
+                        reused_descriptions.append(
+                            f"{entry.compiled_id} (from {entry.raw_id} in {matched_source})"
+                        )
+                    else:
+                        reused_descriptions.append(f"{entry.compiled_id} ({matched_source})")
+                else:
+                    filtered_specs.append(entry.spec)
+
+            specs_to_emit = filtered_specs
+            if skipped_global_mcps:
+                notes.append(
+                    "Reused global Antigravity MCP server(s) without duplicating in plugin mcp_config.json: "
+                    + ", ".join(reused_descriptions)
+                )
+
+        if specs_to_emit:
             mcp_servers_map = build_standard_mcp_servers_map(
-                registry.all_compiled_specs,
+                specs_to_emit,
                 workspace_dir=workspace_dir,
                 include_remote_type=False,
             )
@@ -454,10 +499,7 @@ class AntigravityAdapter(HarnessAdapter):
                 "--output-format stream-json --dangerously-skip-permissions"
             ),
             interactive_launch_command=f"{settings.antigravity_binary}",
-            notes=[
-                "Compiled always-on workspace rule & subagent orchestration contract into GEMINI.md",
-                f"Generated {len(blueprint.subagents)} subagent definition(s) under {plugin_prefix}/agents/",
-                f"Generated native plugin manifest in {plugin_prefix}/plugin.json + skills",
-            ],
+            notes=notes,
             memory_excludes=memory_excludes,
+            skipped_global_mcps=skipped_global_mcps,
         )

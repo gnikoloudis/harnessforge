@@ -260,6 +260,7 @@ export default function App() {
   const [newOverrideCache, setNewOverrideCache] = useState<string>("0.30");
 
   const [previewHarness, setPreviewHarness] = useState<HarnessType>("claude_code");
+  const [skipGlobalMcpDuplicates, setSkipGlobalMcpDuplicates] = useState<boolean>(true);
   const [harnessModels, setHarnessModels] = useState<HarnessModelsConfig | null>(null);
   const [newCustomModelId, setNewCustomModelId] = useState<string>("");
   const [newCustomModelLabel, setNewCustomModelLabel] = useState<string>("");
@@ -282,6 +283,8 @@ export default function App() {
     discovered_docs: string[];
     installed_agents: string[];
     installed_commands: string[];
+    skipped_global_mcps?: string[];
+    notes?: string[];
   } | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
@@ -548,7 +551,7 @@ export default function App() {
     }
     compilePreviewTimerRef.current = setTimeout(() => {
       api
-        .compilePreviewInline(selectedBlueprint, previewHarness)
+        .compilePreviewInline(selectedBlueprint, previewHarness, skipGlobalMcpDuplicates)
         .then((res) => {
           setCompiledResult(res);
           setSelectedCompiledFilePath((prev) =>
@@ -564,7 +567,7 @@ export default function App() {
         clearTimeout(compilePreviewTimerRef.current);
       }
     };
-  }, [selectedBlueprint, previewHarness, harnessModels]);
+  }, [selectedBlueprint, previewHarness, harnessModels, skipGlobalMcpDuplicates]);
 
   // Load telemetry events when activeRun changes; auto-prune ghost/stale runs that return 404
   useEffect(() => {
@@ -810,7 +813,11 @@ export default function App() {
       setSelectedBlueprint(saved.blueprint);
       setRawYaml(saved.raw_yaml);
       setBlueprints(await api.listBlueprints());
-      const comp = await api.compilePreviewInline(saved.blueprint, previewHarness);
+      const comp = await api.compilePreviewInline(
+        saved.blueprint,
+        previewHarness,
+        skipGlobalMcpDuplicates
+      );
       setCompiledResult(comp);
       setSaveStatus("saved");
       setShowSaveBlueprintModal(false);
@@ -840,7 +847,11 @@ export default function App() {
       setRawYaml(saved.raw_yaml);
       const bps = await api.listBlueprints();
       setBlueprints(bps);
-      const comp = await api.compilePreviewInline(saved.blueprint, previewHarness);
+      const comp = await api.compilePreviewInline(
+        saved.blueprint,
+        previewHarness,
+        skipGlobalMcpDuplicates
+      );
       setCompiledResult(comp);
       setSaveStatus("saved");
       notify(`Saved blueprint '${saved.blueprint.metadata.name}' (v${saved.blueprint.metadata.version})`);
@@ -4984,7 +4995,8 @@ export default function App() {
                             if (selectedBlueprint) {
                               const comp = await api.compilePreviewInline(
                                 selectedBlueprint,
-                                previewHarness
+                                previewHarness,
+                                skipGlobalMcpDuplicates
                               );
                               setCompiledResult(comp);
                             }
@@ -5105,7 +5117,11 @@ export default function App() {
                                   });
                                   setHarnessModels(saved);
                                   if (selectedBlueprint) {
-                                    const comp = await api.compilePreviewInline(selectedBlueprint, previewHarness);
+                                    const comp = await api.compilePreviewInline(
+                                      selectedBlueprint,
+                                      previewHarness,
+                                      skipGlobalMcpDuplicates
+                                    );
                                     setCompiledResult(comp);
                                   }
                                   notify(`Removed enterprise provider '${prov.id}'`);
@@ -5232,7 +5248,11 @@ export default function App() {
                           setEntProvModelsText("");
                           setEntProvHeaders("");
                           if (selectedBlueprint) {
-                            const comp = await api.compilePreviewInline(selectedBlueprint, previewHarness);
+                            const comp = await api.compilePreviewInline(
+                              selectedBlueprint,
+                              previewHarness,
+                              skipGlobalMcpDuplicates
+                            );
                             setCompiledResult(comp);
                           }
                           notify(
@@ -5313,6 +5333,18 @@ export default function App() {
                     })}
                   </div>
 
+                  {previewHarness === "antigravity" && (
+                    <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] text-slate-300 cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={skipGlobalMcpDuplicates}
+                        onChange={(e) => setSkipGlobalMcpDuplicates(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                      />
+                      <span>Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)</span>
+                    </label>
+                  )}
+
                   {compiledResult && (
                     <>
                       <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1 shrink-0">
@@ -5323,6 +5355,27 @@ export default function App() {
                           {compiledResult.cli_preview_command}
                         </div>
                       </div>
+
+                      {((compiledResult.skipped_global_mcps || []).length > 0 ||
+                        (compiledResult.notes || []).length > 0) && (
+                        <div className="p-2.5 rounded-lg bg-cyan-950/30 border border-cyan-800/50 text-[11px] text-slate-300 space-y-1 shrink-0">
+                          {(compiledResult.skipped_global_mcps || []).length > 0 && (
+                            <div className="text-cyan-200 font-semibold">
+                              Reused Global Antigravity MCPs ({compiledResult.skipped_global_mcps!.length}):{" "}
+                              <span className="font-mono text-emerald-300">
+                                {compiledResult.skipped_global_mcps!.join(", ")}
+                              </span>
+                            </div>
+                          )}
+                          {(compiledResult.notes || []).length > 0 && (
+                            <ul className="space-y-0.5 text-[10px] text-slate-300 list-disc list-inside">
+                              {compiledResult.notes!.map((note, idx) => (
+                                <li key={idx}>{note}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
 
                       {/* Generated File Tabs */}
                       {(() => {
@@ -5467,7 +5520,8 @@ export default function App() {
                                   previewHarness,
                                   targetPath,
                                   selectedTask?.id,
-                                  externalDocsDir.trim()
+                                  externalDocsDir.trim(),
+                                  skipGlobalMcpDuplicates
                                 );
                                 setExportDir(res.target_directory);
                                 setDeploymentReceipt(res);
@@ -5538,6 +5592,26 @@ export default function App() {
                                 {deploymentReceipt.docs_directory || externalDocsDir || "None"}
                               </span>
                             </div>
+                            {(deploymentReceipt.skipped_global_mcps || []).length > 0 && (
+                              <div className="text-slate-300">
+                                <strong>
+                                  Reused Global Antigravity MCPs ({deploymentReceipt.skipped_global_mcps!.length}):
+                                </strong>{" "}
+                                <span className="font-mono text-amber-300">
+                                  {deploymentReceipt.skipped_global_mcps!.join(", ")}
+                                </span>
+                              </div>
+                            )}
+                            {(deploymentReceipt.notes || []).length > 0 && (
+                              <div className="text-[10px] text-slate-300 space-y-0.5">
+                                <strong>Compilation Notes:</strong>
+                                <ul className="list-disc list-inside text-slate-400">
+                                  {deploymentReceipt.notes!.map((note, idx) => (
+                                    <li key={idx}>{note}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
                             <div className="text-[10px] text-slate-400 pt-1 border-t border-emerald-800/40">
                               {previewHarness === "antigravity" ? (
                                 <>
@@ -7479,7 +7553,9 @@ export default function App() {
                             applied.metadata.id,
                             activeRun.harness,
                             targetFolder,
-                            activeRun.task_id
+                            activeRun.task_id,
+                            undefined,
+                            activeRun.harness === "antigravity" ? skipGlobalMcpDuplicates : true
                           );
                           setBlueprints(await api.listBlueprints());
                           await handleSelectBlueprint(applied.metadata.id);

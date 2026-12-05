@@ -1425,6 +1425,7 @@ class HarnessAdapter(ABC):
         run_id: str = "preview-run",
         server_url: str = "http://127.0.0.1:8765",
         workspace_dir: Optional[str] = None,
+        skip_global_mcp_duplicates: bool = True,
     ) -> CompilationResult:
         """Compile blueprint into target harness files and CLI invocation commands."""
         raise NotImplementedError

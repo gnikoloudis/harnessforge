@@ -63,6 +63,7 @@ class ExportToDirectoryRequest(SanitizedBaseModel):
     docs_directory: Optional[str] = None
     task_id: Optional[str] = None
     preserve_existing_memory: bool = True
+    skip_global_mcp_duplicates: bool = True
 
 
 class CreateFromPatternRequest(SanitizedBaseModel):
@@ -315,21 +316,36 @@ def api_delete_blueprint(architecture_id: str) -> Dict[str, Any]:
 class InlineCompilePreviewRequest(SanitizedBaseModel):
     blueprint: AgentArchitecture
     harness: HarnessType
+    skip_global_mcp_duplicates: bool = True
 
 
 @router.post("/compile-preview", response_model=CompilationResult)
 def api_compile_preview_inline(req: InlineCompilePreviewRequest) -> CompilationResult:
     """Compile an in-memory blueprint (including unsaved studio edits) into native harness files for live preview."""
-    return compile_architecture(req.blueprint, harness=req.harness, run_id="preview-run")
+    return compile_architecture(
+        req.blueprint,
+        harness=req.harness,
+        run_id="preview-run",
+        skip_global_mcp_duplicates=req.skip_global_mcp_duplicates,
+    )
 
 
 @router.get("/{architecture_id}/compile/{harness}", response_model=CompilationResult)
-def api_compile_preview(architecture_id: str, harness: HarnessType) -> CompilationResult:
+def api_compile_preview(
+    architecture_id: str,
+    harness: HarnessType,
+    skip_global_mcp_duplicates: bool = True,
+) -> CompilationResult:
     found = get_blueprint(architecture_id)
     if not found:
         raise HTTPException(status_code=404, detail=f"Blueprint '{architecture_id}' not found")
     bp, _, _ = found
-    return compile_architecture(bp, harness=harness, run_id="preview-run")
+    return compile_architecture(
+        bp,
+        harness=harness,
+        run_id="preview-run",
+        skip_global_mcp_duplicates=skip_global_mcp_duplicates,
+    )
 
 
 @router.post("/{architecture_id}/export")
@@ -378,6 +394,7 @@ def api_export_to_directory(architecture_id: str, req: ExportToDirectoryRequest)
         run_id=run_id,
         server_url=server_url,
         workspace_dir=str(target_path),
+        skip_global_mcp_duplicates=req.skip_global_mcp_duplicates,
     )
 
     discovered_docs = (
@@ -434,4 +451,6 @@ def api_export_to_directory(architecture_id: str, req: ExportToDirectoryRequest)
         "installed_commands": installed_commands,
         "files_written": [f.relative_path for f in compilation.files],
         "launch_command": compilation.interactive_launch_command,
+        "skipped_global_mcps": compilation.skipped_global_mcps,
+        "notes": compilation.notes,
     }
