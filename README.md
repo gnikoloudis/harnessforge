@@ -7,11 +7,12 @@
 <p><strong>Design multi-agent architectures visually or in YAML. Compile with dual-mode guardrails across Claude Code, Antigravity, and OpenCode. Benchmark, compare A/B, and evolve specs automatically.</strong></p>
 
 <p>
+  <a href="https://github.com/gnikoloudis/harnessforge/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-38bdf8.svg?style=flat-square" alt="Release v1.0.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981.svg?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Python-%3E%3D3.10-3776ab.svg?style=flat-square&logo=python&logoColor=white" alt="Python >=3.10" />
   <img src="https://img.shields.io/badge/FastAPI-Pydantic%20v2-009688.svg?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI + Pydantic v2" />
   <img src="https://img.shields.io/badge/React%2018-React%20Flow%2012-61dafb.svg?style=flat-square&logo=react&logoColor=black" alt="React 18 + React Flow" />
-  <img src="https://img.shields.io/badge/FastMCP-18%20Tools-a855f7.svg?style=flat-square" alt="FastMCP 18 Tools" />
+  <img src="https://img.shields.io/badge/FastMCP-20%20Tools-a855f7.svg?style=flat-square" alt="FastMCP 20 Tools" />
   <a href="https://github.com/gnikoloudis/harnessforge/stargazers"><img src="https://img.shields.io/github/stars/gnikoloudis/harnessforge?style=flat-square&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/gnikoloudis/harnessforge/issues"><img src="https://img.shields.io/github/issues/gnikoloudis/harnessforge?style=flat-square&color=ef4444" alt="GitHub Issues" /></a>
   <a href="https://github.com/gnikoloudis/harnessforge/commits/main"><img src="https://img.shields.io/github/last-commit/gnikoloudis/harnessforge?style=flat-square&color=6366f1" alt="Last Commit" /></a>
@@ -24,14 +25,17 @@
   <a href="#5-minute-quick-start">5-Min Quick-Start</a> &bull;
   <a href="#dual-track-external-project-workspace-deploy--evaluate">External Deploy &amp; Eval</a> &bull;
   <a href="#reference-catalogs">Reference Catalogs</a> &bull;
+  <a href="RELEASE_NOTES.md">Release Notes</a> &bull;
+  <a href="CHANGELOG.md">Changelog</a> &bull;
   <a href="#contributing--development-guide">Contributing</a>
 </p>
 
 </div>
 
-> **User Manuals & Role Guides**
+> **User Manuals, Role Guides & Release Docs**
 > - **Business Analysts, Product Managers & Consultants (Zero Code):** Start with the **[Non-Technical User Manual](docs/NON_TECHNICAL_USER_MANUAL.md)** for a plain-English walkthrough of visual team design, copy-paste prompt playbooks, and no-code grading.
 > - **Engineers, Architects & Operators:** See the **[Full Technical User Guide](docs/USER_GUIDE.md)** for YAML schemas, per-tab workflows, CLI automation, and FastMCP integration.
+> - **v1.0.0 Release Docs:** Read **[`RELEASE_NOTES.md`](RELEASE_NOTES.md)** for release highlights and **[`CHANGELOG.md`](CHANGELOG.md)** for the complete `v1.0.0` change log.
 
 ---
 
@@ -74,30 +78,39 @@ Scaffold any canonical pattern in one click from **`+ New`** in the Studio, via 
 Every directed workflow arrow (`TopologyEdge`) carries an explicit `order` (`1..N`), `required` vs. conditional flag, `max_loops` cap, optional `artifact_schema`, and one of **8 semantic edge types**:
 `handoff` &bull; `return` &bull; `loopback` &bull; `peer` &bull; `gate_pass` &bull; `gate_escalate` &bull; `artifact` &bull; `tool_signal`
 
+### First-Class Blueprint Memory
+
+HarnessForge models persistent and ephemeral agent memory directly inside `AgentArchitecture` YAML and on the Studio canvas:
+- **3 Backends & 4 Memory Kinds:** Declare `file` (`.md`/`.json`), `native` (`project`/`user`/`local` harness memory), or `mcp` (Knowledge Graph, SQLite, or Mem0 server) stores across **`semantic`**, **`episodic`**, **`working`**, and **`procedural`** memory kinds (`persistent` or `session` lifetime).
+- **Shared + Agent-Private Scoping with Least-Privilege `R` / `RW` Enforcement:** Share stores via `memory_stores` + `memory_access` (`read` [`R`] or `read_write` [`RW`]) or scope private scratchpads inside an agent (`private_memory`). Runtime hooks (`.harness-eval/hook_runner.py` and OpenCode's TS plugin) intercept and block unauthorized writes to `read`-only stores.
+- **Auto-Generated `/remember` & `/recall` Skills + Compaction/Stop Flush Lifecycle:** Automatically synthesizes `/recall` and `/remember` skills when enabled, injects `SessionStart` recall reminders, and enforces `PreCompact` (`context_compaction_threshold_pct`) & `Stop` flush checkpoints (`flush_on_compact`, `flush_on_stop`).
+- **Safe Workspace Persistence vs. Clean Sandbox Seeding:** Re-deploying into an existing workspace preserves persistent memory files (`preserve_existing_memory=True`), whereas benchmark sandboxes always seed fresh initial state (`preserve_existing_memory=False`) and exclude `track_in_git: false` non-`.harness-eval` memory from task diff scoring.
+- **Studio Canvas & Inspector Integration:** Adds the **Rose/Pink 6th canvas node family (`Memory Store`)**, a right-hand **`Memory`** sub-tab with **4 one-click templates** (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*), and an **Agent Memory** configuration panel inside the Node Inspector.
+
 ---
 
 ## Studio Visual Showcase
 
-HarnessForge Studio ships as a 6-tab React 18 + React Flow workspace featuring **Tab 2 (`2. Benchmark Tasks`)**, a reusable **Roles Manager** (`role_id` linking), the **Pattern Gallery (`+ New`)**, **Import Folder** directory reverse-compiler, and an interactive **`? Guide`** drawer (keyboard shortcut `?`).
+HarnessForge Studio ships as a 6-tab React 18 + React Flow workspace featuring **Tab 2 (`2. Benchmark Tasks`)**, a reusable **Roles Manager** (`role_id` linking), a **`Memory` Manager** sub-tab (4 one-click templates), the **Pattern Gallery (`+ New`)**, **Import Folder** directory reverse-compiler, and an interactive **`? Guide`** drawer (keyboard shortcut `?`).
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <p><strong>1. Architecture Studio (Tab 1)</strong><br/><sub>Interactive React Flow canvas with color-coded Orchestrator, Subagent, Skill, Guardrail Hook, and Independent/Embedded MCP nodes, 2-way YAML sync, and live Node Inspector.</sub></p>
+      <p><strong>1. Architecture Studio (Tab 1)</strong><br/><sub>Interactive React Flow canvas with <strong>6 color-coded canvas node families</strong> (Orchestrator, Subagent, Skill, Guardrail Hook, Independent/Embedded MCP, and Rose <strong>Memory Store</strong>), 2-way YAML sync, right-hand <strong>Memory Manager</strong> sub-tab, and live <strong>Agent Memory</strong> Node Inspector.</sub></p>
       <a href="docs/assets/01-architecture-studio.png"><img src="docs/assets/01-architecture-studio.png" alt="Tab 1 Architecture Studio" width="100%" /></a>
     </td>
     <td width="50%" valign="top">
-      <p><strong>2. Execute &amp; Trace (Tab 3)</strong><br/><sub>Pre-Flight readiness checks (<code>READY</code>), single-flight concurrency lock, and live coalesced timeline cards (<code>SessionStart</code>, <code>SubagentStart</code>, <code>PostToolUse</code>, <code>SessionStop</code>) plus copyable <code>execution.log</code>.</sub></p>
+      <p><strong>2. Execute &amp; Trace (Tab 3)</strong><br/><sub>Pre-Flight readiness checks (<code>READY</code>), single-flight concurrency lock, and live coalesced timeline cards (<code>SessionStart</code>, <code>SubagentStart</code>, <code>PostToolUse</code>, <code>PreCompact</code>, <code>SessionStop</code>) plus copyable <code>execution.log</code>.</sub></p>
       <a href="docs/assets/02-execute-trace.png"><img src="docs/assets/02-execute-trace.png" alt="Tab 3 Execute and Trace" width="100%" /></a>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <p><strong>3. 4-Layer Evaluation Scorecard (Tab 4)</strong><br/><sub>Composite 0–100 KPI cards, Per-Node token/cost/latency breakdown, Layer 1 Deterministic Verifiers (<code>pytest</code>, git diff, BA checks), and Layer 3 Rubric Judge + Human 1–5 star grading.</sub></p>
+      <p><strong>3. 4-Layer Evaluation Scorecard (Tab 4)</strong><br/><sub>Composite 0–100 KPI cards, Per-Node token/cost/latency breakdown, <strong>Blueprint Memory Telemetry (Layer 2)</strong> (reads, writes, blocked RO writes), 11 Layer 1 Deterministic Verifiers (<code>pytest</code>, git diff, BA &amp; memory checks), and Layer 3 Rubric Judge + Human 1–5 star grading.</sub></p>
       <a href="docs/assets/03-evaluation-scorecard.png"><img src="docs/assets/03-evaluation-scorecard.png" alt="Tab 4 Evaluation Scorecard" width="100%" /></a>
     </td>
     <td width="50%" valign="top">
-      <p><strong>4. A/B Matrix &amp; AI Advisor v2 Diff (Tabs 5 &amp; 6)</strong><br/><sub>Side-by-side multi-run A/B matrix with automated <code>WINNER</code> detection feeding Tab 6 AI Architecture Advisor diagnoses (<code>CRITICAL</code> / <code>WARNING</code>) and color-coded Unified YAML Patches (<code>v1.0.0 -&gt; v1.1.0</code>).</sub></p>
+      <p><strong>4. A/B Matrix &amp; AI Advisor v2 Diff (Tabs 5 &amp; 6)</strong><br/><sub>Side-by-side multi-run A/B matrix with automated <code>WINNER</code> detection feeding Tab 6 AI Architecture Advisor diagnoses (<code>CRITICAL</code> / <code>WARNING</code> / memory recommendations) and color-coded Unified YAML Patches (<code>v1.0.0 -&gt; v1.1.0</code>).</sub></p>
       <a href="docs/assets/04-ab-matrix-advisor.png"><img src="docs/assets/04-ab-matrix-advisor.png" alt="Tab 6 AI Architecture Advisor Unified YAML Diff" width="100%" /></a>
     </td>
   </tr>
@@ -107,30 +120,31 @@ HarnessForge Studio ships as a 6-tab React 18 + React Flow workspace featuring *
 
 ## Multi-Harness Compilation, Dual-Mode Enforcement & Reverse-Compiler
 
-A single declarative `AgentArchitecture` YAML specification compiles cleanly to native files for all three harnesses while injecting a shared `.harness-eval/` state-machine and telemetry runtime:
+A single declarative `AgentArchitecture` YAML specification compiles cleanly to native files for all three harnesses while injecting a shared `.harness-eval/` state-machine, memory seed, and telemetry runtime:
 
 ```mermaid
 flowchart TD
-    BP["Single AgentArchitecture YAML\n(Orchestrator, Subagents, Roles, Skills, Hooks, MCPs)"] --> Mode{"Topology Enforcement Mode\nprompt | hook | dual"}
+    BP["Single AgentArchitecture YAML\n(Orchestrator, Subagents, Roles, Skills,\nHooks, MCPs, Memory Stores)"] --> Mode{"Topology Enforcement Mode\nprompt | hook | dual"}
 
-    Mode --> CC["Claude Code Compiler\nCLAUDE.md, .claude/agents/*.md,\n.claude/skills/**, .claude/commands/*.md,\n.claude/settings.local.json, .mcp.json"]
-    Mode --> AGY["Antigravity Compiler\nGEMINI.md, .agents/plugins/<id>/plugin.json,\nmcp_config.json, hooks.json,\nrules/AGENTS.md, agents/*.md, skills/**"]
-    Mode --> OC["OpenCode Compiler\nAGENTS.md, opencode.json,\n.opencode/agent/*.md, .opencode/command/*.md,\n.opencode/plugin/harness_eval_telemetry.ts"]
+    Mode --> CC["Claude Code Compiler\nCLAUDE.md (@imports), .claude/agents/*.md (memory:),\n.claude/skills/**, .claude/commands/*.md,\n.claude/settings.local.json (SessionStart/PreCompact), .mcp.json"]
+    Mode --> AGY["Antigravity Compiler\nGEMINI.md, .agents/plugins/<id>/plugin.json,\nmcp_config.json, hooks.json,\nrules/AGENTS.md, rules/MEMORY.md, agents/*.md, skills/**"]
+    Mode --> OC["OpenCode Compiler\nAGENTS.md, opencode.json (instructions),\n.opencode/agent/*.md, .opencode/command/*.md,\n.opencode/plugin/harness_eval_telemetry.ts"]
 
-    CC --> Eval["Shared Runtime Guardrails & Telemetry (.harness-eval/)\nhook_runner.py | topology_config.json | state.json | telemetry.jsonl"]
+    CC --> Eval["Shared Runtime Guardrails, Memory & Telemetry (.harness-eval/)\nhook_runner.py | topology_config.json | state.json | telemetry.jsonl | memory/"]
     AGY --> Eval
     OC --> Eval
 ```
 
-### Enforcement Modes (`topology.enforcement_mode`)
-- **`prompt`**: Compiles explicit routing tables, subagent invocation contracts, and permission rules into `CLAUDE.md` / `rules/AGENTS.md` / `AGENTS.md`.
-- **`hook`**: Enforces tool boundaries, orchestrator write restrictions, edge ordering, and retry caps dynamically via `.harness-eval/hook_runner.py` and `.harness-eval/state.json`.
+### Enforcement Modes (`topology.enforcement_mode`) & Native Memory Compilation
+- **`prompt`**: Compiles explicit routing tables, subagent invocation contracts, permission rules, and memory access policies into `CLAUDE.md` / `rules/AGENTS.md` + `rules/MEMORY.md` / `AGENTS.md`.
+- **`hook`**: Enforces tool boundaries, orchestrator write restrictions, edge ordering, retry caps, and least-privilege `R`/`RW` memory paths dynamically via `.harness-eval/hook_runner.py` and `.harness-eval/state.json`.
 - **`dual`** *(default)*: Combines prompt contracts with deterministic runtime hook enforcement and live telemetry emission to `.harness-eval/telemetry.jsonl` (and HTTP SSE when Studio is running).
+- **Native Harness Memory Targets:** Compiles `CLAUDE.md` `@import` memory references + subagent `memory:` frontmatter + `autoMemoryEnabled` + `SessionStart`/`PreCompact` hooks for **Claude Code**, `.agents/plugins/<id>/rules/MEMORY.md` for **Antigravity**, `opencode.json["instructions"]` + `.opencode/plugin/harness_eval_telemetry.ts` compaction/write guards for **OpenCode**, and shared `.harness-eval/memory/` seeds with SHA-256 `memory_seed_hashes`.
 
 ### Directory-to-Architecture Reverse-Compiler (`Import Folder` / `harnessforge import-dir`)
 Already have agents configured in an existing repository? HarnessForge includes a deterministic + heuristic reverse-compiler (`backend/app/importers/directory_importer.py`):
 - **Auto-detects** Antigravity (`.agents/plugins/*`, `GEMINI.md`), Claude Code (`CLAUDE.md`, `.claude/`, `.mcp.json`), OpenCode (`AGENTS.md`, `opencode.json`, `.opencode/`), or generic `AGENTS.md` / `mcp.json` layouts.
-- **Lossless Round-Trip**: Restores exact topology patterns, `pattern_config`, and edge semantics when `.harness-eval/topology_config.json` is present, or infers the closest pattern with rationale diagnostics otherwise.
+- **Lossless Round-Trip + Heuristic Memory Detection:** Restores exact topology patterns, `pattern_config`, edge semantics, and shared/private memory configs when `.harness-eval/topology_config.json` is present—or heuristically detects `MEMORY.md` / `CLAUDE.local.md` / `.claude/MEMORY.md`, subagent `memory:` frontmatter, `autoMemoryEnabled`, OpenCode extra `instructions`, and memory MCPs (`memory-kg`, `server-memory`, `mem0`).
 - **Automatic Secret Redaction**: Replaces literal tokens, API keys, passwords, and bearer headers in MCP `env`/`headers` with safe `${ENV_VAR}` placeholders (`--redact` enabled by default).
 - **Skill Bundle Linking**: Preserves multi-file skill folders (`SKILL.md` + `references/`, `scripts/`, `assets/`) via `SkillSpec.source_dir`.
 
@@ -223,13 +237,14 @@ You can deploy any blueprint directly into an external project directory, link a
 ## Reference Catalogs
 
 <details>
-<summary><strong>1. Architecture Blueprints Catalog (17 Git-Tracked + 3 Local/Demo-Generated)</strong></summary>
+<summary><strong>1. Architecture Blueprints Catalog (18 Git-Tracked + 3 Local/Studio)</strong></summary>
 
 Verified via `git ls-files blueprints/`:
 
-| Blueprint File (`blueprints/`) | ID | Pattern | Enforcement | Subagents | MCPs | Git Status |
+| Blueprint File (`blueprints/`) | ID | Pattern | Enforcement | Subagents | MCPs / Memory | Git Status |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- |
 | `planner-coder-verifier.yaml` | `planner-coder-verifier` | `sequential-pipeline` | `prompt` | 3 | `playwright`, `code-graph` | Tracked |
+| `memory-augmented-sdlc.yaml` | `memory-augmented-sdlc` | `generator-verifier-loop` | `dual` | 3 | `code-graph`, `memory-kg` *(+3 shared memory stores)* | Tracked |
 | `planner-coder-verifier-custom.yaml` | `planner-coder-verifier-custom` | `generator-verifier-loop` | `dual` | 5 | `codegraph` | Tracked |
 | `custom-sdlc.yaml` | `custom-sdlc` | `generator-verifier-loop` | `dual` | 5 | `codegraph` | Tracked |
 | `solo-generalist.yaml` | `solo-generalist` | `solo` | `dual` | 0 | — | Tracked |
@@ -253,7 +268,7 @@ Verified via `git ls-files blueprints/`:
 </details>
 
 <details>
-<summary><strong>2. Benchmark Tasks (9 Git-Tracked Tasks, 8 Sample Repos) &amp; All 10 Deterministic Verifier Types</strong></summary>
+<summary><strong>2. Benchmark Tasks (9 Git-Tracked Tasks, 8 Sample Repos) &amp; All 11 Deterministic Verifier Types</strong></summary>
 
 #### Benchmark Tasks (`tasks/*.yaml` — all 9 tracked in Git)
 
@@ -271,7 +286,7 @@ Verified via `git ls-files blueprints/`:
 
 Starter sandboxes live in `tasks/sample_repos/` (`auth_service`, `client_saas_metrics`, `financial_analysis`, `order_pricing`, `rate_limiter`, `tba_stakeholder_intake`, `tdd_calculator_service`, `vulnerable_auth_api`).
 
-#### All 10 Deterministic Outcome Verifier Types (`backend/app/evaluator/deterministic.py`)
+#### All 11 Deterministic Outcome Verifier Types (`backend/app/evaluator/deterministic.py`)
 
 | Verifier `type` | Domain | What It Validates |
 | :--- | :--- | :--- |
@@ -285,6 +300,7 @@ Starter sandboxes live in `tasks/sample_repos/` (`auth_service`, `client_saas_me
 | `user_story_invest_check` | No-Code BA | Audits Connextra format (`>=2`), 3 Cs (`EPIC-xx`/`US-xxx`, Developer rules, `>=2` BDD `Given/When/Then` + `TC-xxx`), all 6 INVEST terms, and DoR/DoD |
 | `markdown_sections_present` | No-Code Docs | Verifies every comma-separated heading/section in `pattern` appears in `target_path` |
 | `mermaid_diagram_valid` | No-Code Workflows | Validates fenced ```` ```mermaid ```` blocks (`flowchart`, `graph`, `sequenceDiagram`, `stateDiagram`, `erDiagram`) with edges (`-->` or `->>`) |
+| `memory_updated` | Memory | Validates that target (or seeded/default) memory file exists, differs from initial seed SHA-256 hash, and optionally matches regex `pattern` |
 
 </details>
 
@@ -320,20 +336,21 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 </details>
 
 <details>
-<summary><strong>5. FastMCP Server (18 Tools, 8 Presets, Cross-Platform Config &amp; 3 Demos)</strong></summary>
+<summary><strong>5. FastMCP Server (20 Tools, 11 Presets, Cross-Platform Config &amp; 3 Demos)</strong></summary>
 
-#### All 18 Exposed FastMCP Tools (`app.mcp.server`)
+#### All 20 Exposed FastMCP Tools (`app.mcp.server`)
 
 | Category | Tools |
 | :--- | :--- |
 | **Discovery (4)** | `list_architecture_patterns`, `list_mcp_catalog`, `list_blueprints_and_tasks`, `inspect_blueprint` |
 | **Authoring & Import (6)** | `describe_and_build_system`, `save_blueprint`, `update_blueprint`, `delete_blueprint`, `validate_and_save_blueprint`, `import_blueprint_from_directory` |
 | **MCP Scope Management (3)** | `upsert_blueprint_mcp_server`, `convert_blueprint_mcp_scope`, `remove_blueprint_mcp_server` |
+| **Memory Management (2)** | `upsert_blueprint_memory`, `remove_blueprint_memory` |
 | **Deploy & Benchmark (3)** | `compile_and_deploy_system`, `create_benchmark_task`, `run_benchmark_task` |
 | **Evaluate & Advise (2)** | `evaluate_workspace_deliverables`, `get_advisor_recommendations` |
 
-#### 8 Built-In MCP Catalog Presets (`backend/app/mcp/catalog.py`)
-`sqlite` &bull; `yahoofinance` &bull; `code-graph` &bull; `stitch` &bull; `postgres` &bull; `github` &bull; `playwright` &bull; `filesystem` *(plus automatic host detection from `mcp.json`, `.agent/mcp.json`, `.agents/mcp.json`, `opencode.json`, and `~/.codegraphcontext/mcp.json`)*.
+#### 11 Built-In MCP Catalog Presets (`backend/app/mcp/catalog.py`)
+`sqlite` &bull; `yahoofinance` &bull; `code-graph` &bull; `stitch` &bull; `postgres` &bull; `github` &bull; `playwright` &bull; `filesystem` &bull; `memory-kg` &bull; `memory-sqlite` &bull; `memory-mem0` *(plus automatic host detection from `mcp.json`, `.agent/mcp.json`, `.agents/mcp.json`, `opencode.json`, and `~/.codegraphcontext/mcp.json`)*.
 
 #### Cross-Platform `mcp.json` Configuration
 Replace `/path/to/harnessforge` with your local clone path (on Windows, use `C:/path/to/harnessforge/backend/.venv/Scripts/python.exe` with forward slashes):
@@ -440,7 +457,7 @@ npm run build
 │   │   ├── db/             # SQLite run/telemetry DB & YAML storage
 │   │   ├── evaluator/      # 4-layer engine: deterministic, trajectory, judge, advisor + A/B matrix
 │   │   ├── importers/      # Directory-to-architecture reverse-compiler + secret redaction
-│   │   ├── mcp/            # FastMCP server (18 tools) & 8-preset catalog
+│   │   ├── mcp/            # FastMCP server (20 tools) & 11-preset catalog
 │   │   ├── patterns/       # 7 canonical + 6 legacy pattern registry & scaffolder
 │   │   ├── runner/         # Isolated Git sandbox runner & transcript parsers
 │   │   ├── schemas/        # Pydantic v2 models (blueprint, task, evaluation)
@@ -458,8 +475,10 @@ npm run build
 │   ├── assets/             # SVG hero banner & live Studio showcase screenshots
 │   ├── NON_TECHNICAL_USER_MANUAL.md
 │   └── USER_GUIDE.md
+├── CHANGELOG.md            # Keep a Changelog release history
 ├── LICENSE                 # MIT License
 ├── README.md
+├── RELEASE_NOTES.md        # GitHub release summary for v1.0.0
 └── start_studio.bat        # Windows one-click Studio launcher
 ```
 

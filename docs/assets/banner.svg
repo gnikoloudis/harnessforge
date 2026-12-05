@@ -95,10 +95,10 @@
     <circle cx="350" cy="221" r="3.5" fill="#10b981" />
     <text x="360" y="225" fill="#e2e8f0">OpenCode</text>
 
-    <!-- FastMCP · 18 Tools -->
+    <!-- FastMCP · 20 Tools -->
     <rect x="446" y="206" width="154" height="30" rx="8" fill="#0f172a" stroke="#6366f1" stroke-opacity="0.55" stroke-width="1" />
     <circle cx="462" cy="221" r="3.5" fill="#a855f7" />
-    <text x="472" y="225" fill="#e9d5ff">FastMCP &#xB7; 18 Tools</text>
+    <text x="472" y="225" fill="#e9d5ff">FastMCP &#xB7; 20 Tools</text>
   </g>
 
   <!-- Bottom 4-Layer Scoring Formula Strip -->

@@ -32,7 +32,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="HarnessForge — Agent Architecture Design & Harness Evaluation Studio",
-    version="0.1.0",
+    version="1.0.0",
     description=(
         "Design multi-agent architectures visually or in YAML, compile to Claude Code, Antigravity, "
         "and OpenCode, execute tasks in isolated Git sandboxes, and evaluate performance across 4 layers."
