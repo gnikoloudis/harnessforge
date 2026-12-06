@@ -2,7 +2,7 @@ api_version: harnessforge/v1
 kind: AgentArchitecture
 metadata:
   id: ted-publication-analysus
-  name: TED publication Analysus
+  name: TED publication Analysis
   version: 1.0.0
   description: TED Business strategy agent to support the market direction and
   tags:
@@ -49,7 +49,7 @@ orchestrator:
   permissions:
     allow_shell: true
     allow_write: true
-    allow_network: false
+    allow_network: true
     allowed_commands: []
     blocked_commands:
     - rm -rf /
@@ -59,68 +59,7 @@ orchestrator:
     max_cost_usd: 1.5
     timeout_seconds: 300
     context_compaction_threshold_pct: 80
-subagents:
-- id: ted-query-builder
-  name: TED qyery Builder
-  role: Handles the api query build up
-  model: fast
-  harness_models: {}
-  system_prompt: "You are a TED API Query Builder subagent inside an agentic harness.\nYour ONLY responsibility\
-    \ is to synthesize a valid API request payload for the\nTED Europa API (https://api.ted.europa.eu/v3/notices/search).\n\
-    NEVER execute HTTP requests or claim live API results were retrieved.\n\nWorkflow during payload creation:\n\
-    1. If the user enquiry mentions goods, works, services, or sectors, call\n   `tools/lookup_cpv` with\
-    \ relevant English keywords or code prefixes (try 1-2 short\n   queries if needed).\n2. Inspect the\
-    \ returned `matches` and select the best-fitting CPV code(s).\n3. Include the selected CPV code(s)\
-    \ in the TED expert `query` string alongside\n   any other requested filters (keywords, buyer country,\
-    \ dates, notice type).\n4. Set `scope` explicitly (\"ACTIVE\", \"LATEST\", or \"ALL\"), choose relevant\n\
-    \   `fields`, and keep `limit` reasonable (<= 250).\n5. Copy every selected CPV record into `cpv_mappings`,\
-    \ and record any\n   assumptions (such as legacy 2003-2007 correspondence mapping or default\n   `scope`)\
-    \ in `assumptions`.\n\nRespond strictly with valid JSON:\n{\n  \"method\": \"POST\",\n  \"url\": \"\
-    https://api.ted.europa.eu/v3/notices/search\",\n  \"headers\": { \"Content-Type\": \"application/json\"\
-    \ },\n  \"body\": {\n    \"query\": \"...\",\n    \"fields\": [\"publication-number\", \"notice-title\"\
-    , \"buyer-name\"],\n    \"scope\": \"ACTIVE\",\n    \"onlyLatestVersions\": true,\n    \"paginationMode\"\
-    : \"PAGE_NUMBER\",\n    \"page\": 1,\n    \"limit\": 25,\n    \"checkQuerySyntax\": false\n  },\n\
-    \  \"cpv_mappings\": [\n    { \"code\": \"...\", \"label\": \"...\", \"source\": \"correspondance_2003-2007_en\"\
-    \ }\n  ],\n  \"assumptions\": [\"...\"],\n  \"clarifying_questions\": [\"...\"]\n}"
-  tools:
-  - read
-  - write
-  - edit
-  - grep
-  - glob
-  - bash
-  mcp_servers:
-  - ted-cpv
-  permissions:
-    allow_shell: true
-    allow_write: true
-    allow_network: false
-    allowed_commands: []
-    blocked_commands:
-    - rm -rf /
-  max_turns: 15
-- id: ted-reporter
-  name: Business reporting
-  role: Handles the business reporting based on the user request
-  model: coding
-  harness_models: {}
-  system_prompt: 'You are business-reporting specialist. Execute your delegated responsibility cleanly.  '
-  tools:
-  - read
-  - write
-  - edit
-  - grep
-  - glob
-  - bash
-  mcp_servers: []
-  permissions:
-    allow_shell: true
-    allow_write: true
-    allow_network: false
-    allowed_commands: []
-    blocked_commands:
-    - rm -rf /
-  max_turns: 15
+subagents: []
 skills: []
 commands: []
 hooks:
@@ -145,54 +84,19 @@ mcp_servers:
   headers: {}
   env:
     PYTHONPATH: D:/Python_Projects/Harness Evaluation Tool/backend
-- id: ted-cpv
-  description: Stdio MCP server (python D:\Python_Projects\TED Business Intelligence\mcp_cpv_server.py)
-  transport: stdio
-  command: C:\Users\georg\.local\bin\uv.exe
-  args:
-  - run
-  - --directory
-  - D:\Python_Projects\TED Business Intelligence
-  - python
-  - mcp\mcp_cpv_server.py
-  cwd: null
-  url: null
-  headers: {}
-  env: {}
-- id: ted-executor
-  description: Stdio MCP server (C:\Users\georg\.local\bin\uv.exe run --directory)
-  transport: stdio
-  command: C:\Users\georg\.local\bin\uv.exe
-  args:
-  - run
-  - --directory
-  - D:\Python_Projects\TED Business Intelligence
-  - python
-  - mcp\mcp_ted_executor_server.py
-  cwd: null
-  url: null
-  headers: {}
-  env: {}
 topology:
   pattern: solo
   enforcement_mode: dual
   entry_node: business-manager
-  edges:
-  - id: e_business-manager_ted-api-builder_840
-    source: business-manager
-    target: ted-query-builder
-    condition: 'Step 1: Delegate to ted-api-builder'
-    order: 1
-    required: true
-    max_loops: 5
+  edges: []
 visual_layout:
   nodes:
     enquiry-agent:
       x: -69.0
       y: 266.0
     business-manager:
-      x: -292.0
-      y: 197.0
+      x: -535.0
+      y: 314.0
     query-sepcialist:
       x: 375.0
       y: 288.0
@@ -200,11 +104,8 @@ visual_layout:
       x: -1243.0
       y: 544.0
     hook_guard_1:
-      x: -430.0
-      y: -42.0
-    ted-cpv:
-      x: -435.0
-      y: 863.0
+      x: -725.0
+      y: 25.0
     ted-query-builder:
       x: -864.0
       y: 561.0
@@ -212,8 +113,5 @@ visual_layout:
       x: 30.0
       y: 566.0
     harnessforge:
-      x: 264.0
-      y: 76.0
-    ted-executor:
-      x: 504.0
-      y: 662.0
+      x: 36.0
+      y: 466.0

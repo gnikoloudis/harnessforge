@@ -363,32 +363,32 @@ topology:
 visual_layout:
   nodes:
     root_orchestrator:
-      x: 380.0
-      y: 40.0
+      x: 26.0
+      y: -64.0
     planner:
-      x: 80.0
-      y: 260.0
+      x: -320.0
+      y: 277.0
     coder:
-      x: 380.0
-      y: 260.0
+      x: 111.0
+      y: 287.0
     verifier:
-      x: 680.0
-      y: 260.0
+      x: 754.0
+      y: 290.0
     enforce_orchestrator_delegation:
-      x: 980.0
-      y: 40.0
+      x: 644.0
+      y: -115.0
     mcp:code-graph:
-      x: 980.0
-      y: 200.0
+      x: 1314.0
+      y: 202.0
     mcp:memory-kg:
-      x: 980.0
-      y: 340.0
+      x: 1279.0
+      y: 594.0
     memory:project_memory:
-      x: 980.0
-      y: 500.0
+      x: 136.0
+      y: 866.0
     memory:session_notes:
-      x: 1260.0
-      y: 500.0
+      x: 763.0
+      y: 868.0
     memory:kg_memory:
-      x: 980.0
-      y: 640.0
+      x: 445.0
+      y: 871.0

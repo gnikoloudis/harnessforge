@@ -90,18 +90,19 @@ npm install
 Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to complete a full design-to-evaluation cycle:
 
 ### Step 1: Explore an Architecture in Tab 1 (`1. Architecture Studio`)
-1. Look at the **left sidebar** under **Architecture Blueprints**. You will see 3 pre-built architectures:
-   - **Solo Generalist Agent (Baseline)**: 1 root agent doing everything alone.
-   - **Planner -> Coder <-> Verifier (Actor-Critic Loop)**: 1 root orchestrator coordinating 3 specialized subagents.
-   - **Parallel Specialist Swarm**: A triage coordinator fanning out to backend, security, and test specialists.
+1. Look at the **left sidebar** under **Architecture Blueprints**. You will see all **21 pre-built blueprints** from `blueprints/`—including:
+   - **Solo Generalist Agent (Baseline)** (`solo-generalist`): 1 root agent doing everything alone.
+   - **Planner -> Coder <-> Verifier (Actor-Critic Loop)** (`planner-coder-verifier`): 1 root orchestrator coordinating 3 specialized subagents.
+   - **Memory-Augmented SDLC (React+Python)** (`memory-augmented-sdlc-react-python`): 3 specialized subagents with shared + private memory stores, Knowledge Graph + `code-graph` + embedded `playwright` MCPs, and `/recall` + `/remember` skills.
+   - **Parallel Specialist Swarm** (`parallel-specialist-swarm`): A triage coordinator fanning out to backend, security, and test specialists.
 2. Click on **Planner -> Coder <-> Verifier**.
 3. On the **center canvas**, click any node card (for example, click **Architecture Planner (`planner`)** or **Implementation Engineer (`coder`)**).
-4. Look at the **right panel (`Node Inspector`)**: you can immediately see and edit that agent's Name, Role, Model Tier, `Allow Write/Edit` checkbox, `Allow Bash/Shell` checkbox, and System Prompt.
+4. Look at the **right-hand Studio Rail (`60px` outer-right vertical icon rail)** grouped into **`Inspect`** (`Inspect`), **`Configure`** (`Roles`, `Memory`, `Cmds`, `Models`), and **`Output`** (`YAML`, `Compile`). The collapsible, drag-resizable pane (`360–780px`, default `460px`, persisted across reloads; double-click the left-edge separator to reset) opens to **`Node Inspector`**, where you can view and edit that agent's Name, Role, Model Tier, `Allow Write/Edit` checkbox, `Allow Bash/Shell` checkbox, Memory Access, and System Prompt.
 
 ### Step 2: Preview the Compiled Harness Files
-1. In the **right panel** of Tab 1, click the **`Compiled Harness Files`** tab at the top right.
-2. Click between **`Claude Code`**, **`Antigravity (AGY)`**, and **`OpenCode`**.
-3. Click the file pills (`CLAUDE.md`, `.claude/agents/planner.md`, `.claude/settings.local.json`, `.harness-eval/hook_runner.py`, `opencode.json`, etc.) to see the exact native configuration files HarnessForge generates for each tool.
+1. On the **outer-right vertical icon rail** of Tab 1, click **`Compile`** (`Compiled & Deploy`) and make sure the **`Preview Files`** sub-tab is active.
+2. Click between **`Claude Code`**, **`Antigravity (AGY)`**, and **`OpenCode`**. When **`Antigravity (AGY)`** is selected, notice the **`Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)`** checkbox (checked by default) that omits servers already configured in `~/.gemini/config` from `.agents/plugins/<id>/mcp_config.json` while keeping full MCP docs and frontmatter intact.
+3. Click the file pills (`CLAUDE.md`, `.claude/agents/planner.md`, `.claude/settings.local.json`, `.harness-eval/hook_runner.py`, `.agents/plugins/<id>/...`, `opencode.json`, etc.) to inspect the exact native configuration files HarnessForge generates for each tool.
 
 ### Step 3: Run Your First Benchmark
 1. Look at the **top-right corner** of the top navigation bar.
@@ -143,24 +144,27 @@ Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to compl
   - Step 1 lets you pick the directory path, harness auto-detect or explicit override, **Redact MCP Secrets** (`${ENV_VAR}` placeholders), and **Link Skill Bundle Folders** (`source_dir` for multi-file skills); Step 2 lets you switch between detected harnesses/plugins, inspect lossless `topology_config.json` vs. heuristic pattern rationale, edit the Name/Slug ID (or toggle **Overwrite**), and click **`Import & Open on Canvas`**.
 - **Adding Nodes**:
   - Click **`Subagent`** or **`+ Agent + MCP`** in the left sidebar to spawn a new specialist subagent on the canvas.
-  - Click **`Guardrail`** to add a `PreToolUse`, `PostToolUse`, `SubagentStop`, `Stop`, or `UserPromptSubmit` guardrail rule, **`Skill`** for `SKILL.md` / folder bundles, or **`Independent MCP`** / **`Import Independent MCP JSON`** for shared external tool nodes.
+  - Click **`Guardrail`** to add a `PreToolUse`, `PostToolUse`, `SubagentStop`, `Stop`, or `UserPromptSubmit` guardrail rule, **`Skill`** for `SKILL.md` / folder bundles, **`Independent MCP`** / **`Import Independent MCP JSON`** for shared external tool nodes, or **`+ Memory Store`** to add a Rose-colored shared **Memory Store** node to the canvas.
 - **Wiring Handoff Edges (8 Semantic Edge Types)**:
   - Hover over the bottom handle (dot) of any node on the canvas, click and drag a line to the top handle of another node.
   - This creates a directed rule in **Workflow Handoff Edges** supporting 8 edge types (`handoff`, `return`, `loopback`, `peer`, `gate_pass`, `gate_escalate`, `artifact`, `tool_signal`), explicit `1..N` ordering, `Required` vs. `Conditional` toggles, and `max_loops` caps.
-- **Roles Manager (`Roles` Sub-Tab & `role_id`)**:
-  - Open the **`Roles`** sub-tab in the right panel (`RolesManagerPanel`) to define reusable `RoleSpec` templates once (compiled into `## Role Definition` inside subagent prompts) with default model tiers, tools, and permissions, then link subagents via `role_id`.
+- **Roles Manager (`Roles` Right-Rail Button & `role_id`)**:
+  - Click **`Roles`** on the right icon rail (`RolesManagerPanel`) to define reusable `RoleSpec` templates once (compiled into `## Role Definition` inside subagent prompts) with default model tiers, tools, and permissions, then link subagents via `role_id`.
   - If a subagent references a missing `role_id`, the amber **Unresolved role_id** banner offers one-click **`Create Role`** or **`Unlink`**.
+- **Memory Manager & Agent Memory (`Memory` Right-Rail Button & `AgentMemoryConfigPanel`)**:
+  - Click **`Memory`** on the right icon rail to manage shared `memory_stores` (with 4 one-click starter templates: *Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*) across `file`, `native`, and `mcp` backends and `semantic`, `episodic`, `working`, and `procedural` kinds.
+  - Inside any agent's **`Inspect`** panel (`AgentMemoryConfigPanel`), bind shared stores with least-privilege **`read` (`R`)** or **`read_write` (`RW`)** access, add agent-private `private_memory` stores, set `native_memory_scope`, and toggle auto-generated `/recall` + `/remember` skills and `PreCompact` / `Stop` flush checkpoints.
 - **MCP Scopes: Embedded (`embedded_mcp_servers`) vs. Independent (`mcp_servers`)**:
   - Attach **Embedded MCPs** privately inside an individual agent's Inspector (`embedded_mcp_servers`, auto-namespaced if identical raw IDs appear on multiple agents), or wire **Independent MCPs** as shared purple canvas nodes (`mcp_servers`).
   - Paste standard `{"mcpServers": {...}}` configs via the JSON Importer (with automatic `"/path/to/directory"` → `"${WORKSPACE}"` replacement) and promote or move/clone MCPs between Embedded and Independent scopes in one click.
 - **Permission Guardrails (`Read-Only` vs `Write: ON`)**:
   - For a multi-agent setup, uncheck **`Allow Direct File Write`** on the `Root Orchestrator` and on your `Planner` / `Verifier` subagents, leaving it checked **only** on your `Coder` subagent.
   - This guarantees the Root Orchestrator cannot bypass your subagents and edit code itself.
-- **`YAML Spec (2-Way)` Sub-Tab**:
+- **`YAML` Right-Rail Button (2-Way Blueprint Sync)**:
   - Every drag, prompt edit, or permission toggle on the visual canvas automatically updates the YAML specification.
-  - You can also type or paste YAML directly into the editor and click **`Apply & Save YAML`** to update the visual canvas.
-- **`Compiled` Sub-Tab (`1. Deploy & Link Docs` & `2. Evaluate Project`)**:
-  - Preview every file generated for **Claude Code**, **Antigravity (AGY)**, or **OpenCode**.
+  - Click **`YAML`** on the right icon rail to type or paste YAML directly into the editor and click **`Apply & Save YAML`** to update the visual canvas.
+- **`Compile` Panel (`Preview Files` & `Deploy & Evaluate` Sub-Tabs)**:
+  - Click **`Compile`** on the outer-right icon rail, then switch between **`Preview Files`** (inspect generated native files for **Claude Code**, **Antigravity (AGY)**, or **OpenCode**, headless invocation commands, and Antigravity's **`Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)`** checkbox) and **`Deploy & Evaluate`** (**`1. Deploy & Link Docs`** & **`2. Evaluate Project`**).
   - **Field 0 — Architecture Blueprint to Deploy**: The active multi-agent blueprint being compiled and exported.
   - **Field 1 — Target Project Workspace Folder**: Any folder on your computer (e.g., `D:\Projects\my-app`) where HarnessForge writes the native agents, skills, commands, and hooks.
   - **Field 2 — External Reference Documentation Folder (Optional)**: A separate folder containing customer requirements, workshops, or specs that your agents need read access to without copying them into the code repo.
@@ -168,7 +172,7 @@ Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to compl
     - **What it is**: The **grading checklist / automated verifier suite** that HarnessForge runs against your Target Project Workspace Folder when you click **`2. Evaluate Project`**.
     - **Why choosing the right option matters**: Every option in this dropdown defines its own **Layer 1 Deterministic Verifiers** (which account for **45%** of your total Composite Score). Always match the selected option to the work your agents actually performed in that folder.
 
-    #### Detailed Guide to Every Dropdown Option
+    #### Detailed Guide to All 9 Built-In Benchmark Task Options
 
     1. **`FocusFlow To-Do Application — Full TBA Delivery Pack (From 5 Workshops & Customer Intake) (4 verifiers)`** (`tba-focusflow-todo-app`)
        - **Best for**: Evaluating a **Technical Business Analyst (TBA)** architecture on the FocusFlow To-Do App documentation (`test_application_docs/` or your own copy of `Documentation/`).
@@ -218,20 +222,43 @@ Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to compl
          - `pytest_pass` *(weight `2.0`, required)* — Runs `pytest -v` on `test_pricing.py`.
          - `file_exists` *(weight `0.5`, required)* — Confirms `pricing.py` exists and was preserved.
 
-    7. **Evaluating Your Own Custom Code / React UI / Domain Project?**
-       - None of the 6 built-in tasks above will match your custom filenames or test commands (e.g., `npm run build`, `npx tsc -b`, `npx vitest run`).
-       - Instead, open **Tab 2 (`2. Benchmark Tasks`)**, duplicate any task YAML with a new `id` (e.g., `my-react-ui-app`), define your own verifiers (`command_exit_code`, `file_exists`, `file_contains_regex`, etc.), and click **`Save Task YAML`**. Your new task immediately appears in this dropdown!
+    7. **`Security AST Vulnerability Triage & Patch Benchmark (3 verifiers)`** (`security-ast-bugfix-triage`)
+       - **Best for**: Evaluating a security team using `code-graph` MCP on `tasks/sample_repos/vulnerable_auth_api` (`auth.py`).
+       - **Python required in target folder?**: **Yes** (`pytest -v test_auth.py`).
+       - **Exact Verifiers Executed**:
+         - `file_contains_regex` *(weight `2.0`, required)* — Confirms `compare_digest` is used in `auth.py`.
+         - `file_contains_regex` *(weight `2.0`, required)* — Confirms redirect validation (`startswith`) in `auth.py`.
+         - `pytest_pass` *(weight `4.0`, required)* — Runs `pytest -v test_auth.py`.
+
+    8. **`TDD User Story to Test Suite & Implementation Benchmark (3 verifiers)`** (`tdd-user-story-implementation`)
+       - **Best for**: Evaluating test-first engineering teams (`tdd-user-story-developer`) on `tasks/sample_repos/tdd_calculator_service` (`USER_STORIES.md`).
+       - **Python required in target folder?**: **Yes** (`pytest -v tests/test_service.py`).
+       - **Exact Verifiers Executed**:
+         - `file_exists` *(weight `2.0`, required)* — Confirms `tests/test_service.py` was authored.
+         - `file_exists` *(weight `2.0`, required)* — Confirms `service.py` was implemented.
+         - `pytest_pass` *(weight `4.0`, required)* — Runs `pytest -v tests/test_service.py`.
+
+    9. **`Financial News Correlation & Anomaly Ingestion Benchmark (2 verifiers)`** (`financial-news-correlation-benchmark`)
+       - **Best for**: Evaluating data/MCP analyst teams (`financial-market-news-analyst` with `sqlite` + `yahoofinance` MCPs) on `tasks/sample_repos/financial_analysis`.
+       - **Python required in target folder?**: **No** (`file_exists` + `file_contains_regex`).
+       - **Exact Verifiers Executed**:
+         - `file_exists` *(weight `2.0`, required)* — Confirms `correlation_report.json` was generated.
+         - `file_contains_regex` *(weight `2.0`, required)* — Confirms `"AAPL"` or `"NVDA"` metrics appear in `correlation_report.json`.
+
+    10. **Evaluating Your Own Custom Code / React UI / Domain Project?**
+        - None of the 9 built-in tasks above will match your custom filenames or test commands (e.g., `npm run build`, `npx tsc -b`, `npx vitest run`).
+        - Instead, open **Tab 2 (`2. Benchmark Tasks`)**, duplicate any task YAML with a new `id` (e.g., `my-react-ui-app`), define your own verifiers (`command_exit_code`, `file_exists`, `file_contains_regex`, `memory_updated`, etc.), and click **`Save Task YAML`**. Your new task immediately appears in this dropdown!
 
     - **What happens step-by-step when you click `2. Evaluate Project`**:
-      1. **Ingests Session Telemetry**: Reads `.harness-eval/state.json` and `.harness-eval/telemetry.jsonl` from your Target Project Workspace Folder (capturing every tool call, subagent handoff, duration, estimated tokens, and any blocked guardrail violations).
+      1. **Ingests Session Telemetry & Antigravity Transcripts**: Discovers `.harness-eval/state.json` and `.harness-eval/telemetry.jsonl` across both workspace root `.harness-eval/` and Antigravity plugin-nested `.agents/plugins/<id>/.harness-eval/` (deduplicating repeated events and scoping to the latest `root_conversation_id`), and overlays real `PLANNER_RESPONSE` token/cost usage when transcript paths are present.
       2. **Runs Layer 1 Deterministic Verifiers (45% of score)**: Executes every verifier defined in the selected **Evaluation Benchmark Task** directly inside your Target Project Workspace Folder. *(Note: No-code BA/Document verifiers do **not** require Python to be installed in your target workspace.)*
-      3. **Computes Layer 2 & Layer 3 Scores (55% of score)**: Grades **Topology Adherence (20%)**, **Efficiency (15%)**, and **Qualitative Judge Dimensions (20%)**, then opens **Tab 4 (`4. Evaluation Scorecard`)**.
+      3. **Computes Layer 2 & Layer 3 Scores (55% of score)**: Grades **Topology Adherence (20%)**, **Efficiency (15%)** (including **Blueprint Memory Telemetry**: `Memory Reads`, `Memory Writes`, `Blocked RO Writes`), and **Qualitative Judge Dimensions (20%)**, then opens **Tab 4 (`4. Evaluation Scorecard`)**.
       4. **Feeds Tab 5 & Tab 6**: Saves the evaluated run so you can compare harnesses side-by-side in **Tab 5 (`A/B Matrix`)** (e.g., Antigravity vs. OpenCode) and generate targeted `v2` blueprint fixes in **Tab 6 (`AI Advisor`)** for any verifier that failed.
 
 ### Tab 2: Benchmark Tasks & Verifiers
 Use this tab to inspect, edit, or create the **Evaluation Benchmark Tasks** that appear in Field 3 (`Evaluation Benchmark Task`) and Tab 3:
 - **Task Prompt**: The problem statement sent to the harness when running headless or simulated benchmarks.
-- **Deterministic Outcome Verifiers (Layer 1 — 45% of Composite Score)**:
+- **Deterministic Outcome Verifiers (11 Types — Layer 1, 45% of Composite Score)**:
   - **Code & CLI Verifiers**:
     - `pytest_pass`: Runs `pytest -v` (or a specified pytest command) and checks `exit_code == 0`.
     - `command_exit_code`: Runs any custom shell command (e.g., `npm run build`, `npx tsc -b`, `npx vitest run`, `ruff check`, `mypy`) and checks `exit_code == 0`.
@@ -241,6 +268,8 @@ Use this tab to inspect, edit, or create the **Evaluation Benchmark Tasks** that
     - `markdown_sections_present`: Confirms all required headings/sections (e.g., `Epics`, `User Stories`, `Traceability Matrix`) exist in a target Markdown file.
     - `mermaid_diagram_valid`: Validates fenced ```` ```mermaid ```` blocks (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `erDiagram`) in `WORKFLOWS_AND_DELIVERY_DOCS.md`.
     - `file_exists` / `file_contains_regex` / `file_not_contains_regex`: Confirms deliverables exist and contain required domain rules (or no `TODO` placeholders).
+  - **Memory Verifier**:
+    - `memory_updated` (`+ Memory Updated` one-click button): Validates that the target (or seeded/default) memory file exists, differs from its initial seed SHA-256 hash, and optionally matches regex `pattern`.
 - **Weights & Required Flag**: Each verifier has a `weight` (controls its share of the 100% Layer 1 score) and `required: true/false` (if any `required` verifier fails, the run is flagged as incomplete and surfaced in **Tab 6: AI Advisor**).
 
 ### Tab 3: Execute & Trace (3 Execution Modes)
@@ -249,7 +278,7 @@ When launching a run from the left panel of Tab 3, you can choose between **3 Ex
    - Creates a real isolated Git sandbox, deploys all compiled harness files, simulates the multi-agent handoff trajectory across your graph nodes, applies the task solution, and runs the real `pytest` verifiers.
    - Best for rapid topology testing and A/B comparisons without spending API credits.
 2. **`Headless Automated Harness CLI`**:
-   - Invokes your installed harness CLI headlessly (`claude -p "<prompt>" --output-format stream-json`, `opencode run "<prompt>" --format json`, or `agy chat --prompt "<prompt>"`).
+   - Invokes your installed harness CLI headlessly (`claude -p "<prompt>" --output-format stream-json`, `opencode run "<prompt>" --format json`, or `agy -p "<TASK_PROMPT>" --output-format stream-json --dangerously-skip-permissions`).
    - Streams live tool calls, thinking steps, and token counts to the UI and auto-evaluates upon exit.
 3. **`Interactive User Session`**:
    - Prepares the isolated Git worktree sandbox and deploys your compiled architecture.
@@ -264,8 +293,8 @@ Every completed run is graded on a 0–100 composite scale:
 - **Layer 1 — Deterministic Score (45%)**: Weighted pass rate of all `pytest`, command, file, and git diff checks.
 - **Layer 2 — Topology Adherence (20%) & Efficiency (15%)**:
   - Did the orchestrator invoke all `required: true` subagent edges in the right order?
-  - Were there blocked hook violations, failed tool retries, or redundant file reads?
-  - Includes a **Per-Node Breakdown** showing exact tokens, cost, and time spent by each subagent.
+  - Were there blocked hook violations, failed tool retries, or redundant file reads? (Byte-paginated `read_file` slices are tracked by `(agent_id, path, StartLine, EndLine, ByteOffset)` so sequential chunks do not count as redundant reads.)
+  - Includes **Blueprint Memory Telemetry (Layer 2)** (`Memory Reads`, `Memory Writes`, `Blocked RO Writes`) and a **Per-Node Breakdown** showing exact tokens, cost, and time spent by each subagent (powered on Antigravity by discovery across root `.harness-eval/` + `.agents/plugins/<id>/.harness-eval/`, latest `root_conversation_id` scoping, and `PLANNER_RESPONSE` transcript usage accounting).
 - **Layer 3 — LLM-as-a-Judge & Human Rating (20%)**:
   - Grades the run from 1.0–5.0 across **Task Correctness**, **Code Quality**, and **Orchestration Fidelity**.
   - Lets you save your own 1–5 star human rating and review notes.
@@ -333,11 +362,14 @@ Everything you can do in the Web Studio can also be automated from PowerShell us
 | :--- | :--- |
 | **List all blueprints & tasks** | `.\.venv\Scripts\harnessforge.exe list` |
 | **Preview compiled files for Claude Code** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness claude_code` |
-| **Preview compiled files for Antigravity** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness antigravity` |
+| **Preview compiled files for Antigravity (skipping global MCP duplicates by default)** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness antigravity` *(or pass `--include-global-mcp-duplicates` to include all MCPs)* |
 | **Preview compiled files for OpenCode** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness opencode` |
 | **Deploy an architecture into a project folder** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness claude_code --output "D:\MyProject"` |
 | **Import / reverse-compile a directory into a blueprint** | `.\.venv\Scripts\harnessforge.exe import-dir "D:\MyProject" --harness auto --dry-run` |
 | **Run a benchmark & AI Advisor from terminal** | `.\.venv\Scripts\harnessforge.exe run planner-coder-verifier bugfix-auth-token --harness claude_code` |
+| **Evaluate a deployed project directory** | `.\.venv\Scripts\harnessforge.exe evaluate-dir "D:\MyProject" --task tba-focusflow-todo-app` |
+| **Start the FastMCP server** | `.\.venv\Scripts\harnessforge.exe mcp start [--transport stdio\|sse] [--port 8766]` |
+| **List built-in & host-detected MCP servers** | `.\.venv\Scripts\harnessforge.exe mcp list` |
 | **Start the Backend API server** | `.\.venv\Scripts\harnessforge.exe serve --port 8765` |
 
 ---
@@ -415,7 +447,7 @@ cd "d:\Python_Projects\Harness Evaluation Tool\backend"
 When your **OpenCode workspace** lives in one folder (e.g. `tba_opencode_workspace`) and your **customer documentation / workshop transcripts** live in a different folder (e.g. `test_application_docs`), follow this 5-step closed loop:
 
 1. **Step 1 — Deploy to OpenCode & Link External Documentation Folder**:
-   - In **Tab 1 (`1. Architecture Studio` → `Compiled Files` → `OpenCode`)**:
+   - In **Tab 1 (`1. Architecture Studio` → `Compile` → `Deploy & Evaluate` → `OpenCode`)**:
      - Set **Box 1 (`Target OpenCode / Project Workspace Folder`)** to `tba_opencode_workspace`.
      - Set **Box 2 (`External Documentation Folder`)** to `test_application_docs`.
      - Click **`1. Deploy & Link Docs`**.
@@ -439,9 +471,9 @@ When your **OpenCode workspace** lives in one folder (e.g. `tba_opencode_workspa
 
 ---
 
-## Part 9: Model Context Protocol (MCP) Server & All 18 Exposed Tools
+## Part 9: Model Context Protocol (MCP) Server & All 20 Exposed Tools
 
-HarnessForge exposes a **FastMCP server** (`harnessforge-mcp` / `app.mcp.server`) so AI assistants inside **Claude Code**, **Antigravity**, or **OpenCode** can inspect catalogs, design custom architectures, reverse-compile directories, manage MCP scopes, deploy to workspaces, run benchmarks, evaluate deliverables, and request AI Advisor v2 diffs directly from chat.
+HarnessForge exposes a **FastMCP server** (`harnessforge-mcp` / `app.mcp.server`) so AI assistants inside **Claude Code**, **Antigravity**, or **OpenCode** can inspect catalogs, design custom architectures, reverse-compile directories, manage MCP scopes and memory stores, deploy to workspaces, run benchmarks, evaluate deliverables, and request AI Advisor v2 diffs directly from chat.
 
 ### 9.1 Copyable `mcp.json` Configuration
 
@@ -459,7 +491,7 @@ Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\ha
 }
 ```
 
-### 9.2 Complete Reference of All 18 HarnessForge MCP Tools
+### 9.2 Complete Reference of All 20 HarnessForge MCP Tools
 
 | Category | Tool Name | Purpose & Key Arguments |
 | :--- | :--- | :--- |
@@ -476,7 +508,9 @@ Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\ha
 | **MCP Scope** | `upsert_blueprint_mcp_server` | Adds or updates an `independent` (shared) or `embedded` (private `owner_agent_id`) MCP server on a blueprint. |
 | **MCP Scope** | `convert_blueprint_mcp_scope` | Converts an MCP server between `embedded` and `independent` scopes (`keep_shared_copy` option). |
 | **MCP Scope** | `remove_blueprint_mcp_server` | Removes or detaches (`detach_only=True`) an independent or embedded MCP server from a blueprint. |
-| **Deploy** | `compile_and_deploy_system` | Compiles a persisted `blueprint_id` or inline YAML/spec for `claude_code`, `antigravity`, or `opencode`, deploys to `target_workspace_dir`, and optionally links `external_docs_dir`. |
+| **Memory** | `upsert_blueprint_memory` | Creates or updates a `shared` or `private` memory store (`file`, `native`, or `mcp`; `semantic`/`episodic`/`working`/`procedural`) with optional `agent_bindings_json` (`read` / `read_write`) and `/recall` + `/remember` auto-skills. |
+| **Memory** | `remove_blueprint_memory` | Removes a `shared` or `private` memory store or detaches an agent `memory_access` binding (`detach_only=True`). |
+| **Deploy** | `compile_and_deploy_system` | Compiles a persisted `blueprint_id` or inline YAML/spec for `claude_code`, `antigravity`, or `opencode`, deploys to `target_workspace_dir`, optionally links `external_docs_dir`, and supports `skip_global_mcp_duplicates=True` (default) for Antigravity. |
 | **Benchmark** | `create_benchmark_task` | Creates and saves a new `TaskSpec` YAML (`task_id`, `verifiers_json`, `workspace_source`, `rubric_dimensions_json`). |
 | **Benchmark** | `run_benchmark_task` | Executes a benchmark task (`simulated_benchmark`, `headless`, or `interactive`) in an isolated sandbox. |
 | **Evaluate** | `evaluate_workspace_deliverables` | Evaluates a deployed workspace folder against a task's verifiers (or auto-synthesized checks) and returns the 4-layer scorecard. |

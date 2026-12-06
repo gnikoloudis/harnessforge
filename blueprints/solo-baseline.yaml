@@ -1,0 +1,93 @@
+api_version: harnessforge/v1
+kind: AgentArchitecture
+metadata:
+  id: solo-baseline
+  name: Solo Baseline
+  version: 1.0.0
+  description: Single-agent baseline architecture for comparison.
+  tags:
+  - antigravity
+  - solo
+  - legacy
+  author: HarnessForge User
+orchestrator:
+  id: solo_agent
+  name: Solo Generalist
+  role: Single-agent baseline executing planning, implementation, and tests directly
+  model: coding
+  harness_models: {}
+  system_prompt: Execute the task directly in one context window and verify outputs with tests.
+  tools:
+  - read
+  - write
+  - edit
+  - grep
+  - glob
+  - bash
+  mcp_servers: []
+  embedded_mcp_servers: []
+  permissions:
+    allow_shell: true
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  budgets:
+    max_turns: 30
+    max_cost_usd: 2.0
+    timeout_seconds: 600
+    context_compaction_threshold_pct: 80
+subagents:
+- id: specialist_2
+  name: Specialist Agent 2
+  role_id: null
+  role: Handles specialized subtask delegated by the orchestrator
+  model: coding
+  harness_models: {}
+  system_prompt: You are specialist_2. Execute your delegated responsibility cleanly and return a concise
+    summary.
+  tools:
+  - read
+  - write
+  - edit
+  - grep
+  - glob
+  - bash
+  mcp_servers: []
+  embedded_mcp_servers: []
+  permissions:
+    allow_shell: true
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+  max_turns: 15
+roles: []
+skills: []
+commands: []
+hooks: []
+mcp_servers: []
+topology:
+  pattern: solo
+  enforcement_mode: dual
+  entry_node: solo_agent
+  edges:
+  - id: e_specialist_2
+    source: solo_agent
+    target: specialist_2
+    condition: 'Step 2: Delegate to specialist_2'
+    order: 1
+    required: true
+    max_loops: 1
+    edge_type: loopback
+visual_layout:
+  nodes:
+    solo_agent:
+      x: 360.0
+      y: 140.0
+    specialist_2:
+      x: -124.0
+      y: 507.0

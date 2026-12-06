@@ -365,6 +365,13 @@ class AntigravityAdapter(HarnessAdapter):
         official_hooks_json: Dict[str, Any] = {
             "harnessforge-telemetry": {
                 "enabled": True,
+                "SessionStart": [
+                    {
+                        "type": "command",
+                        "command": f'"{py_exec}" .harness-eval/hook_runner.py SessionStart',
+                        "timeout": 5,
+                    }
+                ],
                 "PreToolUse": [
                     {
                         "matcher": "*",

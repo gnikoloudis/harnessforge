@@ -38,7 +38,7 @@ def _detect_provider_and_tier(model: str, explicit_provider: Optional[str] = Non
     # 2. Detect tier
     if "-free" in m or m == "free":
         tier = "free"
-    elif "opus" in m or "neon-xhigh" in m or "neon-high" in m or "hydrogen-high" in m or "reasoning" in m or m.startswith(("o1", "o3")):
+    elif "opus" in m or "xhigh" in m or "neon-high" in m or "hydrogen-high" in m or "reasoning" in m or m.startswith(("o1", "o3")):
         tier = "reasoning"
     elif "haiku" in m or "flash" in m or "lightning" in m or "fast" in m or "argon-low" in m or "mini" in m:
         tier = "fast"
@@ -358,15 +358,287 @@ def parse_stream_json_line(
     return None
 
 
-def ingest_local_telemetry_jsonl(run_id: str, sandbox_dir: Path, existing_count: int = 0) -> List[TelemetryEvent]:
-    """Ingest any events logged locally to .harness-eval/telemetry.jsonl that weren't received via HTTP."""
-    jsonl_path = sandbox_dir / ".harness-eval" / "telemetry.jsonl"
-    if not jsonl_path.exists():
-        alt_path = sandbox_dir / ".agents" / ".harness-eval" / "telemetry.jsonl"
-        if alt_path.exists():
-            jsonl_path = alt_path
+def _candidate_harness_eval_paths(
+    sandbox_dir: Path,
+    filename: str,
+    architecture_id: Optional[str] = None,
+) -> List[Path]:
+    """Return existing `.harness-eval/<filename>` candidates ordered by priority and plugin mtime."""
+    candidates: List[Path] = [
+        sandbox_dir / ".harness-eval" / filename,
+        sandbox_dir / ".agents" / ".harness-eval" / filename,
+        sandbox_dir / ".agent" / ".harness-eval" / filename,
+    ]
+    if architecture_id:
+        candidates.append(sandbox_dir / ".agents" / "plugins" / architecture_id / ".harness-eval" / filename)
+        candidates.append(sandbox_dir / ".agent" / "plugins" / architecture_id / ".harness-eval" / filename)
+
+    plugin_candidates: List[Path] = []
+    for base in (sandbox_dir / ".agents" / "plugins", sandbox_dir / ".agent" / "plugins"):
+        if base.is_dir():
+            plugin_candidates.extend(base.glob(f"*/.harness-eval/{filename}"))
+
+    def _mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except Exception:
+            return 0.0
+
+    plugin_candidates.sort(key=_mtime, reverse=True)
+    candidates.extend(plugin_candidates)
+
+    existing: List[Path] = []
+    seen: set[Path] = set()
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                resolved = cand.resolve()
+            except Exception:
+                resolved = cand
+            if resolved not in seen:
+                seen.add(resolved)
+                existing.append(cand)
+    return existing
+
+
+def locate_harness_eval_file(
+    sandbox_dir: Path,
+    filename: str,
+    architecture_id: Optional[str] = None,
+) -> Optional[Path]:
+    """Locate a `.harness-eval/<filename>` across root, `.agents/`, and plugin-nested folders."""
+    existing = _candidate_harness_eval_paths(sandbox_dir, filename, architecture_id=architecture_id)
+    return existing[0] if existing else None
+
+
+def load_harness_eval_state(
+    sandbox_dir: Path,
+    architecture_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Load the richest/freshest `.harness-eval/state.json` across root and plugin-nested locations."""
+    candidates = _candidate_harness_eval_paths(sandbox_dir, "state.json", architecture_id=architecture_id)
+    best_state: Dict[str, Any] = {}
+    best_score: tuple[int, int, float, float, int] = (-1, -1, -1.0, -1.0, -999)
+
+    for idx, state_path in enumerate(candidates):
+        try:
+            data = json_loads_sanitized(read_text_sanitized(state_path))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        t_paths = data.get("transcript_paths")
+        has_transcripts = 1 if isinstance(t_paths, dict) and len(t_paths) > 0 else 0
+        has_root_conv = 1 if str(data.get("root_conversation_id") or "").strip() else 0
+        try:
+            last_epoch = float(data.get("last_event_epoch") or 0.0)
+        except Exception:
+            last_epoch = 0.0
+        try:
+            mtime = state_path.stat().st_mtime
+        except Exception:
+            mtime = 0.0
+        score = (has_transcripts, has_root_conv, last_epoch, mtime, -idx)
+        if score > best_score:
+            best_score = score
+            best_state = data
+
+    return best_state
+
+
+def filter_events_to_latest_root_conversation(
+    events: List[TelemetryEvent],
+    preferred_root_conv_id: Optional[str] = None,
+) -> List[TelemetryEvent]:
+    """Scope hook/transcript telemetry events to the latest root conversation while preserving runner events."""
+    root_ids = [
+        str(ev.metadata.get("root_conversation_id")).strip()
+        for ev in events
+        if isinstance(ev.metadata, dict) and str(ev.metadata.get("root_conversation_id") or "").strip()
+    ]
+    if not root_ids:
+        return events
+
+    pref = str(preferred_root_conv_id or "").strip()
+    target_root_id = pref if (pref and pref in root_ids) else root_ids[-1]
+    filtered: List[TelemetryEvent] = []
+    for ev in events:
+        if ev.source == "runner":
+            filtered.append(ev)
+            continue
+        ev_root = (
+            str(ev.metadata.get("root_conversation_id") or "").strip()
+            if isinstance(ev.metadata, dict)
+            else ""
+        )
+        if ev_root == target_root_id:
+            filtered.append(ev)
+    return filtered
+
+
+def collect_antigravity_transcript_usage(
+    sandbox_dir: Path,
+    state_data: Optional[Dict[str, Any]] = None,
+    root_conversation_id: Optional[str] = None,
+    architecture_id: Optional[str] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Aggregate PLANNER_RESPONSE token usage, turns, and model-accurate cost per agent_id from transcript_paths."""
+    state = (
+        state_data
+        if isinstance(state_data, dict)
+        else load_harness_eval_state(sandbox_dir, architecture_id=architecture_id)
+    )
+    if not state:
+        return {}
+
+    state_root_conv = str(state.get("root_conversation_id") or "").strip()
+    target_root_conv = str(root_conversation_id or "").strip()
+    if target_root_conv and state_root_conv and target_root_conv != state_root_conv:
+        return {}
+
+    transcript_paths = state.get("transcript_paths")
+    if not isinstance(transcript_paths, dict) or not transcript_paths:
+        return {}
+
+    conv_agents = state.get("conversation_agents") if isinstance(state.get("conversation_agents"), dict) else {}
+    usage_by_agent: Dict[str, Dict[str, Any]] = {}
+    seen_files: set[Path] = set()
+
+    for conv_id, entry in transcript_paths.items():
+        if isinstance(entry, dict):
+            agent_id = str(entry.get("agent_id") or conv_agents.get(conv_id) or "").strip()
+            raw_path = str(entry.get("path") or "").strip()
+        elif isinstance(entry, str):
+            agent_id = str(conv_agents.get(conv_id) or "").strip()
+            raw_path = entry.strip()
         else:
-            return []
+            continue
+
+        if not agent_id or not raw_path:
+            continue
+
+        t_path = Path(raw_path)
+        if not t_path.is_absolute():
+            rel_candidate = sandbox_dir / raw_path
+            if rel_candidate.is_file():
+                t_path = rel_candidate
+        if not t_path.is_file():
+            continue
+        try:
+            resolved_tp = t_path.resolve()
+        except Exception:
+            resolved_tp = t_path
+        if resolved_tp in seen_files:
+            continue
+        seen_files.add(resolved_tp)
+
+        in_sum = 0
+        out_sum = 0
+        cache_sum = 0
+        turns_sum = 0
+        cost_sum = 0.0
+
+        for raw_line in read_text_sanitized(t_path).splitlines():
+            line = raw_line.strip()
+            if not line or not line.startswith("{"):
+                continue
+            try:
+                obj = json_loads_sanitized(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict) or obj.get("type") != "PLANNER_RESPONSE":
+                continue
+            usage_obj = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+            in_raw = obj.get("input_tokens") if obj.get("input_tokens") is not None else usage_obj.get("input_tokens")
+            out_raw = obj.get("output_tokens") if obj.get("output_tokens") is not None else usage_obj.get("output_tokens")
+            cache_raw = (
+                obj.get("cache_read_tokens")
+                if obj.get("cache_read_tokens") is not None
+                else usage_obj.get("cache_read_tokens")
+            )
+            in_tok = int(in_raw or 0)
+            out_tok = int(out_raw or 0)
+            cache_tok = int(cache_raw or 0)
+            model_name = str(obj.get("model") or usage_obj.get("model") or "pro").strip() or "pro"
+            in_sum += in_tok
+            out_sum += out_tok
+            cache_sum += cache_tok
+            turns_sum += 1
+            cost_sum += estimate_cost_usd(in_tok, out_tok, cache_read_tokens=cache_tok, model=model_name)
+
+        if turns_sum > 0:
+            agg = usage_by_agent.setdefault(
+                agent_id,
+                {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "total_tokens": 0,
+                    "turns": 0,
+                    "cost_usd": 0.0,
+                },
+            )
+            agg["input_tokens"] += in_sum
+            agg["output_tokens"] += out_sum
+            agg["cache_read_tokens"] += cache_sum
+            agg["total_tokens"] += in_sum + out_sum + cache_sum
+            agg["turns"] += turns_sum
+            agg["cost_usd"] = round(agg["cost_usd"] + cost_sum, 6)
+
+    return usage_by_agent
+
+
+def extract_latest_root_conversation_id(
+    events: List[TelemetryEvent],
+    fallback: Optional[str] = None,
+) -> Optional[str]:
+    """Return the latest non-empty metadata.root_conversation_id in `events`, or `fallback`."""
+    root_ids = [
+        str(ev.metadata.get("root_conversation_id")).strip()
+        for ev in events
+        if isinstance(ev.metadata, dict) and str(ev.metadata.get("root_conversation_id") or "").strip()
+    ]
+    if root_ids:
+        return root_ids[-1]
+    cleaned = str(fallback or "").strip()
+    return cleaned or None
+
+
+def collect_unseen_local_telemetry(
+    run_id: str,
+    sandbox_dir: Path,
+    existing_events: List[TelemetryEvent],
+    architecture_id: Optional[str] = None,
+) -> List[TelemetryEvent]:
+    """Read local `.harness-eval/telemetry.jsonl` and return events not already in `existing_events`."""
+    seen_keys = {
+        (ev.timestamp, ev.event_type, ev.agent_id, ev.tool_name)
+        for ev in existing_events
+    }
+    unseen: List[TelemetryEvent] = []
+    for le in ingest_local_telemetry_jsonl(
+        run_id,
+        sandbox_dir,
+        existing_count=0,
+        architecture_id=architecture_id,
+    ):
+        ev_key = (le.timestamp, le.event_type, le.agent_id, le.tool_name)
+        if ev_key not in seen_keys:
+            seen_keys.add(ev_key)
+            unseen.append(le)
+    return unseen
+
+
+def ingest_local_telemetry_jsonl(
+    run_id: str,
+    sandbox_dir: Path,
+    existing_count: int = 0,
+    architecture_id: Optional[str] = None,
+) -> List[TelemetryEvent]:
+    """Ingest any events logged locally to .harness-eval/telemetry.jsonl that weren't received via HTTP."""
+    jsonl_path = locate_harness_eval_file(sandbox_dir, "telemetry.jsonl", architecture_id=architecture_id)
+    if jsonl_path is None:
+        return []
     lines = read_text_sanitized(jsonl_path).splitlines()
     events: List[TelemetryEvent] = []
     for line in lines[existing_count:]:

@@ -19,7 +19,13 @@ from app.evaluator.deterministic import run_deterministic_verifiers, synthesize_
 from app.evaluator.judge import evaluate_with_judge
 from app.evaluator.trajectory import analyze_trajectory_and_topology
 from app.runner.sandbox import extract_sandbox_git_diff
-from app.runner.transcript_parsers import ingest_local_telemetry_jsonl
+from app.runner.transcript_parsers import (
+    collect_antigravity_transcript_usage,
+    collect_unseen_local_telemetry,
+    extract_latest_root_conversation_id,
+    filter_events_to_latest_root_conversation,
+    load_harness_eval_state,
+)
 from app.schemas.blueprint import (
     AgentArchitecture,
     AgentMemoryBinding,
@@ -81,8 +87,21 @@ def evaluate_completed_run(run_id: str) -> EvaluationReport:
 
     # Merge any locally written hook events from .harness-eval/telemetry.jsonl
     events = list_telemetry_events(run_id)
-    local_extra = ingest_local_telemetry_jsonl(run_id, sandbox_dir, existing_count=len(events))
-    events.extend(local_extra)
+    events.extend(
+        collect_unseen_local_telemetry(
+            run_id,
+            sandbox_dir,
+            events,
+            architecture_id=blueprint.metadata.id,
+        )
+    )
+
+    state_data = load_harness_eval_state(sandbox_dir, architecture_id=blueprint.metadata.id)
+    preferred_root_conv_id = str(state_data.get("root_conversation_id") or "").strip() or None
+    events = filter_events_to_latest_root_conversation(
+        events,
+        preferred_root_conv_id=preferred_root_conv_id,
+    )
 
     # Layer 1: Deterministic Verifiers
     verifier_results, deterministic_score, all_required_passed = run_deterministic_verifiers(
@@ -90,7 +109,20 @@ def evaluate_completed_run(run_id: str) -> EvaluationReport:
     )
 
     # Layer 2: Trajectory & Topology Metrics
-    trajectory = analyze_trajectory_and_topology(blueprint, events)
+    transcript_usage = None
+    if run.harness == "antigravity":
+        effective_root_conv_id = extract_latest_root_conversation_id(events, fallback=preferred_root_conv_id)
+        transcript_usage = collect_antigravity_transcript_usage(
+            sandbox_dir,
+            state_data=state_data,
+            root_conversation_id=effective_root_conv_id,
+            architecture_id=blueprint.metadata.id,
+        )
+    trajectory = analyze_trajectory_and_topology(
+        blueprint,
+        events,
+        transcript_usage_by_agent=transcript_usage,
+    )
     topology_pct = round(trajectory.topology_adherence_score * 100.0, 2)
     efficiency_pct = round(trajectory.efficiency_score * 100.0, 2)
 

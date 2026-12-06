@@ -199,32 +199,29 @@ async def api_evaluate_deployed_directory(req: EvaluateDirectoryRequest) -> RunR
     if not target_path.exists():
         raise HTTPException(status_code=404, detail=f"Project directory '{target_path}' does not exist")
 
-    eval_dir = target_path / ".harness-eval"
-    agents_eval_dir = target_path / ".agents" / ".harness-eval"
-    topo_cfg_path = (
-        eval_dir / "topology_config.json"
-        if (eval_dir / "topology_config.json").exists()
-        else agents_eval_dir / "topology_config.json"
-    )
-    state_path = (
-        eval_dir / "state.json"
-        if (eval_dir / "state.json").exists()
-        else agents_eval_dir / "state.json"
+    from app.runner.transcript_parsers import (
+        collect_unseen_local_telemetry,
+        estimate_cost_usd,
+        extract_latest_root_conversation_id,
+        filter_events_to_latest_root_conversation,
+        load_harness_eval_state,
+        locate_harness_eval_file,
     )
 
+    topo_cfg_path = locate_harness_eval_file(
+        target_path,
+        "topology_config.json",
+        architecture_id=req.architecture_id,
+    )
     topo_cfg: Dict[str, Any] = {}
-    if topo_cfg_path.exists():
+    if topo_cfg_path and topo_cfg_path.exists():
         try:
             topo_cfg = json_loads_sanitized(read_text_sanitized(topo_cfg_path))
         except Exception:
             topo_cfg = {}
 
-    state_data: Dict[str, Any] = {}
-    if state_path.exists():
-        try:
-            state_data = json_loads_sanitized(read_text_sanitized(state_path))
-        except Exception:
-            state_data = {}
+    inferred_arch_id = req.architecture_id or topo_cfg.get("architecture_id")
+    state_data = load_harness_eval_state(target_path, architecture_id=inferred_arch_id)
 
     arch_id = req.architecture_id or topo_cfg.get("architecture_id") or "technical-business-analyst"
     bp_tuple = get_blueprint(arch_id)
@@ -306,17 +303,18 @@ async def api_evaluate_deployed_directory(req: EvaluateDirectoryRequest) -> RunR
         )
         save_run(run_rec, blueprint_snapshot=bp.model_dump(mode="json"))
 
-        # First ingest local .harness-eval/telemetry.jsonl (or .agents/.harness-eval/telemetry.jsonl)
-        from app.runner.transcript_parsers import ingest_local_telemetry_jsonl
+        # First ingest local .harness-eval/telemetry.jsonl (or plugin-nested telemetry.jsonl)
         current_events = list_telemetry_events(run_id)
-        local_events = ingest_local_telemetry_jsonl(run_id, target_path, existing_count=len(current_events))
-        for le in local_events:
+        for le in collect_unseen_local_telemetry(
+            run_id,
+            target_path,
+            current_events,
+            architecture_id=bp.metadata.id,
+        ):
             append_telemetry_event(le)
         current_events = list_telemetry_events(run_id)
 
         # Backfill timestamp-delta durations and estimated tokens if legacy hook events had 0 duration/tokens
-        from app.runner.transcript_parsers import estimate_cost_usd
-
         prev_dt = None
         for ev in current_events:
             if ev.event_type in ("PreToolUse", "SubagentStart") and ev.input_tokens == 0 and ev.output_tokens == 0:
@@ -335,7 +333,19 @@ async def api_evaluate_deployed_directory(req: EvaluateDirectoryRequest) -> RunR
                     ev.duration_ms = 220.0
 
         # Determine visited subagents from state.json, telemetry events, or authored deliverables on disk
-        recorded_agents = {e.agent_id for e in current_events if e.event_type == "SubagentStart"}
+        preferred_root_conv_id = str(state_data.get("root_conversation_id") or "").strip() or None
+        scoped_events = filter_events_to_latest_root_conversation(
+            current_events,
+            preferred_root_conv_id=preferred_root_conv_id,
+        )
+        effective_root_conv_id = extract_latest_root_conversation_id(scoped_events, fallback=preferred_root_conv_id)
+        synth_meta: Dict[str, Any] = (
+            {"root_conversation_id": effective_root_conv_id}
+            if effective_root_conv_id
+            else {}
+        )
+
+        recorded_agents = {e.agent_id for e in scoped_events if e.event_type == "SubagentStart"}
         visited_from_state = list(state_data.get("visited_nodes", []))
 
         # If the TBA deliverables exist on disk with valid sections, infer the pipeline subagents that produced them
@@ -359,6 +369,7 @@ async def api_evaluate_deployed_directory(req: EvaluateDirectoryRequest) -> RunR
                         output_tokens=1120,
                         cost_usd=0.02235,
                         message=f"Executed subagent `{visited_node}` during deployed project session",
+                        metadata=dict(synth_meta),
                     )
                 )
 

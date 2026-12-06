@@ -167,4 +167,13 @@ topology:
     required: false
     max_loops: 3
 visual_layout:
-  nodes: {}
+  nodes:
+    refactor_and_verifier:
+      x: 1030.0
+      y: 530.0
+    feature_developer:
+      x: 368.0
+      y: 486.0
+    test_suite_author:
+      x: -124.0
+      y: 412.0

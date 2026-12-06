@@ -36,6 +36,8 @@ orchestrator:
   - grep
   - glob
   - subagent
+  mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: false
@@ -50,6 +52,7 @@ orchestrator:
 subagents:
 - id: backend_specialist
   name: Core Backend Specialist
+  role_id: null
   role: Implements core business logic, algorithms, and data structures
   model: coding
   harness_models: {}
@@ -62,6 +65,8 @@ subagents:
   - edit
   - grep
   - glob
+  mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: true
@@ -71,6 +76,7 @@ subagents:
   max_turns: 18
 - id: security_auditor
   name: Security & Edge-Case Auditor
+  role_id: null
   role: Audits changes for injection, token validation bypass, overflow, and boundary vulnerabilities
   model: reasoning
   harness_models: {}
@@ -84,6 +90,8 @@ subagents:
   - read
   - grep
   - glob
+  mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -93,6 +101,7 @@ subagents:
   max_turns: 12
 - id: test_synthesizer
   name: Adversarial Test Synthesizer
+  role_id: null
   role: Writes comprehensive pytest edge-case tests and runs the test suite
   model: coding
   harness_models: {}
@@ -108,6 +117,8 @@ subagents:
   - edit
   - bash
   - grep
+  mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: true
@@ -115,6 +126,7 @@ subagents:
     allowed_commands: []
     blocked_commands: []
   max_turns: 16
+roles: []
 skills:
 - id: security-checklist
   name: OWASP & Boundary Security Checklist
@@ -125,6 +137,7 @@ skills:
     '
   source_dir: null
   trigger_command: /security-check
+commands: []
 hooks:
 - id: guard_test_files_only_for_synthesizer
   event: PreToolUse
@@ -157,7 +170,7 @@ topology:
     source: backend_specialist
     target: test_synthesizer
     condition: 'Phase 2b (Parallel): Adversarial test generation & pytest run'
-    order: 2
+    order: 3
     required: true
     max_loops: 2
 visual_layout:
@@ -166,14 +179,17 @@ visual_layout:
       x: 400.0
       y: 40.0
     backend_specialist:
-      x: 400.0
-      y: 200.0
+      x: 484.0
+      y: 494.0
     security_auditor:
-      x: 180.0
-      y: 380.0
+      x: 15.0
+      y: 504.0
     test_synthesizer:
-      x: 620.0
-      y: 380.0
+      x: 1007.0
+      y: 539.0
     security-checklist:
-      x: 180.0
-      y: 530.0
+      x: 105.0
+      y: 803.0
+    guard_test_files_only_for_synthesizer:
+      x: -44.0
+      y: 124.0

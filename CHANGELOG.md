@@ -5,6 +5,24 @@ All notable changes to **HarnessForge** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Studio Right Rail & Split Compile Panel (`frontend/src/components/StudioRightRail.tsx`, `frontend/src/App.tsx`)**: Added a collapsible, drag-resizable (`360–780px`, default `460px`, persisted in `localStorage`) right pane paired with an always-visible `60px` outer-right vertical icon rail organized into `Inspect` (`Inspect`), `Configure` (`Roles`, `Memory`, `Cmds`, `Models`), and `Output` (`YAML`, `Compile`). Split the `Compile` panel into `Preview Files` and `Deploy & Evaluate` sub-tabs and added Antigravity's `Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)` toggle.
+- **Antigravity Global MCP Discovery & Deduplication (`backend/app/mcp/catalog.py`, `backend/app/compilers/antigravity.py`, `backend/app/compilers/__init__.py`, `backend/app/api/blueprints.py`, `backend/app/cli.py`, `backend/app/mcp/server.py`, `backend/tests/conftest.py`)**: Scans `~/.gemini/config/mcp_config.json` (first precedence) and enabled `~/.gemini/config/plugins/*/{mcp_config.json,.mcp.json}` (`config.json` `plugins.<name>.enabled` overrides `plugin.json` `disabled`). Preserves full MCP documentation and frontmatter in `GEMINI.md`, `rules/AGENTS.md`, `agents/*.md`, and `topology_config.json` while omitting global duplicates from `.agents/plugins/<id>/mcp_config.json` when `skip_global_mcp_duplicates=True` (default across UI, REST API, CLI `--skip-global-mcp-duplicates`/`--include-global-mcp-duplicates`, and FastMCP `compile_and_deploy_system`). Added an `autouse` fixture in `backend/tests/conftest.py` isolating `_default_gemini_config_dir` for deterministic tests.
+- **Plugin-Local Antigravity Runtime Bundle & Transcript Accounting (`backend/app/compilers/antigravity.py`, `backend/app/runner/transcript_parsers.py`, `backend/app/evaluator/advisor.py`, `backend/app/api/runs.py`, `backend/tests/test_antigravity_telemetry_attribution.py`)**: Emits plugin-local `.agents/plugins/<id>/.harness-eval/{hook_runner.py,topology_config.json,state.json}` alongside root `.harness-eval/`; deduplicates plugin-nested JSONL telemetry scoped to the latest `root_conversation_id`; overlays real `PLANNER_RESPONSE` token/cost usage from `state["transcript_paths"]` via `collect_antigravity_transcript_usage()` (mapping `"xhigh"` models to `"reasoning"` tier); and adds regression coverage in `backend/tests/test_antigravity_telemetry_attribution.py`.
+- **Blueprints Catalog Updates (`blueprints/`)**: Added `memory-augmented-sdlc-react-python.yaml`, `gated-verification-system.yaml`, and `solo-baseline.yaml` (bringing the catalog to 21 Git-tracked blueprints).
+
+### Changed
+- **Built-In MCP Presets (`backend/app/mcp/catalog.py`)**: Updated `code-graph` preset command args to `npx -y @sdsrs/code-graph@latest serve` and `playwright` preset args to `npx -y @playwright/mcp@latest --headless`.
+- **Deploy Cleanup & Blueprint Normalization (`backend/app/compilers/__init__.py`, `blueprints/`)**: `deploy_compiled_files()` unlinks stale `.agents/plugins/<id>/mcp_config.json` when omitted by global MCP deduplication; normalized blueprint schema fields and visual layouts across `blueprints/*.yaml`.
+
+### Fixed
+- **Antigravity Hook Payloads, Conversation Attribution & Path/Pagination Accounting (`backend/app/compilers/antigravity.py`, `backend/app/compilers/hook_templates.py`, `backend/app/evaluator/trajectory.py`)**:
+  - Emits flat `SessionStart` handler lists in `hooks.json`, prints `{}` stdout for `SessionStart` and async `invoke_subagent` `PostToolUse`, and returns `"decision": "continue"` on Antigravity `Stop` blocks.
+  - Queues `invoke_subagent` calls in `pending_subagents` and matches child conversations by `(prompt_match_score, model_tier_match, -idx)`, auto-resets stale state on new root sessions, and skips root `Stop` gates when `fullyIdle` is `false`.
+  - Normalizes capitalized `Path`/`TargetFile`/`AbsolutePath`, Antigravity file tools (`write_to_file`, `replace_file_content`, `multi_replace_file_content`, `view_file_outline`, `view_code_item`), and plugin-prefixed `call_mcp_tool` `ServerName` across hook guardrails and `trajectory.py` memory inference, and keys `seen_read_paths` by `(agent_id, path, StartLine, EndLine, ByteOffset)` so byte-paginated `read_file` slices are not miscounted as redundant reads.
+
 ## [1.0.0] - 2026-12-05
 
 Initial public release of **HarnessForge** — a local-first Multi-Harness Agent Architecture Design & Evaluation Studio for **Claude Code**, **Antigravity (`agy`)**, and **OpenCode**.
@@ -50,4 +68,5 @@ Initial public release of **HarnessForge** — a local-first Multi-Harness Agent
 - **Documentation & Visual Assets**: Added [`docs/NON_TECHNICAL_USER_MANUAL.md`](docs/NON_TECHNICAL_USER_MANUAL.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), CSP-clean hero banner ([`docs/assets/banner.svg`](docs/assets/banner.svg)), Studio screenshots, and MIT [`LICENSE`](LICENSE).
 - **18 Git-Tracked Blueprints & 9 Benchmark Tasks**: Includes `memory-augmented-sdlc.yaml` alongside SDLC, TBA, consulting, security triage, financial analysis, TDD, and solo/swarm templates, plus 9 benchmark tasks in `tasks/*.yaml` backed by 8 starter repos in `tasks/sample_repos/` and 113 passing `pytest` tests.
 
+[Unreleased]: https://github.com/gnikoloudis/harnessforge/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/gnikoloudis/harnessforge/releases/tag/v1.0.0

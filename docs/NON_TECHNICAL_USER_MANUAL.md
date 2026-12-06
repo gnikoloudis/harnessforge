@@ -36,6 +36,7 @@ Instead of giving one giant prompt to a single AI chatbot and hoping for the bes
 | **Skill** | Reusable Playbook / Template | A domain guide or checklist (e.g., *User Story Standard*, *API Design*) assigned to specific specialists. |
 | **Guardrail Hook** | Compliance / Safety Rule | An automatic rule (e.g., *"The Manager cannot bypass QA sign-off"*). |
 | **MCP Server** | External App Connection | A connector giving selected specialists access to external tools (Jira, GitHub, Figma, Databases). |
+| **Memory Store** | Shared Notebook / Team Knowledge Base | Saves important decisions, scratchpads, or lessons across sessions—with Read-Only (`R`) or Read-Write (`RW`) access per specialist. |
 | **Harness** | The AI Software Running Your Team | The underlying AI platform you deploy to (**Claude Code**, **Antigravity**, or **OpenCode**). |
 | **Benchmark Task** | Practice Assignment + Grading Rubric | A repeatable test scenario with automatic pass/fail checks to measure how well your team performs. |
 
@@ -81,7 +82,7 @@ This is your visual whiteboard. Everything you change on the canvas **auto-saves
 - Want to experiment safely without changing the original? Click **`Clone`** inside the Pattern Gallery (or **`Save As`**) to create your own editable copy.
 - You can rename a blueprint anytime using the pencil icon, or remove an unused custom blueprint with the trash icon.
 
-### 3.2 Understanding the 5 Card Colors on the Canvas
+### 3.2 Understanding the 6 Card Colors on the Canvas
 Each box on the visual canvas represents one building block of your AI team:
 
 | Card Color | Card Type | Example |
@@ -91,11 +92,14 @@ Each box on the visual canvas represents one building block of your AI team:
 | **Emerald** | **Skill / Playbook** | *User Story Template (3Cs + INVEST)*, *Delivery & RTM Checklist* |
 | **Amber** | **Guardrail Hook** | *Prevent Lead from writing specs directly without specialists* |
 | **Purple** | **MCP Server (External Tool)** | *GitHub*, *Figma*, *Postgres*, *Atlassian* |
+| **Rose / Pink** | **Memory Store** | *Shared Project Memory*, *Working Session Scratchpad*, *Knowledge Graph Memory* |
 
 > **Tip:** Drag cards anywhere on the canvas to arrange your diagram neatly. Your layout positions save automatically.
 
-### 3.3 Editing Any Team Member (Right-Hand Inspector Panel)
-Click any card on the canvas to open its settings in the right-hand **Inspector** panel:
+### 3.3 Editing Any Team Member (Outer-Right Vertical Icon Rail & Collapsible Inspector)
+On the far right of Tab 1, an always-visible vertical icon rail organizes every configuration tool into three groups: **`Inspect`** (`Inspect`), **`Configure`** (`Roles`, `Memory`, `Cmds`, `Models`), and **`Output`** (`YAML`, `Compile`). You can collapse the pane anytime or drag its left border (`360–780px`; double-click the border to reset width).
+
+Click any card on the canvas to open its settings in **`Inspect`** (**Node Inspector**):
 - **Name & ID**: Give each specialist a clear title (renaming an ID automatically updates all connected arrows and rules).
 - **Role & System Prompt**: Write in plain English what this specialist is responsible for, what they should produce, and what they must *not* do.
 - **Model Tier (Smartness vs. Speed/Cost)**:
@@ -106,13 +110,15 @@ Click any card on the canvas to open its settings in the right-hand **Inspector*
 - **Permissions**:
   - **Write: ON / Read-Only** — Decide whether this specialist is allowed to create/edit files or only read and review.
   - **Shell: ON / No Shell** — Decide whether this specialist can run terminal commands (for pure document/BA teams, you can leave Shell **OFF**).
-- **Assigned MCP Servers**: Check the boxes for any external tools this specialist is allowed to use (least-privilege access).
+- **Assigned MCP Servers & Memory Access**: Check the boxes for any external tools or shared **Memory Stores** (`Read` vs. `Read/Write`) this specialist is allowed to use (least-privilege access).
 
-### 3.3a Reusable Roles (`Roles` Panel) & Private vs. Shared MCP Servers
-- **Roles Manager (`Roles` Sub-Tab)**: Instead of repeating the same job expectations on three different agents, define a reusable **Role** once (for example, *QA Gatekeeper* or *Requirements Analyst*) with standard instructions and recommended model/tool defaults, then link any specialist to it. If a specialist ever points to a missing role ID, an amber quick-fix banner lets you click **`Create Role`** or **`Unlink`** immediately.
+### 3.3a Reusable Roles (`Roles`), Memory (`Memory`), and `Compile` (`Preview Files` & `Deploy & Evaluate`)
+- **Roles Manager (`Roles` on the right rail)**: Instead of repeating the same job expectations on three different agents, define a reusable **Role** once (for example, *QA Gatekeeper* or *Requirements Analyst*) with standard instructions and recommended model/tool defaults, then link any specialist to it. If a specialist ever points to a missing role ID, an amber quick-fix banner lets you click **`Create Role`** or **`Unlink`** immediately.
+- **Memory Manager (`Memory` on the right rail)**: Create shared **Memory Stores** in one click from 4 built-in templates (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*) or add private per-agent scratchpads inside **`Inspect`**. You control which specialists can only read (`R`) versus update (`RW`) each notebook, and HarnessForge automatically generates `/recall` and `/remember` playbooks.
 - **Private Embedded vs. Shared Independent MCP Servers**:
   - **Independent MCP (Purple Canvas Card)**: Best when multiple specialists share the same integration (like GitHub or a codebase index). Connect it with purple lines or checkboxes.
   - **Embedded MCP (Private to One Agent)**: Lives directly inside a single specialist's Inspector settings so your diagram stays clutter-free when only that specialist needs a private connector. You can promote a private MCP to a shared canvas card (or move/clone a shared one onto an agent) anytime.
+- **`Compile` (`Preview Files` & `Deploy & Evaluate` Sub-Tabs)**: Click **`Compile`** on the right rail to preview generated files in **`Preview Files`** or push your team to a real workspace in **`Deploy & Evaluate`**. When **Antigravity (AGY)** is selected, leave **`Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)`** checked (default) so tools already installed globally in Antigravity are reused without duplicating config entries.
 
 ### 3.4 Connecting Workflow Steps & Skills on the Canvas
 To connect two cards, **drag from the small dot at the bottom of one card to the dot at the top of another card**:
@@ -265,7 +271,7 @@ Follow this quick walkthrough to experience the full loop from start to finish:
 
 ## 10. Copy-Paste Prompt Playbook by Harness (Claude Code, Antigravity & OpenCode)
 
-Once your AI team is deployed into a project folder (via **Tab 1 → `Compiled Files` → `1. Deploy & Link Docs`**), you interact with it inside your chosen AI application (**Claude Code**, **Antigravity**, or **OpenCode**).
+Once your AI team is deployed into a project folder (via **Tab 1 → `Compile` → `Deploy & Evaluate` → `1. Deploy & Link Docs`**), you interact with it inside your chosen AI application (**Claude Code**, **Antigravity**, or **OpenCode**).
 
 Because each harness uses slightly different shorthand for **Workflows**, **Skills**, **MCP Tools**, and **Custom Commands**, use the quick-reference table and copy-paste playbooks below.
 
@@ -439,7 +445,7 @@ Open a terminal inside your deployed project folder and launch `opencode`. Press
   /<your-custom-command>
   ```
 
-> **Pro Tip:** After finishing any session in Claude Code, Antigravity, or OpenCode, return to **HarnessForge Studio → Tab 1 → `Compiled Files` → `2. Evaluate Project`** to automatically grade the outputs and compare harnesses in **Tab 5 (`A/B Matrix`)**.
+> **Pro Tip:** After finishing any session in Claude Code, Antigravity, or OpenCode, return to **HarnessForge Studio → Tab 1 → `Compile` → `Deploy & Evaluate` → `2. Evaluate Project`** to automatically grade the outputs and compare harnesses in **Tab 5 (`A/B Matrix`)**.
 
 ---
 
@@ -448,16 +454,17 @@ Open a terminal inside your deployed project folder and launch `opencode`. Press
 You can design, simulate, and grade architectures completely on your own. When you are ready to connect HarnessForge to company infrastructure or run on a live project folder, share these 4 touchpoints with your IT or Engineering partner:
 
 > **Box for IT / Engineering Support**
-> 1. **Enterprise LLM Gateway (Company AI Models)**: In **Tab 1 → Right Panel → `Models`** (with **OpenCode** selected), IT can register an internal OpenAI-compatible gateway URL, API key environment variable name, custom headers, and approved model IDs. Once saved, those models appear in every specialist's Model dropdown.
-> 2. **Connecting External Tools (MCP Servers)**: In **Tab 1**, click **`Import MCP JSON (mcpServers)`** to paste a standard JSON snippet directly from any tool's setup guide (such as `codegraph`, Jira, Confluence, GitHub, Figma, or Postgres).
+> 1. **Enterprise LLM Gateway (Company AI Models)**: In **Tab 1 → `Models` on the right rail** (with **OpenCode** selected), IT can register an internal OpenAI-compatible gateway URL, API key environment variable name, custom headers, and approved model IDs. Once saved, those models appear in every specialist's Model dropdown.
+> 2. **Connecting External Tools (MCP Servers)**: In **Tab 1**, click **`Import Independent MCP JSON`** to paste a standard JSON snippet directly from any tool's setup guide (such as `codegraph`, Jira, Confluence, GitHub, Figma, or Postgres).
 >    - **Configuring `/path/to/directory` parameters**: Leave **`Auto-replace "/path/to/directory" with "${WORKSPACE}"`** checked if you want the tool to automatically inspect whichever project folder you deploy to. If the tool should always point to one fixed folder, enter that folder path on its own line in the **Arguments** box using forward slashes (e.g., `D:/Projects/My App` — spaces are preserved).
 >    - Choose which specialists should have access using the checkboxes or by dragging a line between the purple MCP card and a specialist on the canvas.
-> 3. **Deploying to a Real Project Folder & Linking Docs**: In **Tab 1 → Right Panel → `Compiled Files`**, enter:
+> 3. **Deploying to a Real Project Folder & Linking Docs**: In **Tab 1 → `Compile` → `Deploy & Evaluate` on the right rail**, enter:
 >    - **Target Project Workspace Folder** (where deliverables will be saved),
 >    - **External Documentation Folder** (where your stakeholder workshops and requirements live),
 >    - **Evaluation Benchmark Task**,
+>    *(when targeting **Antigravity (AGY)**, **`Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)`** is enabled by default so globally installed Antigravity MCPs are reused cleanly)*,
 >    then click **`1. Deploy & Link Docs`**. After running your AI harness on that folder, return to HarnessForge and click **`2. Evaluate Project`** to score the real deliverables.
-> 4. **Optional — Driving HarnessForge Directly from Chat (18 Built-In MCP Tools)**: IT can also connect HarnessForge itself as an MCP server (`mcp.json` pointing to `app.mcp.server`). That gives your AI assistant **18 plain-English tools** to browse the MCP catalog & 7 patterns (`list_mcp_catalog`, `list_architecture_patterns`, `list_blueprints_and_tasks`, `inspect_blueprint`), build, import from an existing project folder, or update blueprints (`describe_and_build_system`, `save_blueprint`, `update_blueprint`, `delete_blueprint`, `validate_and_save_blueprint`, `import_blueprint_from_directory`), manage private/shared MCP wiring (`upsert_blueprint_mcp_server`, `convert_blueprint_mcp_scope`, `remove_blueprint_mcp_server`), deploy (`compile_and_deploy_system`), create/run benchmarks (`create_benchmark_task`, `run_benchmark_task`), score folders (`evaluate_workspace_deliverables`), and fetch v2 coaching (`get_advisor_recommendations`). See [Part 9 of the Technical User Guide](USER_GUIDE.md#part-9-model-context-protocol-mcp-server--all-18-exposed-tools) for the copy-paste config.
+> 4. **Optional — Driving HarnessForge Directly from Chat (20 Built-In MCP Tools)**: IT can also connect HarnessForge itself as an MCP server (`mcp.json` pointing to `app.mcp.server`). That gives your AI assistant **20 plain-English tools** to browse the MCP catalog & 7 patterns (`list_mcp_catalog`, `list_architecture_patterns`, `list_blueprints_and_tasks`, `inspect_blueprint`), build, import from an existing project folder, or update blueprints (`describe_and_build_system`, `save_blueprint`, `update_blueprint`, `delete_blueprint`, `validate_and_save_blueprint`, `import_blueprint_from_directory`), manage private/shared MCP wiring (`upsert_blueprint_mcp_server`, `convert_blueprint_mcp_scope`, `remove_blueprint_mcp_server`), configure shared/private memory stores (`upsert_blueprint_memory`, `remove_blueprint_memory`), deploy (`compile_and_deploy_system`), create/run benchmarks (`create_benchmark_task`, `run_benchmark_task`), score folders (`evaluate_workspace_deliverables`), and fetch v2 coaching (`get_advisor_recommendations`). See [Part 9 of the Technical User Guide](USER_GUIDE.md#part-9-model-context-protocol-mcp-server--all-20-exposed-tools) for the copy-paste config.
 
 ---
 
@@ -469,7 +476,7 @@ You can design, simulate, and grade architectures completely on your own. When y
 | **A cancelled or old run shows a `STALE` badge or won't open** | The run was interrupted or removed on the server. | Click **`Clear Stale`** in Tab 3's Execution History header. |
 | **A specialist ignored one of my Skills** | The Skill card exists on the canvas, but isn't connected to that specialist. | Drag an arrow between the Specialist card and the Skill card, and verify it appears under **Skill Assignments → `@specialist_id`** in the Inspector. |
 | **My workflow steps executed in the wrong order** | The step numbers (`#1`, `#2`, `#3`) in **Workflow Handoff Edges** don't match your intended sequence. | Open the Inspector → **Workflow Handoff Edges** and use the **`↑` / `↓`** arrows to set the exact order. |
-| **The `Compiled Files` preview didn't update after editing** | Auto-save/compile waits ~0.3–0.7 seconds after your last keystroke. | Pause for 1 second and confirm the green **`Saved`** badge in the top toolbar; the preview refreshes automatically. |
+| **The `Compile` (`Preview Files`) preview didn't update after editing** | Auto-save/compile waits ~0.3–0.7 seconds after your last keystroke. | Pause for 1 second and confirm the green **`Saved`** badge in the top toolbar; the preview refreshes automatically. |
 | **I accidentally edited a starter blueprint** | Changes auto-save to the currently selected blueprint. | Use **`Clone`** before experimenting so your original starter template stays untouched. |
 
 ---
@@ -486,6 +493,7 @@ You can design, simulate, and grade architectures completely on your own. When y
 | **Harness** | The AI application that actually runs your team: **Claude Code**, **Antigravity (AGY)**, or **OpenCode**. |
 | **INVEST** | Agile checklist ensuring every User Story is **I**ndependent, **N**egotiable, **V**aluable, **E**stimable, **S**mall, and **T**estable. |
 | **MCP Server** | *Model Context Protocol* server — a secure plug-in that lets selected AI agents read/write external tools like Jira, GitHub, Figma, or databases. |
+| **Memory Store** | A shared or private notebook (Markdown, JSON, native harness memory, or Knowledge Graph MCP) where specialists recall project conventions and save learnings with Read-Only (`R`) or Read-Write (`RW`) permissions. |
 | **Model Tier** | A simple label (`reasoning`, `coding`, `fast`, `default`) that automatically picks the best AI model for each specialist's job without you needing to memorize model names. |
 | **Orchestrator** | The lead manager AI that receives the user's request and delegates work to specialist subagents. |
 | **Pre-Flight Check** | An automatic readiness scan run before starting an evaluation to catch missing folders, invalid designs, or busy runs up front. |

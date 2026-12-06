@@ -91,7 +91,7 @@ HarnessForge models persistent and ephemeral agent memory directly inside `Agent
 
 ## Studio Visual Showcase
 
-HarnessForge Studio ships as a 6-tab React 18 + React Flow workspace featuring **Tab 2 (`2. Benchmark Tasks`)**, a reusable **Roles Manager** (`role_id` linking), a **`Memory` Manager** sub-tab (4 one-click templates), the **Pattern Gallery (`+ New`)**, **Import Folder** directory reverse-compiler, and an interactive **`? Guide`** drawer (keyboard shortcut `?`).
+HarnessForge Studio ships as a 6-tab React 18 + React Flow workspace featuring **Tab 2 (`2. Benchmark Tasks`)**, a collapsible, drag-resizable right rail (**`Inspect`** | **`Roles`**, **`Memory`**, **`Cmds`**, **`Models`** | **`YAML`**, **`Compile`** with **`Preview Files`** & **`Deploy & Evaluate`** sub-tabs, plus Antigravity's **`Skip global Antigravity MCP duplicates`** toggle), the **Pattern Gallery (`+ New`)**, **Import Folder** directory reverse-compiler, and an interactive **`? Guide`** drawer (keyboard shortcut `?`).
 
 <table>
   <tr>
@@ -127,7 +127,7 @@ flowchart TD
     BP["Single AgentArchitecture YAML\n(Orchestrator, Subagents, Roles, Skills,\nHooks, MCPs, Memory Stores)"] --> Mode{"Topology Enforcement Mode\nprompt | hook | dual"}
 
     Mode --> CC["Claude Code Compiler\nCLAUDE.md (@imports), .claude/agents/*.md (memory:),\n.claude/skills/**, .claude/commands/*.md,\n.claude/settings.local.json (SessionStart/PreCompact), .mcp.json"]
-    Mode --> AGY["Antigravity Compiler\nGEMINI.md, .agents/plugins/<id>/plugin.json,\nmcp_config.json, hooks.json,\nrules/AGENTS.md, rules/MEMORY.md, agents/*.md, skills/**"]
+    Mode --> AGY["Antigravity Compiler\nGEMINI.md, .agents/plugins/<id>/plugin.json,\nmcp_config.json, hooks.json, rules/AGENTS.md,\nrules/MEMORY.md, agents/*.md, skills/**, .harness-eval/"]
     Mode --> OC["OpenCode Compiler\nAGENTS.md, opencode.json (instructions),\n.opencode/agent/*.md, .opencode/command/*.md,\n.opencode/plugin/harness_eval_telemetry.ts"]
 
     CC --> Eval["Shared Runtime Guardrails, Memory & Telemetry (.harness-eval/)\nhook_runner.py | topology_config.json | state.json | telemetry.jsonl | memory/"]
@@ -140,6 +140,7 @@ flowchart TD
 - **`hook`**: Enforces tool boundaries, orchestrator write restrictions, edge ordering, retry caps, and least-privilege `R`/`RW` memory paths dynamically via `.harness-eval/hook_runner.py` and `.harness-eval/state.json`.
 - **`dual`** *(default)*: Combines prompt contracts with deterministic runtime hook enforcement and live telemetry emission to `.harness-eval/telemetry.jsonl` (and HTTP SSE when Studio is running).
 - **Native Harness Memory Targets:** Compiles `CLAUDE.md` `@import` memory references + subagent `memory:` frontmatter + `autoMemoryEnabled` + `SessionStart`/`PreCompact` hooks for **Claude Code**, `.agents/plugins/<id>/rules/MEMORY.md` for **Antigravity**, `opencode.json["instructions"]` + `.opencode/plugin/harness_eval_telemetry.ts` compaction/write guards for **OpenCode**, and shared `.harness-eval/memory/` seeds with SHA-256 `memory_seed_hashes`.
+- **Antigravity Global MCP Deduplication & Telemetry Attribution:** By default (`skip_global_mcp_duplicates=True`), Antigravity compilation preserves full MCP docs/frontmatter while omitting servers already declared in `~/.gemini/config/mcp_config.json` or enabled `~/.gemini/config/plugins/*` from `.agents/plugins/<id>/mcp_config.json`, emits plugin-local `.agents/plugins/<id>/.harness-eval/` hook runtime files, attributes child conversations per `conversationId`, and overlays real `PLANNER_RESPONSE` token/cost usage from transcripts.
 
 ### Directory-to-Architecture Reverse-Compiler (`Import Folder` / `harnessforge import-dir`)
 Already have agents configured in an existing repository? HarnessForge includes a deterministic + heuristic reverse-compiler (`backend/app/importers/directory_importer.py`):
@@ -222,12 +223,12 @@ npm run dev
 You can deploy any blueprint directly into an external project directory, link an external documentation folder without copying files into your repo, and evaluate the real deliverables back inside HarnessForge.
 
 ### Track A — Software Engineering (SDLC + MCP)
-1. In **Tab 1 → `Compiled`**, pick **`Claude Code`**, **`Antigravity (AGY)`**, or **`OpenCode`** and deploy **`planner-coder-verifier`** (or **`security-bugfix-triage`** with `code-graph` MCP) to your target repo folder via **`1. Deploy & Link Docs`** (or `harnessforge compile <id> --harness <harness> --output /path/to/repo`).
+1. In **Tab 1 → `Compile` → `Deploy & Evaluate`**, pick **`Claude Code`**, **`Antigravity (AGY)`**, or **`OpenCode`** and deploy **`planner-coder-verifier`** (or **`security-bugfix-triage`** with `code-graph` MCP) to your target repo folder via **`1. Deploy & Link Docs`** (or `harnessforge compile <id> --harness <harness> --output /path/to/repo`).
 2. Inside the target workspace, verify installation with **`/verify-setup`** (Claude Code / OpenCode) or *"Run the `verify-setup` skill"* (Antigravity), then run your engineering prompt.
 3. Click **`2. Evaluate Project`** in Studio (or run `harnessforge evaluate-dir /path/to/repo`) to ingest `.harness-eval/telemetry.jsonl`, auto-synthesize or run task verifiers (`pytest_pass`, `command_exit_code`, `git_diff_*`), and generate AI Advisor diagnoses.
 
 ### Track B — No-Code Business Analysis & Consulting (Zero Python Required in Target Folder)
-1. In **Tab 1 → `Compiled`**, select **`technical-business-analyst`** (or **`business-consulting-firm`**).
+1. In **Tab 1 → `Compile` → `Deploy & Evaluate`**, select **`technical-business-analyst`** (or **`business-consulting-firm`**).
 2. Set **Target Project Workspace Folder** (e.g., `/path/to/ba-workspace`), **External Reference Documentation Folder** (e.g., `test_application_docs/` containing `initial_customer_requirements/`, `workshops/`, and `bor_dor_and_dod/`), and **Evaluation Benchmark Task** (`tba-focusflow-todo-app` or `consulting-saas-turnaround`).
 3. Click **`1. Deploy & Link Docs`**, then run **`/verify-setup`** and **`/generate-tba-pack`** inside your harness to author `BOR_FOCUSFLOW.md`, `WORKFLOWS_AND_DELIVERY_DOCS.md`, and `EPICS_AND_USER_STORIES.md`.
 4. Click **`2. Evaluate Project`** (or `harnessforge evaluate-dir /path/to/ba-workspace --task tba-focusflow-todo-app`) to score **Connextra / Ron Jeffries' 3 Cs / Bill Wake's INVEST / BDD (`Given/When/Then`)**, **Mermaid diagram validity**, and **Markdown section & RTM coverage**—no Python installation needed in the target BA folder.
@@ -237,7 +238,7 @@ You can deploy any blueprint directly into an external project directory, link a
 ## Reference Catalogs
 
 <details>
-<summary><strong>1. Architecture Blueprints Catalog (18 Git-Tracked + 3 Local/Studio)</strong></summary>
+<summary><strong>1. Architecture Blueprints Catalog (21 Git-Tracked)</strong></summary>
 
 Verified via `git ls-files blueprints/`:
 
@@ -245,6 +246,7 @@ Verified via `git ls-files blueprints/`:
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- |
 | `planner-coder-verifier.yaml` | `planner-coder-verifier` | `sequential-pipeline` | `prompt` | 3 | `playwright`, `code-graph` | Tracked |
 | `memory-augmented-sdlc.yaml` | `memory-augmented-sdlc` | `generator-verifier-loop` | `dual` | 3 | `code-graph`, `memory-kg` *(+3 shared memory stores)* | Tracked |
+| `memory-augmented-sdlc-react-python.yaml` | `memory-augmented-sdlc-react-python` | `generator-verifier-loop` | `dual` | 3 | `code-graph`, `memory-kg`, `playwright` *(embedded; +3 shared + 3 private memory stores)* | Tracked |
 | `planner-coder-verifier-custom.yaml` | `planner-coder-verifier-custom` | `generator-verifier-loop` | `dual` | 5 | `codegraph` | Tracked |
 | `custom-sdlc.yaml` | `custom-sdlc` | `generator-verifier-loop` | `dual` | 5 | `codegraph` | Tracked |
 | `solo-generalist.yaml` | `solo-generalist` | `solo` | `dual` | 0 | — | Tracked |
@@ -261,9 +263,8 @@ Verified via `git ls-files blueprints/`:
 | `mcp-claude-code-security-ops.yaml` | `mcp-claude-code-security-ops` | `generator-verifier-loop` | `dual` | 3 | `github`, `sentry`, `filesystem` | Tracked |
 | `mcp-opencode-data-platform.yaml` | `mcp-opencode-data-platform` | `generator-verifier-loop` | `dual` | 3 | `context7`, `postgres`, `playwright` | Tracked |
 | `ted-publication-analysus.yaml` | `ted-publication-analysus` | `solo` | `dual` | 0 | `harnessforge` | Tracked |
-| `gated-verification-system.yaml` | `gated-verification-system` | `gated-verification` | `dual` | 3 | — | Untracked (local/studio) |
-| `solo-baseline.yaml` | `solo-baseline` | `solo` | `dual` | 1 | — | Untracked (local/studio) |
-| `scandal-investigation.yaml` | `scandal-investigation` | `generator-verifier-loop` | `dual` | 5 | `harnessforge` | Untracked (local/studio) |
+| `gated-verification-system.yaml` | `gated-verification-system` | `gated-verification` | `dual` | 3 | — | Tracked |
+| `solo-baseline.yaml` | `solo-baseline` | `solo` | `dual` | 1 | — | Tracked |
 
 </details>
 
@@ -313,7 +314,7 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 | :--- | :--- |
 | `harnessforge serve [--host 127.0.0.1] [--port 8765] [--reload]` | Start the FastAPI backend server and initialize SQLite storage |
 | `harnessforge list` | Print Rich tables of all blueprints (`blueprints/*.yaml`) and benchmark tasks (`tasks/*.yaml`) |
-| `harnessforge compile <arch_id> [--harness claude_code\|antigravity\|opencode] [--output DIR]` | Compile native harness files and optionally deploy directly into `DIR` |
+| `harnessforge compile <arch_id> [--harness claude_code\|antigravity\|opencode] [--output DIR] [--skip-global-mcp-duplicates/--include-global-mcp-duplicates]` | Compile native harness files and optionally deploy directly into `DIR` (omitting global Antigravity MCP duplicates by default) |
 | `harnessforge import-dir <dir> [--harness auto\|antigravity\|claude_code\|opencode\|generic] [--plugin ID] [--id SLUG] [--name TITLE] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` | Reverse-compile an existing directory into a validated blueprint YAML with secret redaction |
 | `harnessforge run <arch_id> <task_id> [--harness ...] [--mode simulated_benchmark\|headless\|interactive] [--advisor/--no-advisor]` | Execute a benchmark in an isolated Git sandbox, score across 4 layers, and print AI Advisor v2 diff summary |
 | `harnessforge evaluate-dir <project_dir> [--task TASK_ID]` | Evaluate a deployed project directory using `.harness-eval/` telemetry & deliverables + AI Advisor |
@@ -346,11 +347,11 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 | **Authoring & Import (6)** | `describe_and_build_system`, `save_blueprint`, `update_blueprint`, `delete_blueprint`, `validate_and_save_blueprint`, `import_blueprint_from_directory` |
 | **MCP Scope Management (3)** | `upsert_blueprint_mcp_server`, `convert_blueprint_mcp_scope`, `remove_blueprint_mcp_server` |
 | **Memory Management (2)** | `upsert_blueprint_memory`, `remove_blueprint_memory` |
-| **Deploy & Benchmark (3)** | `compile_and_deploy_system`, `create_benchmark_task`, `run_benchmark_task` |
+| **Deploy & Benchmark (3)** | `compile_and_deploy_system` *(supports `skip_global_mcp_duplicates=True`)*, `create_benchmark_task`, `run_benchmark_task` |
 | **Evaluate & Advise (2)** | `evaluate_workspace_deliverables`, `get_advisor_recommendations` |
 
 #### 11 Built-In MCP Catalog Presets (`backend/app/mcp/catalog.py`)
-`sqlite` &bull; `yahoofinance` &bull; `code-graph` &bull; `stitch` &bull; `postgres` &bull; `github` &bull; `playwright` &bull; `filesystem` &bull; `memory-kg` &bull; `memory-sqlite` &bull; `memory-mem0` *(plus automatic host detection from `mcp.json`, `.agent/mcp.json`, `.agents/mcp.json`, `opencode.json`, and `~/.codegraphcontext/mcp.json`)*.
+`sqlite` &bull; `yahoofinance` &bull; `code-graph` (`npx -y @sdsrs/code-graph@latest serve`) &bull; `stitch` &bull; `postgres` &bull; `github` &bull; `playwright` (`npx -y @playwright/mcp@latest --headless`) &bull; `filesystem` &bull; `memory-kg` &bull; `memory-sqlite` &bull; `memory-mem0` *(plus automatic host detection from workspace `mcp.json`, `.agent/mcp.json`, `.agents/mcp.json`, `opencode.json`, `~/.codegraphcontext/mcp.json`, and global Antigravity `~/.gemini/config/mcp_config.json` + enabled `~/.gemini/config/plugins/*/{mcp_config.json,.mcp.json}`)*.
 
 #### Cross-Platform `mcp.json` Configuration
 Replace `/path/to/harnessforge` with your local clone path (on Windows, use `C:/path/to/harnessforge/backend/.venv/Scripts/python.exe` with forward slashes):
@@ -412,6 +413,9 @@ If your CLI binaries live outside standard `PATH` locations, override them befor
 
 ```bash
 # Backend unit & integration test suite
+# (backend/pyproject.toml sets testpaths = ["tests"] and asyncio_mode = "auto";
+#  run from backend/ or pass `-c backend/pyproject.toml`. backend/tests/conftest.py
+#  automatically isolates ~/.gemini/config for deterministic host-config tests.)
 cd backend
 pytest -v
 

@@ -185,6 +185,10 @@ def generate_harness_eval_bundle(
         "debate_rounds": 0,
         "last_gate_passed": None,
         "escalated": False,
+        "root_conversation_id": None,
+        "conversation_agents": {},
+        "pending_subagents": [],
+        "transcript_paths": {},
     }
 
     hook_runner_script = '''#!/usr/bin/env python3
@@ -203,22 +207,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 EVAL_DIR = Path(__file__).resolve().parent
-# If executed from inside `.agents/.harness-eval/`, also mirror state/telemetry to workspace root `.harness-eval/`
-ROOT_EVAL_DIR = (
-    EVAL_DIR.parent.parent / ".harness-eval"
-    if EVAL_DIR.parent.name in (".agents", ".agent")
-    else EVAL_DIR
-)
+# Resolve workspace root & canonical `.harness-eval/` across root, `.agents/.harness-eval/`, and `.agents/plugins/<arch_id>/.harness-eval/`
+if (
+    len(EVAL_DIR.parents) >= 4
+    and EVAL_DIR.parents[1].name == "plugins"
+    and EVAL_DIR.parents[2].name in (".agents", ".agent")
+):
+    WORKSPACE_ROOT_DEFAULT = EVAL_DIR.parents[3]
+    ROOT_EVAL_DIR = WORKSPACE_ROOT_DEFAULT / ".harness-eval"
+elif EVAL_DIR.parent.name in (".agents", ".agent"):
+    WORKSPACE_ROOT_DEFAULT = EVAL_DIR.parent.parent
+    ROOT_EVAL_DIR = WORKSPACE_ROOT_DEFAULT / ".harness-eval"
+else:
+    WORKSPACE_ROOT_DEFAULT = EVAL_DIR.parent
+    ROOT_EVAL_DIR = EVAL_DIR
 CONFIG_PATH = EVAL_DIR / "topology_config.json"
 STATE_PATH = ROOT_EVAL_DIR / "state.json" if ROOT_EVAL_DIR.exists() else EVAL_DIR / "state.json"
 TELEMETRY_LOG = ROOT_EVAL_DIR / "telemetry.jsonl" if ROOT_EVAL_DIR.exists() else EVAL_DIR / "telemetry.jsonl"
 
-WRITE_TOOL_PATTERNS = re.compile(r"^(Write|Edit|MultiEdit|CreateFile|write_file|edit_file|patch)$", re.IGNORECASE)
-READ_TOOL_PATTERNS = re.compile(r"^(Read|read_file|view_file|cat|grep|glob|Grep|Glob)$", re.IGNORECASE)
+WRITE_TOOL_PATTERNS = re.compile(
+    r"^(Write|Edit|MultiEdit|CreateFile|write_file|edit_file|patch|write_to_file|replace_file_content|multi_replace_file_content)$",
+    re.IGNORECASE,
+)
+READ_TOOL_PATTERNS = re.compile(
+    r"^(Read|read_file|view_file|view_file_outline|view_code_item|cat|grep|glob|Grep|Glob)$",
+    re.IGNORECASE,
+)
 SHELL_TOOL_PATTERNS = re.compile(r"^(Bash|run_command|shell|terminal|exec)$", re.IGNORECASE)
 SUBAGENT_TOOL_PATTERNS = re.compile(r"^(Task|Agent|invoke_subagent|subagent|dispatch_agent)$", re.IGNORECASE)
 MCP_WRITE_TOOL_HINTS = ("save", "write", "add", "create", "upsert", "update", "delete", "remove", "store", "remember", "append", "set")
 _SURROGATE_RE = re.compile(r"[\\ud800-\\udfff]")
+_CONV_CONTEXT: dict = {"conversation_id": "", "root_conversation_id": None}
 
 
 def _sanitize_surrogates(value: str) -> str:
@@ -248,14 +267,22 @@ def utc_now() -> str:
 
 
 def load_json(path: Path, default: dict) -> dict:
-    try:
-        if path.exists():
+    if not path.exists():
+        return default
+    for attempt in range(2):
+        try:
             raw = _sanitize_surrogates(path.read_text(encoding="utf-8", errors="replace"))
             data = _sanitize_data(json.loads(raw))
             if isinstance(data, dict):
                 return data
-    except Exception:
-        pass
+            return default
+        except json.JSONDecodeError:
+            if attempt == 0:
+                time.sleep(0.01)
+                continue
+            return default
+        except Exception:
+            return default
     return default
 
 
@@ -273,6 +300,15 @@ def save_json(path: Path, payload: dict) -> None:
 
 def emit_telemetry(config: dict, event_payload: dict) -> None:
     """Append event to local JSONL and fire-and-forget POST to HarnessForge server."""
+    c_id = _CONV_CONTEXT.get("conversation_id")
+    if c_id:
+        existing_meta = event_payload.get("metadata")
+        merged_meta = dict(existing_meta) if isinstance(existing_meta, dict) else {}
+        merged_meta.setdefault("conversation_id", c_id)
+        root_c_id = _CONV_CONTEXT.get("root_conversation_id")
+        if root_c_id:
+            merged_meta.setdefault("root_conversation_id", root_c_id)
+        event_payload = {**event_payload, "metadata": merged_meta}
     clean_payload = _sanitize_data(event_payload)
     try:
         TELEMETRY_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -351,28 +387,84 @@ def print_hook_stdout(is_antigravity: bool, hook_event: str, decision: str = "al
         sys.stdout.flush()
 
 
-def _extract_target_path(tool_input: dict, workspace_root: Path) -> str | None:
+def _build_workspace_roots(stdin_data: dict) -> list[Path]:
+    """Build ordered, deduplicated workspace root candidates prioritizing stdin workspacePaths, default root, and cwd."""
+    candidates: list[Path] = []
+    ws_paths = stdin_data.get("workspacePaths") if isinstance(stdin_data, dict) else None
+    if isinstance(ws_paths, list):
+        for item in ws_paths:
+            if isinstance(item, str) and item.strip():
+                candidates.append(Path(item.strip()))
+    elif isinstance(ws_paths, str) and ws_paths.strip():
+        candidates.append(Path(ws_paths.strip()))
+    candidates.append(WORKSPACE_ROOT_DEFAULT)
+    cwd_val = stdin_data.get("cwd") if isinstance(stdin_data, dict) else None
+    if isinstance(cwd_val, str) and cwd_val.strip():
+        candidates.append(Path(cwd_val.strip()))
+
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        try:
+            key = str(cand.resolve()).replace("\\\\", "/").rstrip("/")
+        except Exception:
+            key = str(cand).replace("\\\\", "/").rstrip("/")
+        if os.name == "nt":
+            key = key.lower()
+        if key and key not in seen:
+            seen.add(key)
+            roots.append(cand)
+    return roots or [WORKSPACE_ROOT_DEFAULT]
+
+
+def _extract_target_path(tool_input: dict, workspace_roots: Path | list[Path]) -> str | None:
     """Extract normalized workspace-relative POSIX path from common file tool argument keys."""
     if not isinstance(tool_input, dict):
         return None
     raw_path = None
-    for key in ("file_path", "path", "target_file", "TargetFile", "filename", "file", "memory_path"):
+    for key in (
+        "file_path",
+        "Path",
+        "path",
+        "target_file",
+        "TargetFile",
+        "AbsolutePath",
+        "filename",
+        "file",
+        "memory_path",
+    ):
         val = tool_input.get(key)
         if isinstance(val, str) and val.strip():
             raw_path = val.strip()
             break
     if not raw_path:
         return None
+    roots = list(workspace_roots) if isinstance(workspace_roots, (list, tuple)) else [workspace_roots]
     posix_raw = raw_path.replace("\\\\", "/")
-    try:
-        cand = Path(raw_path)
-        if cand.is_absolute():
-            rel = cand.resolve().relative_to(workspace_root.resolve())
-            posix_raw = rel.as_posix()
-    except Exception:
-        ws_norm = str(workspace_root.resolve()).replace("\\\\", "/").rstrip("/")
-        if posix_raw.lower().startswith(ws_norm.lower() + "/"):
-            posix_raw = posix_raw[len(ws_norm) + 1 :]
+    cand = Path(raw_path)
+    if cand.is_absolute():
+        matched_rel = None
+        for root in roots:
+            try:
+                rel = cand.resolve().relative_to(root.resolve())
+                matched_rel = rel.as_posix()
+                break
+            except Exception:
+                ws_norm = str(root.resolve()).replace("\\\\", "/").rstrip("/")
+                cand_norm = str(cand.resolve()).replace("\\\\", "/")
+                ws_raw_norm = str(root).replace("\\\\", "/").rstrip("/")
+                for cand_str, ws_prefix in (
+                    (posix_raw, ws_norm),
+                    (cand_norm, ws_norm),
+                    (posix_raw, ws_raw_norm),
+                ):
+                    if ws_prefix and cand_str.lower().startswith(ws_prefix.lower() + "/"):
+                        matched_rel = cand_str[len(ws_prefix) + 1 :]
+                        break
+                if matched_rel is not None:
+                    break
+        if matched_rel is not None:
+            posix_raw = matched_rel
     while posix_raw.startswith("./"):
         posix_raw = posix_raw[2:]
     return posix_raw
@@ -392,35 +484,115 @@ def _path_matches_memory(rel_path: str | None, candidate_paths: list[str]) -> st
     return None
 
 
-def _detect_memory_mcp(tool_name: str, agent_mem: dict, shared_stores: list | None = None) -> dict | None:
+def _mcp_server_matches(server_lower: str, srv: str, arch_id_lower: str) -> bool:
+    if not srv or not server_lower:
+        return False
+    if server_lower == srv:
+        return True
+    if arch_id_lower and server_lower in (f"{arch_id_lower}_{srv}", f"{arch_id_lower}-{srv}"):
+        return True
+    if server_lower.endswith(f"_{srv}") or server_lower.endswith(f"-{srv}"):
+        return True
+    return False
+
+
+def _detect_memory_mcp(
+    tool_name: str,
+    agent_mem: dict,
+    shared_stores: list | None = None,
+    tool_input: dict | None = None,
+    arch_id: str | None = None,
+) -> dict | None:
     """Detect whether an MCP tool invocation targets a configured MCP-backed memory store."""
-    t_lower = (tool_name or "").lower()
-    if not t_lower.startswith("mcp__"):
+    t_lower = (tool_name or "").strip().lower()
+    arch_id_lower = (arch_id or "").strip().lower()
+    server_lower = ""
+    action_lower = ""
+
+    if t_lower == "call_mcp_tool":
+        ti = tool_input if isinstance(tool_input, dict) else {}
+        server_lower = str(ti.get("ServerName") or ti.get("server_name") or "").strip().lower()
+        action_lower = str(ti.get("ToolName") or ti.get("tool_name") or "").strip().lower()
+        if not server_lower:
+            return None
+    elif t_lower.startswith("mcp__"):
+        rest = t_lower[5:]
+        if "__" not in rest:
+            return None
+        server_lower, action_lower = rest.rsplit("__", 1)
+    else:
         return None
-    for item in agent_mem.get("mcp_memory_stores", []) or []:
-        srv = str(item.get("mcp_server_id") or "").lower()
-        if srv and t_lower.startswith(f"mcp__{srv}__"):
-            action = t_lower[len(f"mcp__{srv}__") :]
-            is_write = any(h in action for h in MCP_WRITE_TOOL_HINTS)
-            return {
-                "store_id": item.get("store_id"),
-                "mcp_server_id": item.get("mcp_server_id"),
-                "access": item.get("access", "read_write"),
-                "is_write": is_write,
-            }
-    for store in shared_stores or []:
-        if store.get("backend") == "mcp" and store.get("mcp_server_id"):
-            srv = str(store.get("mcp_server_id") or "").lower()
-            if srv and t_lower.startswith(f"mcp__{srv}__"):
-                action = t_lower[len(f"mcp__{srv}__") :]
-                is_write = any(h in action for h in MCP_WRITE_TOOL_HINTS)
+
+    is_write = any(h in action_lower for h in MCP_WRITE_TOOL_HINTS)
+    candidate_groups = [
+        (agent_mem.get("mcp_memory_stores", []) or [], "store_id", False),
+        (shared_stores or [], "id", True),
+    ]
+    for entries, id_key, require_mcp_backend in candidate_groups:
+        for item in entries:
+            if require_mcp_backend and item.get("backend") != "mcp":
+                continue
+            srv = str(item.get("mcp_server_id") or "").strip().lower()
+            if _mcp_server_matches(server_lower, srv, arch_id_lower):
                 return {
-                    "store_id": store.get("id"),
-                    "mcp_server_id": store.get("mcp_server_id"),
-                    "access": "read_write",
+                    "store_id": item.get(id_key),
+                    "mcp_server_id": item.get("mcp_server_id"),
+                    "access": item.get("access", "read_write") if not require_mcp_backend else "read_write",
                     "is_write": is_write,
                 }
     return None
+
+
+def _model_tier(model_name: str) -> str:
+    m = (model_name or "").strip().lower()
+    if not m or m in ("inherit", "default"):
+        return ""
+    if any(tok in m for tok in ("flash", "fast", "lite", "mini", "low", "haiku")):
+        return "flash"
+    if any(tok in m for tok in ("pro", "neon", "opus", "sonnet", "high", "reasoning", "xhigh")):
+        return "pro"
+    return m
+
+
+def _prompt_match_score(user_input: str, pending_prompt: str) -> float:
+    u = (user_input or "").strip().lower()
+    p = (pending_prompt or "").strip().lower()
+    if not u or not p:
+        return 0.0
+    if u == p:
+        return 3.0
+    if p in u or u in p or (len(p) >= 24 and p[:48] in u) or (len(u) >= 24 and u[:48] in p):
+        return 2.0
+    u_words = set(re.findall(r"[a-z0-9_]+", u))
+    p_words = set(re.findall(r"[a-z0-9_]+", p))
+    if not u_words or not p_words:
+        return 0.0
+    union = u_words | p_words
+    return len(u_words & p_words) / len(union) if union else 0.0
+
+
+def _pop_best_pending_subagent(pending_subs: list, user_input: str, model_name: str) -> dict | None:
+    if not pending_subs:
+        return None
+    sub_tier = _model_tier(model_name)
+    sub_model_lower = (model_name or "").strip().lower()
+    best_idx = 0
+    best_key = (-1.0, -1, 1)
+    for idx, entry in enumerate(pending_subs):
+        if not isinstance(entry, dict):
+            continue
+        p_score = _prompt_match_score(user_input, str(entry.get("prompt") or ""))
+        e_model = str(entry.get("model") or "").strip().lower()
+        e_tier = _model_tier(e_model)
+        if sub_model_lower and e_model and (sub_model_lower == e_model or (sub_tier and e_tier and sub_tier == e_tier)):
+            m_match = 1
+        else:
+            m_match = 0
+        cand_key = (p_score, m_match, -idx)
+        if cand_key > best_key:
+            best_key = cand_key
+            best_idx = idx
+    return pending_subs.pop(best_idx)
 
 
 def _block_violation(
@@ -456,7 +628,8 @@ def _block_violation(
         ev.update(extra_fields)
     emit_telemetry(config, ev)
     if is_antigravity:
-        print_hook_stdout(True, hook_event, decision="deny", reason=msg)
+        block_decision = "continue" if hook_event == "Stop" else "deny"
+        print_hook_stdout(True, hook_event, decision=block_decision, reason=msg)
         return 0
     sys.stderr.write(msg + "\\n")
     return 2
@@ -481,6 +654,8 @@ def _select_target_edge(edges: list, active_agent: str, delegated_subagent: str,
 
 
 def main() -> int:
+    _CONV_CONTEXT["conversation_id"] = ""
+    _CONV_CONTEXT["root_conversation_id"] = None
     hook_event = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("HARNESS_HOOK_EVENT", "PreToolUse")
     config = load_json(CONFIG_PATH, {})
     orch_id = config.get("orchestrator", {}).get("id") or config.get("entry_node") or "root_orchestrator"
@@ -502,6 +677,10 @@ def main() -> int:
             "debate_rounds": 0,
             "last_gate_passed": None,
             "escalated": False,
+            "root_conversation_id": None,
+            "conversation_agents": {},
+            "pending_subagents": [],
+            "transcript_paths": {},
             "last_event_epoch": now_epoch,
         },
     )
@@ -511,6 +690,10 @@ def main() -> int:
     state.setdefault("debate_rounds", 0)
     state.setdefault("last_gate_passed", None)
     state.setdefault("escalated", False)
+    state.setdefault("root_conversation_id", None)
+    state.setdefault("conversation_agents", {})
+    state.setdefault("pending_subagents", [])
+    state.setdefault("transcript_paths", {})
 
     stdin_data = {}
     if not sys.stdin.isatty():
@@ -558,6 +741,78 @@ def main() -> int:
     state["last_event_epoch"] = now_epoch
 
     active_agent = state.get("active_agent", orch_id)
+    conv_id = str(stdin_data.get("conversationId") or "").strip()
+    transcript_path = str(stdin_data.get("transcriptPath") or "").strip()
+    state_dirty = False
+
+    if is_antigravity and conv_id:
+        conv_agents = state.get("conversation_agents")
+        if not isinstance(conv_agents, dict):
+            conv_agents = {}
+            state["conversation_agents"] = conv_agents
+        pending_subs = state.get("pending_subagents")
+        if not isinstance(pending_subs, list):
+            pending_subs = []
+            state["pending_subagents"] = pending_subs
+        t_paths = state.get("transcript_paths")
+        if not isinstance(t_paths, dict):
+            t_paths = {}
+            state["transcript_paths"] = t_paths
+
+        if conv_id in conv_agents:
+            active_agent = conv_agents[conv_id]
+        elif not state.get("root_conversation_id"):
+            state["root_conversation_id"] = conv_id
+            conv_agents[conv_id] = orch_id
+            active_agent = orch_id
+            state_dirty = True
+        elif conv_id != state.get("root_conversation_id"):
+            if pending_subs:
+                matched = _pop_best_pending_subagent(
+                    pending_subs,
+                    str(stdin_data.get("lastUserInput") or ""),
+                    str(stdin_data.get("modelName") or ""),
+                )
+                matched_agent = str((matched or {}).get("agent_id") or orch_id)
+                conv_agents[conv_id] = matched_agent
+                active_agent = matched_agent
+                if matched_agent not in state.get("visited_nodes", []):
+                    state.setdefault("visited_nodes", []).append(matched_agent)
+                state_dirty = True
+            else:
+                state["active_agent"] = orch_id
+                state["visited_nodes"] = [orch_id]
+                state["edge_counts"] = {}
+                state["tool_calls_count"] = 0
+                state["violations_blocked"] = 0
+                state["iterations"] = 0
+                state["repair_cycles"] = 0
+                state["peer_handoffs"] = 0
+                state["debate_rounds"] = 0
+                state["last_gate_passed"] = None
+                state["escalated"] = False
+                state["stop_warned"] = False
+                state["root_conversation_id"] = conv_id
+                conv_agents = {conv_id: orch_id}
+                state["conversation_agents"] = conv_agents
+                state["pending_subagents"] = []
+                t_paths = {}
+                state["transcript_paths"] = t_paths
+                active_agent = orch_id
+                state_dirty = True
+
+        if transcript_path:
+            tp_entry = {"agent_id": active_agent, "path": transcript_path}
+            if t_paths.get(conv_id) != tp_entry:
+                t_paths[conv_id] = tp_entry
+                state_dirty = True
+
+        _CONV_CONTEXT["conversation_id"] = conv_id
+        _CONV_CONTEXT["root_conversation_id"] = state.get("root_conversation_id")
+
+        if state_dirty:
+            save_json(STATE_PATH, state)
+
     subagents = config.get("subagents", {})
     enforce = config.get("enforcement_mode", "dual") in ("hook", "dual")
 
@@ -594,7 +849,10 @@ def main() -> int:
                 "metadata": {"memory_paths": mem_paths} if mem_paths else {},
             },
         )
-        if parts and not is_antigravity:
+        if is_antigravity:
+            sys.stdout.write("{}\\n")
+            sys.stdout.flush()
+        elif parts:
             sys.stdout.write(
                 json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx_msg}})
                 + "\\n"
@@ -776,7 +1034,17 @@ def main() -> int:
 
                 state.setdefault("edge_counts", {})[edge_id] = current_loops + 1
 
-        state["active_agent"] = delegated_subagent
+        if is_antigravity and conv_id:
+            state.setdefault("pending_subagents", []).append(
+                {
+                    "agent_id": delegated_subagent,
+                    "prompt": str(tool_input.get("Prompt") or tool_input.get("prompt") or ""),
+                    "model": str(tool_input.get("Model") or tool_input.get("model") or ""),
+                    "dispatched_at": now_epoch,
+                }
+            )
+        else:
+            state["active_agent"] = delegated_subagent
         if delegated_subagent not in state.get("visited_nodes", []):
             state.setdefault("visited_nodes", []).append(delegated_subagent)
         save_json(STATE_PATH, state)
@@ -819,8 +1087,8 @@ def main() -> int:
             if active_agent == orch_id
             else subagents.get(active_agent, {})
         )
-        workspace_root = ROOT_EVAL_DIR.parent
-        target_rel_path = _extract_target_path(tool_input, workspace_root)
+        workspace_roots = _build_workspace_roots(stdin_data)
+        target_rel_path = _extract_target_path(tool_input, workspace_roots)
         agent_mem = config.get("agent_memories", {}).get(active_agent, {})
         readonly_paths = agent_mem.get("readonly_paths", []) or []
         writable_paths = agent_mem.get("writable_paths", []) or []
@@ -848,7 +1116,12 @@ def main() -> int:
                 extra_fields={"metadata": {"memory_write_blocked": True, "memory_path": matched_ro}},
             )
 
-        mcp_mem = _detect_memory_mcp(tool_name, agent_mem)
+        mcp_mem = _detect_memory_mcp(
+            tool_name,
+            agent_mem,
+            tool_input=tool_input,
+            arch_id=config.get("architecture_id"),
+        )
         if mcp_mem and mcp_mem.get("is_write") and mcp_mem.get("access") == "read":
             msg = (
                 f"[HarnessForge Memory Guard] Agent `{active_agent}` has read-only access to "
@@ -936,6 +1209,27 @@ def main() -> int:
         return 0
 
     if hook_event == "Stop":
+        if is_antigravity and conv_id and active_agent != orch_id:
+            emit_telemetry(
+                config,
+                {
+                    "run_id": config.get("run_id", "preview-run"),
+                    "timestamp": utc_now(),
+                    "source": "hook",
+                    "event_type": "SubagentStop",
+                    "agent_id": active_agent,
+                    "status": "ok",
+                    "duration_ms": elapsed_ms,
+                    "message": f"Subagent `{active_agent}` returned control to `{orch_id}`",
+                },
+            )
+            print_hook_stdout(True, "Stop", decision="allow")
+            return 0
+
+        if is_antigravity and active_agent == orch_id and stdin_data.get("fullyIdle") is False:
+            print_hook_stdout(True, "Stop", decision="allow")
+            return 0
+
         visited = set(state.get("visited_nodes", []))
         last_input = str(stdin_data.get("lastUserInput") or "").lower()
         is_health_check_turn = (
@@ -977,7 +1271,7 @@ def main() -> int:
                 and bool(pattern_config.get("run_deterministic_gate"))
                 and verif_cmds
             ):
-                workspace_root = ROOT_EVAL_DIR.parent
+                workspace_root = WORKSPACE_ROOT_DEFAULT
                 for cmd in verif_cmds:
                     try:
                         proc = subprocess.run(
@@ -1084,6 +1378,9 @@ def main() -> int:
     if hook_event in ("PreToolUse", "PostToolUse"):
         # When an invoke_subagent / Task / Agent call completes in PostToolUse, return active_agent to orchestrator
         if hook_event == "PostToolUse" and SUBAGENT_TOOL_PATTERNS.match(tool_name or ""):
+            if is_antigravity and (tool_name or "").lower() == "invoke_subagent":
+                print_hook_stdout(True, "PostToolUse", decision="allow")
+                return 0
             finished_agent = state.get("active_agent", orch_id)
             state["active_agent"] = orch_id
             save_json(STATE_PATH, state)
@@ -1111,7 +1408,7 @@ def main() -> int:
             save_json(STATE_PATH, state)
             in_tok, out_tok, cost_usd = estimate_tool_tokens(tool_name, tool_input)
         elif hook_event == "PostToolUse":
-            target_rel_path = _extract_target_path(tool_input, ROOT_EVAL_DIR.parent)
+            target_rel_path = _extract_target_path(tool_input, _build_workspace_roots(stdin_data))
             all_mem_paths = config.get("all_memory_paths", []) or []
             path_to_id = config.get("memory_path_to_id", {}) or {}
             agent_mem = config.get("agent_memories", {}).get(active_agent, {})
@@ -1128,7 +1425,13 @@ def main() -> int:
                     if path_to_id.get(matched_path):
                         mem_meta["memory_store_id"] = path_to_id[matched_path]
             else:
-                mcp_mem = _detect_memory_mcp(tool_name, agent_mem, config.get("memory_stores", []))
+                mcp_mem = _detect_memory_mcp(
+                    tool_name,
+                    agent_mem,
+                    config.get("memory_stores", []),
+                    tool_input=tool_input,
+                    arch_id=config.get("architecture_id"),
+                )
                 if mcp_mem:
                     mem_key = "memory_write" if mcp_mem.get("is_write") else "memory_read"
                     mem_meta = {mem_key: True, "memory_store_id": mcp_mem.get("store_id")}

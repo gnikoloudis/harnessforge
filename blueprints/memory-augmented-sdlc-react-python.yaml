@@ -18,7 +18,7 @@ orchestrator:
   name: Lead Orchestrator
   role: Workflow coordinator routing tasks across Planner, Coder, and Verifier with memory recall and
     compaction flushing
-  model: default
+  model: fast
   harness_models: {}
   system_prompt: 'You are the Lead Orchestrator managing a memory-augmented SDLC pipeline. Recall prior
     architecture decisions from `project_memory` at session start before delegating: 1. Delegate codebase
@@ -727,14 +727,14 @@ topology:
     condition: 'Step 1: Recall memory and produce architectural plan'
     order: 1
     required: true
-    max_loops: 1
+    max_loops: 3
   - id: e2
     source: planner
     target: coder
     condition: 'Step 2: Hand off plan and session notes for implementation'
     order: 2
     required: true
-    max_loops: 1
+    max_loops: 3
   - id: e3
     source: coder
     target: verifier
@@ -784,11 +784,11 @@ visual_layout:
       x: 26.0
       y: -64.0
     planner:
-      x: -320.0
-      y: 277.0
+      x: -830.0
+      y: 291.0
     coder:
-      x: 111.0
-      y: 287.0
+      x: -135.0
+      y: 309.0
     verifier:
       x: 813.0
       y: 223.0
@@ -796,11 +796,11 @@ visual_layout:
       x: 42.0
       y: -299.0
     mcp:code-graph:
-      x: 1314.0
-      y: 202.0
+      x: 532.0
+      y: 1364.0
     mcp:memory-kg:
-      x: 1279.0
-      y: 594.0
+      x: 69.0
+      y: 1311.0
     memory:project_memory:
       x: 136.0
       y: 866.0
@@ -817,8 +817,8 @@ visual_layout:
       x: -838.0
       y: 840.0
     api-design-principles:
-      x: -626.0
-      y: 140.0
+      x: -900.0
+      y: 624.0
     tdd-skill:
       x: -248.0
       y: 1024.0

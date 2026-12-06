@@ -18,6 +18,7 @@ orchestrator:
   name: Swarm Triage Coordinator
   role: Dispatches implementation and coordinates parallel security & test synthesis review
   model: default
+  harness_models: {}
   system_prompt: 'You are the Swarm Triage Coordinator.
 
     Orchestrate the specialist subagents in the following topology:
@@ -35,6 +36,7 @@ orchestrator:
   - grep
   - glob
   - subagent
+  mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: false
@@ -51,6 +53,7 @@ subagents:
   name: Core Backend Specialist
   role: Implements core business logic, algorithms, and data structures
   model: coding
+  harness_models: {}
   system_prompt: 'Focus exclusively on implementing clean, performant core logic inside the target module.
 
     '
@@ -60,6 +63,7 @@ subagents:
   - edit
   - grep
   - glob
+  mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: true
@@ -71,6 +75,7 @@ subagents:
   name: Security & Edge-Case Auditor
   role: Audits changes for injection, token validation bypass, overflow, and boundary vulnerabilities
   model: reasoning
+  harness_models: {}
   system_prompt: 'Audit the modified files for boundary bugs, authentication bypasses, race conditions,
     or malformed input handling.
 
@@ -81,6 +86,7 @@ subagents:
   - read
   - grep
   - glob
+  mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -92,6 +98,7 @@ subagents:
   name: Adversarial Test Synthesizer
   role: Writes comprehensive pytest edge-case tests and runs the test suite
   model: coding
+  harness_models: {}
   system_prompt: 'Write thorough pytest unit tests covering normal paths, boundary conditions, and error
     cases.
 
@@ -104,6 +111,7 @@ subagents:
   - edit
   - bash
   - grep
+  mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: true
@@ -119,7 +127,9 @@ skills:
     type validation.
 
     '
+  source_dir: null
   trigger_command: /security-check
+commands: []
 hooks:
 - id: guard_test_files_only_for_synthesizer
   event: PreToolUse
@@ -152,7 +162,7 @@ topology:
     source: backend_specialist
     target: test_synthesizer
     condition: 'Phase 2b (Parallel): Adversarial test generation & pytest run'
-    order: 2
+    order: 3
     required: true
     max_loops: 2
 visual_layout:
@@ -161,14 +171,14 @@ visual_layout:
       x: 400.0
       y: 40.0
     backend_specialist:
-      x: 400.0
-      y: 200.0
+      x: 649.0
+      y: 464.0
     security_auditor:
-      x: 180.0
-      y: 380.0
+      x: -15.0
+      y: 510.0
     test_synthesizer:
-      x: 620.0
-      y: 380.0
+      x: 1007.0
+      y: 472.0
     security-checklist:
-      x: 180.0
-      y: 530.0
+      x: 67.0
+      y: 827.0

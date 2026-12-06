@@ -41,6 +41,7 @@ orchestrator:
   - glob
   - subagent
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -56,6 +57,7 @@ orchestrator:
 subagents:
 - id: planner
   name: Architecture Planner
+  role_id: null
   role: Read-only codebase researcher that identifies root causes and writes an exact file-by-file change
     plan
   model: reasoning
@@ -75,6 +77,7 @@ subagents:
   - grep
   - glob
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -84,6 +87,7 @@ subagents:
   max_turns: 12
 - id: coder
   name: Implementation Engineer
+  role_id: null
   role: Hands-on software engineer that implements code and unit test updates following the Planner's
     blueprint
   model: coding
@@ -105,6 +109,7 @@ subagents:
   - glob
   - bash
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: true
@@ -115,6 +120,7 @@ subagents:
   max_turns: 20
 - id: verifier
   name: QA & Verification Critic
+  role_id: null
   role: Independent testing and code review critic that executes pytest and audits git diff
   model: fast
   harness_models: {}
@@ -133,6 +139,7 @@ subagents:
   - grep
   - bash
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: false
@@ -146,6 +153,7 @@ subagents:
   max_turns: 12
 - id: specialist_4
   name: Specialist Agent 4
+  role_id: null
   role: Handles specialized subtask delegated by the orchestrator
   model: coding
   harness_models: {}
@@ -159,6 +167,7 @@ subagents:
   - glob
   - bash
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: true
@@ -169,6 +178,7 @@ subagents:
   max_turns: 15
 - id: code-evaluator
   name: Code evaluator
+  role_id: null
   role: Handles specialized subtask delegated by the orchestrator
   model: coding
   harness_models: {}
@@ -182,6 +192,7 @@ subagents:
   - bash
   mcp_servers:
   - codegraph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: true
@@ -190,6 +201,7 @@ subagents:
     blocked_commands:
     - rm -rf /
   max_turns: 15
+roles: []
 skills:
 - id: diff-audit
   name: Git Diff & Regression Audit
@@ -1064,7 +1076,9 @@ mcp_servers:
   args:
   - mcp
   - start
+  cwd: null
   url: null
+  headers: {}
   env:
     CGC_OUTPUT_FORMAT: gcf
 topology:
@@ -1212,11 +1226,11 @@ visual_layout:
       x: -1128.0
       y: 906.0
     tdd-guide:
-      x: 942.0
-      y: 141.0
+      x: 810.0
+      y: 435.0
     python-pro:
-      x: 1288.0
-      y: 270.0
+      x: 1148.0
+      y: 592.0
     code-evaluator:
       x: 1266.0
       y: -14.0

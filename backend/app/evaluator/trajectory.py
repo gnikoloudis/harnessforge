@@ -2,15 +2,142 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from app.schemas.blueprint import AgentArchitecture
+from app.schemas.blueprint import AgentArchitecture, resolve_effective_memory_path
 from app.schemas.evaluation import NodeMetricsBreakdown, TelemetryEvent, TrajectoryMetrics
+
+_WRITE_TOOLS = frozenset(
+    {
+        "write",
+        "edit",
+        "multiedit",
+        "createfile",
+        "write_file",
+        "edit_file",
+        "patch",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+    }
+)
+_READ_TOOLS = frozenset(
+    {
+        "read",
+        "read_file",
+        "view_file",
+        "view_file_outline",
+        "view_code_item",
+        "cat",
+        "grep",
+        "glob",
+    }
+)
+_MCP_WRITE_HINTS = (
+    "save",
+    "write",
+    "add",
+    "create",
+    "upsert",
+    "update",
+    "delete",
+    "remove",
+    "store",
+    "remember",
+    "append",
+    "set",
+)
+
+
+_TOOL_PATH_KEYS = (
+    "file_path",
+    "Path",
+    "path",
+    "target_file",
+    "TargetFile",
+    "AbsolutePath",
+    "filename",
+    "file",
+    "memory_path",
+    "workspace",
+)
+
+
+def _strip_dot_slash(path_str: str) -> str:
+    norm = path_str.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _extract_tool_path(tool_input: Dict[str, Any]) -> str:
+    """Return the first non-empty file or target path string from tool_input."""
+    for key in _TOOL_PATH_KEYS:
+        val = tool_input.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _first_present(tool_input: Dict[str, Any], *keys: str) -> Any:
+    """Return the first non-None value matching any of the given keys."""
+    for key in keys:
+        val = tool_input.get(key)
+        if val is not None:
+            return val
+    return None
+
+
+def _infer_memory_op(
+    ev: TelemetryEvent,
+    arch_id_lower: str,
+    norm_memory_paths: List[str],
+    mcp_memory_server_ids: Set[str],
+) -> Optional[str]:
+    """Infer 'read' or 'write' memory access when hook metadata did not tag it."""
+    t_lower = (ev.tool_name or "").strip().lower()
+    ti = ev.tool_input if isinstance(ev.tool_input, dict) else {}
+
+    if t_lower in _WRITE_TOOLS or t_lower in _READ_TOOLS:
+        raw_path = _extract_tool_path(ti)
+        if raw_path and norm_memory_paths:
+            p_norm = _strip_dot_slash(raw_path).lower()
+            for mp in norm_memory_paths:
+                if p_norm == mp or p_norm.endswith("/" + mp):
+                    return "write" if t_lower in _WRITE_TOOLS else "read"
+        return None
+
+    if not mcp_memory_server_ids:
+        return None
+
+    srv_lower = ""
+    act_lower = ""
+    if t_lower == "call_mcp_tool":
+        srv_lower = str(ti.get("ServerName") or ti.get("server_name") or "").strip().lower()
+        act_lower = str(ti.get("ToolName") or ti.get("tool_name") or "").strip().lower()
+    elif t_lower.startswith("mcp__"):
+        rest = t_lower[5:]
+        if "__" in rest:
+            srv_lower, act_lower = rest.rsplit("__", 1)
+
+    if not srv_lower:
+        return None
+
+    for srv in mcp_memory_server_ids:
+        if (
+            srv_lower == srv
+            or (arch_id_lower and srv_lower in (f"{arch_id_lower}_{srv}", f"{arch_id_lower}-{srv}"))
+            or srv_lower.endswith(f"_{srv}")
+            or srv_lower.endswith(f"-{srv}")
+        ):
+            return "write" if any(h in act_lower for h in _MCP_WRITE_HINTS) else "read"
+    return None
 
 
 def analyze_trajectory_and_topology(
     blueprint: AgentArchitecture,
     events: List[TelemetryEvent],
+    transcript_usage_by_agent: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> TrajectoryMetrics:
     """Compute per-node token/cost/time breakdowns, topology adherence score, and bottleneck diagnostics."""
     nodes_meta: Dict[str, Tuple[str, str]] = {
@@ -45,6 +172,30 @@ def analyze_trajectory_and_topology(
     visited_subagents: List[str] = []
     traversed_edges: List[Dict[str, object]] = []
     previous_agent = blueprint.orchestrator.id
+
+    has_post_tool_events = any(ev.event_type == "PostToolUse" for ev in events)
+    arch_id_lower = (blueprint.metadata.id or "").strip().lower()
+    norm_memory_paths: List[str] = []
+    mcp_memory_server_ids: Set[str] = set()
+    for store in blueprint.memory_stores:
+        if store.backend == "file":
+            eff = resolve_effective_memory_path(store, owner_agent_id=None)
+            if eff:
+                norm_p = _strip_dot_slash(eff).lower()
+                if norm_p not in norm_memory_paths:
+                    norm_memory_paths.append(norm_p)
+        elif store.backend == "mcp" and store.mcp_server_id:
+            mcp_memory_server_ids.add(store.mcp_server_id.lower())
+    for ag in (blueprint.orchestrator, *blueprint.subagents):
+        for pm in ag.private_memory:
+            if pm.backend == "file":
+                eff = resolve_effective_memory_path(pm, owner_agent_id=ag.id)
+                if eff:
+                    norm_p = _strip_dot_slash(eff).lower()
+                    if norm_p not in norm_memory_paths:
+                        norm_memory_paths.append(norm_p)
+            elif pm.backend == "mcp" and pm.mcp_server_id:
+                mcp_memory_server_ids.add(pm.mcp_server_id.lower())
 
     from datetime import datetime
     prev_event_dt = None
@@ -89,13 +240,27 @@ def analyze_trajectory_and_topology(
         nb.cost_usd = round(nb.cost_usd + cost_u, 6)
         total_duration_ms += ev_dur
 
+        has_explicit_read = bool(ev.metadata and ev.metadata.get("memory_read"))
+        has_explicit_write = bool(ev.metadata and ev.metadata.get("memory_write"))
         if ev.metadata:
-            if ev.metadata.get("memory_read"):
+            if has_explicit_read:
                 memory_reads_count += 1
-            if ev.metadata.get("memory_write"):
+            if has_explicit_write:
                 memory_writes_count += 1
             if ev.metadata.get("memory_write_blocked") or ev.metadata.get("memory_blocked"):
                 memory_blocked_writes_count += 1
+
+        if (
+            not has_explicit_read
+            and not has_explicit_write
+            and ev.status != "blocked"
+            and (ev.event_type == "PostToolUse" or (ev.event_type == "PreToolUse" and not has_post_tool_events))
+        ):
+            inferred_op = _infer_memory_op(ev, arch_id_lower, norm_memory_paths, mcp_memory_server_ids)
+            if inferred_op == "write":
+                memory_writes_count += 1
+            elif inferred_op == "read":
+                memory_reads_count += 1
 
         if ev.event_type == "SubagentStart":
             nb.invocations += 1
@@ -121,10 +286,19 @@ def analyze_trajectory_and_topology(
                 nb.tool_calls += 1
                 total_tool_calls += 1
                 total_turns += 1
-                if (ev.tool_name or "").lower() in ("read", "read_file") and ev.tool_input:
-                    p = str(ev.tool_input.get("path") or ev.tool_input.get("workspace") or "")
+                if (
+                    (ev.tool_name or "").lower()
+                    in ("read", "read_file", "view_file", "view_file_outline", "view_code_item")
+                    and isinstance(ev.tool_input, dict)
+                ):
+                    p = _extract_tool_path(ev.tool_input)
                     if p:
-                        key = f"{ag_id}:{p}"
+                        s_line = _first_present(ev.tool_input, "StartLine", "start_line")
+                        e_line = _first_present(ev.tool_input, "EndLine", "end_line")
+                        b_offset = _first_present(ev.tool_input, "ByteOffset", "byte_offset")
+                        if b_offset is None or b_offset == "":
+                            b_offset = 0
+                        key = f"{ag_id}:{p}:{s_line}:{e_line}:{b_offset}"
                         if key in seen_read_paths:
                             redundant_reads_count += 1
                         seen_read_paths.add(key)
@@ -136,6 +310,31 @@ def analyze_trajectory_and_topology(
             topology_violations_blocked += 1
         elif ev.event_type in ("AssistantThinking", "AssistantMessage"):
             total_turns += 1
+
+    if transcript_usage_by_agent:
+        for ag_id, usage in transcript_usage_by_agent.items():
+            if not isinstance(usage, dict):
+                continue
+            t_in = int(usage.get("input_tokens") or 0)
+            t_out = int(usage.get("output_tokens") or 0)
+            t_cache = int(usage.get("cache_read_tokens") or 0)
+            if (t_in + t_out + t_cache) <= 0:
+                continue
+            t_total = int(usage.get("total_tokens") or (t_in + t_out + t_cache))
+            t_cost = float(usage.get("cost_usd") or 0.0)
+            if ag_id not in node_stats:
+                name, role = nodes_meta.get(ag_id, (ag_id, "Dynamic Agent Node"))
+                node_stats[ag_id] = NodeMetricsBreakdown(
+                    node_id=ag_id,
+                    node_name=name,
+                    node_role=role,
+                )
+            nb = node_stats[ag_id]
+            nb.input_tokens = t_in
+            nb.output_tokens = t_out
+            nb.cache_read_tokens = t_cache
+            nb.total_tokens = t_total
+            nb.cost_usd = round(t_cost, 6)
 
     total_in = sum(n.input_tokens for n in node_stats.values())
     total_out = sum(n.output_tokens for n in node_stats.values())

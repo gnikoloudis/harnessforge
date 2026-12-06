@@ -44,6 +44,7 @@ orchestrator:
   - subagent
   mcp_servers:
   - code-graph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -60,6 +61,7 @@ orchestrator:
 subagents:
 - id: code_graph_architect
   name: Codebase AST & Impact Auditor
+  role_id: null
   role: Uses code-graph MCP to inspect AST nodes, call graphs, and dead code to locate vulnerable entrypoints.
   model: reasoning
   harness_models:
@@ -72,6 +74,7 @@ subagents:
   - glob
   mcp_servers:
   - code-graph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -83,6 +86,7 @@ subagents:
   max_turns: 15
 - id: security_patch_engineer
   name: Security Patch & Bugfix Engineer
+  role_id: null
   role: Applies targeted, least-intrusive patches to fix identified security vulnerabilities and bugs.
   model: coding
   harness_models:
@@ -96,6 +100,7 @@ subagents:
   - glob
   mcp_servers:
   - code-graph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: true
@@ -107,6 +112,7 @@ subagents:
   max_turns: 20
 - id: regression_security_verifier
   name: Regression & Static Audit Verifier
+  role_id: null
   role: Executes pytest suites, AST validation, and security regression checks to ensure zero vulnerabilities
     remain.
   model: reasoning
@@ -119,6 +125,7 @@ subagents:
   - bash
   mcp_servers:
   - code-graph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: false
@@ -128,6 +135,7 @@ subagents:
     - rm -rf /
     - git push --force
   max_turns: 12
+roles: []
 skills: []
 commands: []
 hooks: []
@@ -140,7 +148,9 @@ mcp_servers:
   args:
   - mcp
   - start
+  cwd: null
   url: null
+  headers: {}
   env:
     DEFAULT_DATABASE: falkordb
     INDEX_SOURCE: 'true'
@@ -178,4 +188,16 @@ topology:
     required: false
     max_loops: 3
 visual_layout:
-  nodes: {}
+  nodes:
+    code-graph:
+      x: 338.0
+      y: 708.0
+    regression_security_verifier:
+      x: 832.0
+      y: 298.0
+    code_graph_architect:
+      x: -190.0
+      y: 292.0
+    security_patch_engineer:
+      x: 330.0
+      y: 356.0

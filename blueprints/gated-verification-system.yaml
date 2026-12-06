@@ -1,0 +1,199 @@
+api_version: harnessforge/v1
+kind: AgentArchitecture
+metadata:
+  id: gated-verification-system
+  name: Gated / Continuous Verification
+  version: 1.0.0
+  description: A Generator produces a draft artifact evaluated at a Decision Gate combining deterministic
+    checks and analysis. Passing artifacts advance; failures loop back up to the iteration cap before
+    escalating to human review.
+  tags:
+  - antigravity
+  - gated-verification
+  - canonical
+  author: HarnessForge User
+orchestrator:
+  id: gate_coordinator
+  name: Gate Coordinator
+  role: Coordinates draft generation, objective gate evaluation, bounded remediation, and escalation
+  model: default
+  harness_models: {}
+  system_prompt: 'You coordinate a Gated / Continuous Verification loop.
+
+    Invoke `generator_agent` to produce a draft artifact, pass it to `decision_gate`, advance to `deployment_phase`
+    when score >= threshold, remediate up to max_iterations, or escalate if the cap is reached.'
+  tools:
+  - read
+  - grep
+  - glob
+  - subagent
+  mcp_servers: []
+  embedded_mcp_servers: []
+  permissions:
+    allow_shell: false
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  budgets:
+    max_turns: 50
+    max_cost_usd: 3.0
+    timeout_seconds: 600
+    context_compaction_threshold_pct: 80
+subagents:
+- id: generator_agent
+  name: Generator Agent
+  role_id: null
+  role: Authors candidate code/artifact drafts and applies targeted remediations on gate feedback
+  model: coding
+  harness_models: {}
+  system_prompt: Produce clean draft artifacts and remediate any failed deterministic or rubric criteria.
+  tools:
+  - read
+  - write
+  - edit
+  - grep
+  - glob
+  mcp_servers: []
+  embedded_mcp_servers: []
+  permissions:
+    allow_shell: false
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 25
+- id: decision_gate
+  name: Decision Gate
+  role_id: null
+  role: Evaluates draft artifacts against objective thresholds, tests, and regression checks
+  model: fast
+  harness_models: {}
+  system_prompt: Evaluate the draft artifact objectively against deterministic checks and quality threshold.
+    Emit PASS when threshold is satisfied, REMEDIATE when iterations remain, or ESCALATE.
+  tools:
+  - read
+  - grep
+  - bash
+  mcp_servers: []
+  embedded_mcp_servers: []
+  permissions:
+    allow_shell: true
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 15
+- id: deployment_phase
+  name: Deployment / Next Phase
+  role_id: null
+  role: Finalizes verified artifacts for release or downstream handoff once Decision Gate passes
+  model: default
+  harness_models: {}
+  system_prompt: Finalize and package the gate-approved artifact after all checks pass.
+  tools:
+  - read
+  - write
+  - edit
+  - bash
+  mcp_servers: []
+  embedded_mcp_servers: []
+  permissions:
+    allow_shell: true
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 12
+roles: []
+skills: []
+commands: []
+hooks:
+- id: enforce_orchestrator_delegation
+  event: PreToolUse
+  matcher: Write|Edit|MultiEdit
+  target_agent: gate_coordinator
+  action: block
+  command: null
+  message: 'Topology violation: `gate_coordinator` must delegate file modifications to authorized subagents.'
+mcp_servers: []
+topology:
+  pattern: gated-verification
+  enforcement_mode: dual
+  entry_node: gate_coordinator
+  edges:
+  - id: e_coord_gen
+    source: gate_coordinator
+    target: generator_agent
+    condition: Dispatch Generation Task
+    order: 1
+    required: true
+    max_loops: 1
+  - id: e_gen_gate
+    source: generator_agent
+    target: decision_gate
+    condition: Submit Draft Artifact
+    order: 2
+    required: true
+    max_loops: 5
+    edge_type: artifact
+    artifact_schema: Draft Artifact
+  - id: e_gate_pass
+    source: decision_gate
+    target: deployment_phase
+    condition: Pass (Score >= 0.70)
+    order: 3
+    required: true
+    max_loops: 1
+    edge_type: gate_pass
+  - id: e_gate_remediate
+    source: decision_gate
+    target: generator_agent
+    condition: Remediate (Iter <= 5)
+    order: 4
+    required: false
+    max_loops: 5
+    edge_type: loopback
+  - id: e_gate_escalate
+    source: decision_gate
+    target: gate_coordinator
+    condition: Fail / Escalate -> human_review
+    order: 5
+    required: false
+    max_loops: 1
+    edge_type: gate_escalate
+  pattern_config:
+    score_threshold: 0.65
+    max_iterations: 5
+    escalation_target: human_review
+    deterministic_checks:
+    - lint
+    - sast
+    - unit_tests
+    verification_commands: []
+    run_deterministic_gate: false
+visual_layout:
+  nodes:
+    gate_coordinator:
+      x: 201.0
+      y: -151.0
+    generator_agent:
+      x: -204.0
+      y: 441.0
+    decision_gate:
+      x: 280.0
+      y: 250.0
+    deployment_phase:
+      x: 651.0
+      y: 483.0
+    enforce_orchestrator_delegation:
+      x: 740.0
+      y: 40.0
