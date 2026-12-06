@@ -22,15 +22,14 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Rocket,
   Save,
   Settings,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Trash2,
   Unlock,
-  UserCheck,
   Wand2,
   XCircle,
 } from "lucide-react";
@@ -49,6 +48,13 @@ import { ImportDirectoryModal } from "./components/ImportDirectoryModal";
 import { MemoryManagerPanel, MemoryStoreEditorCard } from "./components/MemoryManagerPanel";
 import { PatternConfigPanel } from "./components/PatternConfigPanel";
 import { RolesManagerPanel } from "./components/RolesManagerPanel";
+import {
+  STUDIO_RIGHT_DEFAULT_WIDTH,
+  STUDIO_RIGHT_MAX_WIDTH,
+  STUDIO_RIGHT_MIN_WIDTH,
+  StudioRightRail,
+  type StudioRightPanelId,
+} from "./components/StudioRightRail";
 import { UserGuideDrawer } from "./components/UserGuideDrawer";
 import {
   TAB_TO_GUIDE_CHAPTER,
@@ -135,14 +141,40 @@ export default function App() {
   const [showUserGuide, setShowUserGuide] = useState<boolean>(false);
   const [userGuideChapter, setUserGuideChapter] = useState<UserGuideChapterId | null>(null);
   const [isApplyingPattern, setIsApplyingPattern] = useState<boolean>(false);
-  const [studioRightPanel, setStudioRightPanel] = useState<
-    "inspector" | "roles" | "memory" | "commands" | "yaml" | "compiled" | "models"
-  >("inspector");
+  const [studioRightPanel, setStudioRightPanel] = useState<StudioRightPanelId>("inspector");
+  const [compiledSubTab, setCompiledSubTab] = useState<"preview" | "deploy">("preview");
+  const [studioRightPanelWidth, setStudioRightPanelWidth] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem("hf_studio_right_width");
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return Math.min(
+            STUDIO_RIGHT_MAX_WIDTH,
+            Math.max(STUDIO_RIGHT_MIN_WIDTH, Math.round(parsed))
+          );
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return STUDIO_RIGHT_DEFAULT_WIDTH;
+  });
+  const [studioRightPanelCollapsed, setStudioRightPanelCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("hf_studio_right_collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "unsaved">("saved");
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestBlueprintRef = useRef<AgentArchitecture | null>(null);
   const pendingSaveBlueprintRef = useRef<AgentArchitecture | null>(null);
   const compilePreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushPendingSaveRef = useRef<
+    (force?: boolean) => Promise<AgentArchitecture | null>
+  >(async () => null);
 
   useEffect(() => {
     latestBlueprintRef.current = selectedBlueprint;
@@ -174,16 +206,33 @@ export default function App() {
   const [convertTargetAgentId, setConvertTargetAgentId] = useState<string>("");
   const inlineDirtyRef = useRef<boolean>(false);
 
+  const openStudioRightPanel = useCallback(
+    (panel: StudioRightPanelId, options?: { compiledTab?: "preview" | "deploy" }) => {
+      setStudioRightPanel(panel);
+      setStudioRightPanelCollapsed(false);
+      if (panel === "yaml") {
+        flushPendingSaveRef.current().catch(() => {});
+      }
+      if (options?.compiledTab) {
+        setCompiledSubTab(options.compiledTab);
+      }
+    },
+    []
+  );
+
   const handleSelectCanvasNode = useCallback((key: string) => {
     setFocusedAgentMcpId(null);
     setSelectedNodeId(key);
   }, []);
 
-  const handleSelectAgentMcp = useCallback((agentCanvasKey: string, mcpId: string) => {
-    setSelectedNodeId(agentCanvasKey);
-    setFocusedAgentMcpId(mcpId);
-    setStudioRightPanel("inspector");
-  }, []);
+  const handleSelectAgentMcp = useCallback(
+    (agentCanvasKey: string, mcpId: string) => {
+      setSelectedNodeId(agentCanvasKey);
+      setFocusedAgentMcpId(mcpId);
+      openStudioRightPanel("inspector");
+    },
+    [openStudioRightPanel]
+  );
 
   const openUserGuide = useCallback(
     (explicitChapter?: UserGuideChapterId) => {
@@ -497,7 +546,7 @@ export default function App() {
     }
   }, [startRunPolling]);
 
-  // Persist active tab, evaluation run, blueprint, and task across browser refreshes
+  // Persist active tab, Studio right panel state, evaluation run, blueprint, and task across browser refreshes
   useEffect(() => {
     try {
       localStorage.setItem("hf_active_tab", activeTab);
@@ -505,6 +554,22 @@ export default function App() {
       // ignore
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("hf_studio_right_width", String(studioRightPanelWidth));
+    } catch {
+      // ignore
+    }
+  }, [studioRightPanelWidth]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("hf_studio_right_collapsed", String(studioRightPanelCollapsed));
+    } catch {
+      // ignore
+    }
+  }, [studioRightPanelCollapsed]);
 
   useEffect(() => {
     try {
@@ -723,6 +788,10 @@ export default function App() {
       throw err;
     }
   };
+
+  useEffect(() => {
+    flushPendingSaveRef.current = flushPendingBlueprintSave;
+  });
 
   const handleCanvasBlueprintChange = (updated: AgentArchitecture) => {
     latestBlueprintRef.current = updated;
@@ -1496,7 +1565,7 @@ export default function App() {
     });
     setFocusedAgentMcpId(null);
     setSelectedNodeId(makeCanvasNodeKey("memory", newId));
-    setStudioRightPanel("inspector");
+    openStudioRightPanel("inspector");
     notify(`Added shared memory store '${newId}'`);
   };
 
@@ -1590,7 +1659,7 @@ export default function App() {
 
     setFocusedAgentMcpId(null);
     setSelectedNodeId(makeCanvasNodeKey("subagent", subagent.id));
-    setStudioRightPanel("inspector");
+    openStudioRightPanel("inspector");
     setShowCreateAgentModal(false);
     const embIds = (subagent.embedded_mcp_servers || []).map((m) => m.id);
     const indepIds = subagent.mcp_servers || [];
@@ -1973,7 +2042,7 @@ export default function App() {
         assignAgents: mcpImportAssignAgents,
         selectFirst: true,
       });
-      setStudioRightPanel("inspector");
+      openStudioRightPanel("inspector");
       setShowMcpJsonModal(false);
       notify(
         `Applied ${appliedIds.length} MCP server(s): ${appliedIds.join(", ")}` +
@@ -2643,40 +2712,18 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right Panel: Node Inspector / Roles / Commands / Harness Models / YAML / Compiled Files */}
-            <aside className="w-[500px] border-l border-slate-800 bg-slate-900/70 flex flex-col shrink-0">
-              <div className="flex border-b border-slate-800 bg-slate-950/60">
-                {[
-                  { id: "inspector", label: "Inspector", icon: Bot },
-                  { id: "roles", label: `Roles (${(selectedBlueprint.roles || []).length})`, icon: UserCheck },
-                  { id: "memory", label: `Memory (${(selectedBlueprint.memory_stores || []).length})`, icon: Database },
-                  { id: "commands", label: `Commands (${(selectedBlueprint.commands || []).length})`, icon: Sparkles },
-                  { id: "models", label: "Models", icon: Cpu },
-                  { id: "yaml", label: "YAML", icon: Code2 },
-                  { id: "compiled", label: "Compiled", icon: Terminal },
-                ].map((p) => {
-                  const Icon = p.icon;
-                  return (
-                    <button
-                      key={p.id}
-                      onClick={() => {
-                        const nextPanel = p.id as typeof studioRightPanel;
-                        setStudioRightPanel(nextPanel);
-                        if (nextPanel === "yaml") {
-                          flushPendingBlueprintSave().catch(() => {});
-                        }
-                      }}
-                      className={`flex-auto flex items-center justify-center gap-1 px-1.5 py-2.5 text-[11px] font-medium whitespace-nowrap border-b-2 transition-all cursor-pointer ${studioRightPanel === p.id
-                        ? "border-indigo-500 text-white bg-slate-900"
-                        : "border-transparent text-slate-400 hover:text-slate-200"
-                        }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      {p.label}
-                    </button>
-                  );
-                })}
-              </div>
+            {/* Right Panel: Collapsible & Drag-Resizable Content Pane + 60px Outer-Right Vertical Icon Rail */}
+            <StudioRightRail
+              activePanel={studioRightPanel}
+              collapsed={studioRightPanelCollapsed}
+              width={studioRightPanelWidth}
+              rolesCount={(selectedBlueprint.roles || []).length}
+              memoryCount={(selectedBlueprint.memory_stores || []).length}
+              commandsCount={(selectedBlueprint.commands || []).length}
+              onSelectPanel={(panel) => openStudioRightPanel(panel)}
+              onToggleCollapse={() => setStudioRightPanelCollapsed((prev) => !prev)}
+              onWidthChange={setStudioRightPanelWidth}
+            >
 
               {/* Panel 1: Node & Edge Inspector */}
               {studioRightPanel === "inspector" && (
@@ -2995,7 +3042,7 @@ export default function App() {
                           setFocusedAgentMcpId(null);
                           setSelectedNodeId(makeCanvasNodeKey("memory", memId));
                         }}
-                        onOpenMemoryTab={() => setStudioRightPanel("memory")}
+                        onOpenMemoryTab={() => openStudioRightPanel("memory")}
                         onNotify={notify}
                       />
                     </div>
@@ -3098,7 +3145,7 @@ export default function App() {
                         targetHarness={runHarness}
                         harnessModels={harnessModels}
                         onUpdateBlueprint={handleCanvasBlueprintChange}
-                        onOpenRolesTab={() => setStudioRightPanel("roles")}
+                        onOpenRolesTab={() => openStudioRightPanel("roles")}
                         onNotify={notify}
                       />
                       <div className="grid grid-cols-2 gap-2">
@@ -3375,7 +3422,7 @@ export default function App() {
                           setFocusedAgentMcpId(null);
                           setSelectedNodeId(makeCanvasNodeKey("memory", memId));
                         }}
-                        onOpenMemoryTab={() => setStudioRightPanel("memory")}
+                        onOpenMemoryTab={() => openStudioRightPanel("memory")}
                         onNotify={notify}
                       />
                     </div>
@@ -4037,7 +4084,7 @@ export default function App() {
                               makeCanvasNodeKey(resolvedTarget.kind, resolvedTarget.id)
                             );
                             setFocusedAgentMcpId(res.embeddedId);
-                            setStudioRightPanel("inspector");
+                            openStudioRightPanel("inspector");
                             notify(
                               `Cloned '${selectedMcpServer.id}' as private embedded '${res.embeddedId}' in '${resolvedTarget.id}' (shared node kept for remaining agents)`
                             );
@@ -4055,7 +4102,7 @@ export default function App() {
                             handleCanvasBlueprintChange(res.blueprint);
                             setSelectedNodeId(makeCanvasNodeKey(target.kind, target.id));
                             setFocusedAgentMcpId(res.embeddedId);
-                            setStudioRightPanel("inspector");
+                            openStudioRightPanel("inspector");
                             notify(
                               `Moved Independent MCP '${selectedMcpServer.id}' into '${target.id}' as private embedded '${res.embeddedId}'`
                             );
@@ -4285,7 +4332,7 @@ export default function App() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setStudioRightPanel("memory")}
+                          onClick={() => openStudioRightPanel("memory")}
                           className="px-2 py-1 rounded bg-slate-800 hover:bg-rose-950/80 border border-slate-700 hover:border-rose-600/60 text-rose-200 text-[10px] font-semibold cursor-pointer shrink-0"
                         >
                           Memory Tab
@@ -4634,7 +4681,7 @@ export default function App() {
                   onSelectSubagent={(subagentId) => {
                     setFocusedAgentMcpId(null);
                     setSelectedNodeId(makeCanvasNodeKey("subagent", subagentId));
-                    setStudioRightPanel("inspector");
+                    openStudioRightPanel("inspector");
                   }}
                   onNotify={notify}
                 />
@@ -4648,12 +4695,12 @@ export default function App() {
                   onSelectAgent={(agentKind, agentId) => {
                     setFocusedAgentMcpId(null);
                     setSelectedNodeId(makeCanvasNodeKey(agentKind, agentId));
-                    setStudioRightPanel("inspector");
+                    openStudioRightPanel("inspector");
                   }}
                   onFocusMemoryNode={(memoryId) => {
                     setFocusedAgentMcpId(null);
                     setSelectedNodeId(makeCanvasNodeKey("memory", memoryId));
-                    setStudioRightPanel("inspector");
+                    openStudioRightPanel("inspector");
                   }}
                   onNotify={notify}
                 />
@@ -5304,352 +5351,401 @@ export default function App() {
 
               {/* Panel 3: Multi-Harness Native Compiler Preview & Exporter */}
               {studioRightPanel === "compiled" && (
-                <div className="flex-1 flex flex-col p-3 overflow-y-auto space-y-3 text-xs">
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {(["claude_code", "antigravity", "opencode"] as HarnessType[]).map((h) => {
-                      const lockedOther = Boolean(appConfig?.harness_locked && h !== runHarness);
-                      return (
-                        <button
-                          key={h}
-                          disabled={lockedOther}
-                          onClick={() => handleSelectTargetHarness(h)}
-                          title={
-                            lockedOther
-                              ? `Locked to ${HARNESS_LABELS[runHarness].name} — unlock in header or Settings`
-                              : `Switch target harness to ${HARNESS_LABELS[h].name}`
-                          }
-                          className={`flex-1 py-1.5 px-2 rounded-lg font-medium border text-[11px] ${
-                            lockedOther
-                              ? "bg-slate-950/40 border-slate-800/50 text-slate-600 cursor-not-allowed"
-                              : previewHarness === h
-                                ? "bg-indigo-600/25 border-indigo-500 text-white cursor-pointer"
-                                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
-                          }`}
-                        >
-                          {HARNESS_LABELS[h].name}
-                          {appConfig?.harness_locked && h === runHarness ? " 🔒" : ""}
-                        </button>
-                      );
-                    })}
+                <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-xs">
+                  {/* Pinned Top Controls */}
+                  <div className="p-3 pb-2.5 border-b border-slate-800/80 space-y-2 shrink-0 bg-slate-950/30">
+                    <div className="flex items-center gap-1.5">
+                      {(["claude_code", "antigravity", "opencode"] as HarnessType[]).map((h) => {
+                        const lockedOther = Boolean(appConfig?.harness_locked && h !== runHarness);
+                        return (
+                          <button
+                            key={h}
+                            disabled={lockedOther}
+                            onClick={() => handleSelectTargetHarness(h)}
+                            title={
+                              lockedOther
+                                ? `Locked to ${HARNESS_LABELS[runHarness].name} — unlock in header or Settings`
+                                : `Switch target harness to ${HARNESS_LABELS[h].name}`
+                            }
+                            className={`flex-1 py-1.5 px-2 rounded-lg font-medium border text-[11px] ${
+                              lockedOther
+                                ? "bg-slate-950/40 border-slate-800/50 text-slate-600 cursor-not-allowed"
+                                : previewHarness === h
+                                  ? "bg-indigo-600/25 border-indigo-500 text-white cursor-pointer"
+                                  : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
+                            }`}
+                          >
+                            {HARNESS_LABELS[h].name}
+                            {appConfig?.harness_locked && h === runHarness ? " 🔒" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {previewHarness === "antigravity" && (
+                      <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={skipGlobalMcpDuplicates}
+                          onChange={(e) => setSkipGlobalMcpDuplicates(e.target.checked)}
+                          className="rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                        />
+                        <span>Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)</span>
+                      </label>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-950 border border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setCompiledSubTab("preview")}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                          compiledSubTab === "preview"
+                            ? "bg-cyan-600/25 border border-cyan-500/70 text-cyan-100"
+                            : "border border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/70"
+                        }`}
+                      >
+                        <span>Preview Files</span>
+                        <span className="text-[10px] font-mono px-1.5 rounded-full bg-slate-900 text-slate-300 border border-slate-700/70">
+                          {compiledResult?.files.length ?? 0}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompiledSubTab("deploy")}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                          compiledSubTab === "deploy"
+                            ? "bg-emerald-600/25 border border-emerald-500/70 text-emerald-100"
+                            : "border border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/70"
+                        }`}
+                      >
+                        <Rocket className="w-3.5 h-3.5 shrink-0" />
+                        <span>Deploy &amp; Evaluate</span>
+                        {deploymentReceipt && (
+                          <span
+                            className="w-2 h-2 rounded-full bg-emerald-400 shrink-0"
+                            title="Deployment receipt available"
+                          />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
-                  {previewHarness === "antigravity" && (
-                    <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] text-slate-300 cursor-pointer shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={skipGlobalMcpDuplicates}
-                        onChange={(e) => setSkipGlobalMcpDuplicates(e.target.checked)}
-                        className="rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
-                      />
-                      <span>Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)</span>
-                    </label>
-                  )}
-
-                  {compiledResult && (
-                    <>
-                      <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1 shrink-0">
-                        <div className="text-[10px] uppercase font-bold text-slate-400">
-                          Headless Invocation Command
+                  {/* Sub-tab 1: Preview Files */}
+                  {compiledSubTab === "preview" && (
+                    <div className="flex-1 flex flex-col min-h-0 p-3 overflow-y-auto space-y-2.5">
+                      {!compiledResult ? (
+                        <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 text-center">
+                          Compiling preview...
                         </div>
-                        <div className="font-mono text-[11px] text-cyan-300 break-all">
-                          {compiledResult.cli_preview_command}
-                        </div>
-                      </div>
-
-                      {((compiledResult.skipped_global_mcps || []).length > 0 ||
-                        (compiledResult.notes || []).length > 0) && (
-                        <div className="p-2.5 rounded-lg bg-cyan-950/30 border border-cyan-800/50 text-[11px] text-slate-300 space-y-1 shrink-0">
-                          {(compiledResult.skipped_global_mcps || []).length > 0 && (
-                            <div className="text-cyan-200 font-semibold">
-                              Reused Global Antigravity MCPs ({compiledResult.skipped_global_mcps!.length}):{" "}
-                              <span className="font-mono text-emerald-300">
-                                {compiledResult.skipped_global_mcps!.join(", ")}
-                              </span>
+                      ) : (
+                        <>
+                          <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1 shrink-0">
+                            <div className="text-[10px] uppercase font-bold text-slate-400">
+                              Headless Invocation Command
                             </div>
-                          )}
-                          {(compiledResult.notes || []).length > 0 && (
-                            <ul className="space-y-0.5 text-[10px] text-slate-300 list-disc list-inside">
-                              {compiledResult.notes!.map((note, idx) => (
-                                <li key={idx}>{note}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Generated File Tabs */}
-                      {(() => {
-                        const activeFile =
-                          compiledResult.files.find((f) => f.relative_path === selectedCompiledFilePath) ||
-                          compiledResult.files[0];
-                        return (
-                          <>
-                            <div className="space-y-1 shrink-0">
-                              <div className="text-[10px] uppercase font-bold text-slate-400">
-                                Generated Agent & Configuration Files ({compiledResult.files.length})
-                              </div>
-                              <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto p-1 rounded-lg bg-slate-950/60 border border-slate-800/80">
-                                {compiledResult.files.map((f) => (
-                                  <button
-                                    key={f.relative_path}
-                                    onClick={() => setSelectedCompiledFilePath(f.relative_path)}
-                                    className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer ${activeFile?.relative_path === f.relative_path
-                                      ? "bg-cyan-950 border-cyan-500 text-cyan-200"
-                                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
-                                      }`}
-                                  >
-                                    {f.relative_path}
-                                  </button>
-                                ))}
-                              </div>
+                            <div className="font-mono text-[11px] text-cyan-300 break-all">
+                              {compiledResult.cli_preview_command}
                             </div>
+                          </div>
 
-                            {activeFile && (
-                              <div className="flex flex-col shrink-0">
-                                <div className="text-[11px] text-slate-400 mb-1 flex items-center justify-between gap-2">
-                                  <span>{activeFile.description}</span>
-                                  {activeFile.preserve_if_exists && (
-                                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-200 border border-rose-700/60 shrink-0">
-                                      preserve_if_exists
-                                    </span>
-                                  )}
+                          {((compiledResult.skipped_global_mcps || []).length > 0 ||
+                            (compiledResult.notes || []).length > 0) && (
+                            <div className="p-2.5 rounded-lg bg-cyan-950/30 border border-cyan-800/50 text-[11px] text-slate-300 space-y-1 shrink-0">
+                              {(compiledResult.skipped_global_mcps || []).length > 0 && (
+                                <div className="text-cyan-200 font-semibold">
+                                  Reused Global Antigravity MCPs ({compiledResult.skipped_global_mcps!.length}):{" "}
+                                  <span className="font-mono text-emerald-300">
+                                    {compiledResult.skipped_global_mcps!.join(", ")}
+                                  </span>
                                 </div>
-                                <pre className="h-72 max-h-96 overflow-auto resize-y bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-200 leading-relaxed whitespace-pre-wrap">
-                                  {activeFile.content}
-                                </pre>
-                              </div>
-                            )}
-                            {(compiledResult.memory_excludes || []).length > 0 && (
-                              <div className="p-2 rounded-lg bg-slate-950 border border-rose-800/40 text-[10px] text-slate-300 space-y-1 shrink-0">
-                                <div className="font-bold uppercase tracking-wider text-rose-300">
-                                  Memory Git-Diff Excludes ({compiledResult.memory_excludes!.length})
-                                </div>
-                                <div className="font-mono text-slate-400 break-all">
-                                  {compiledResult.memory_excludes!.join(", ")}
-                                </div>
-                              </div>
-                            )}
-                          </>
-                        );
-                      })()}
-
-                      {/* Direct Export & Deployed Project Evaluation */}
-                      <div className="pt-3 border-t border-slate-800 space-y-2.5 shrink-0 pb-4">
-                        <div className="flex items-center justify-between">
-                          <div className="text-[11px] font-semibold text-slate-300">
-                            Deploy to Workspace & Link External Docs
-                          </div>
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-700/50 truncate max-w-[230px]" title={`${selectedBlueprint.metadata.name} (${selectedBlueprint.metadata.id})`}>
-                            {selectedBlueprint.metadata.name}
-                          </span>
-                        </div>
-                        <div className="space-y-1.5">
-                          <div>
-                            <label className="block text-[10px] text-slate-400 mb-0.5">
-                              0. Architecture Blueprint to Deploy
-                            </label>
-                            <select
-                              value={selectedBlueprint.metadata.id}
-                              onChange={(e) => handleSelectBlueprint(e.target.value)}
-                              className="w-full bg-slate-950 border border-indigo-500/60 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
-                            >
-                              {blueprints.map((b) => {
-                                const displayName =
-                                  b.metadata.id === selectedBlueprint.metadata.id
-                                    ? selectedBlueprint.metadata.name
-                                    : b.metadata.name;
-                                return (
-                                  <option key={b.metadata.id} value={b.metadata.id}>
-                                    {displayName} ({b.metadata.id})
-                                  </option>
-                                );
-                              })}
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block text-[10px] text-slate-400 mb-0.5">
-                              1. Target {HARNESS_LABELS[previewHarness].name} Project Workspace Folder
-                            </label>
-                            <input
-                              placeholder={`Target project directory for ${HARNESS_LABELS[previewHarness].name} (e.g. D:\\Projects\\my-app)`}
-                              value={exportDir}
-                              onChange={(e) => setExportDir(e.target.value)}
-                              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] text-slate-400 mb-0.5">
-                              2. External Reference Documentation Folder (Optional)
-                            </label>
-                            <input
-                              placeholder="Optional: External docs directory (e.g. D:\Projects\my-app\docs)"
-                              value={externalDocsDir}
-                              onChange={(e) => setExternalDocsDir(e.target.value)}
-                              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] text-slate-400 mb-0.5">
-                              3. Evaluation Benchmark Task (Verifiers used when clicking &ldquo;2. Evaluate Project&rdquo;)
-                            </label>
-                            <select
-                              value={selectedTask?.id || ""}
-                              onChange={async (e) => {
-                                const res = await api.getTask(e.target.value);
-                                setSelectedTask(res.task);
-                                setTaskYaml(res.raw_yaml);
-                              }}
-                              className="w-full bg-slate-950 border border-emerald-500/60 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-emerald-300"
-                            >
-                              {tasks.map((t) => (
-                                <option key={t.id} value={t.id}>
-                                  {t.name} ({t.verifiers.length} verifiers)
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={async () => {
-                              const targetPath = exportDir.trim() || ".";
-                              try {
-                                const savedBp = (await flushPendingBlueprintSave(true)) || selectedBlueprint;
-                                const res = await api.exportBlueprint(
-                                  savedBp.metadata.id,
-                                  previewHarness,
-                                  targetPath,
-                                  selectedTask?.id,
-                                  externalDocsDir.trim(),
-                                  skipGlobalMcpDuplicates
-                                );
-                                setExportDir(res.target_directory);
-                                setDeploymentReceipt(res);
-                                setRuns(await api.listRuns());
-                                notify(
-                                  `Deployed ${res.files_written.length} ${HARNESS_LABELS[previewHarness].name} files to ${res.target_directory} with read access to ${res.discovered_docs.length} external docs!`
-                                );
-                              } catch (err: unknown) {
-                                notify(err instanceof Error ? err.message : "Export failed", "err");
-                              }
-                            }}
-                            className="flex-1 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer"
-                            title="Export native agent files, authorize external docs directory, and inject file manifest"
-                          >
-                            <FolderOutput className="w-3.5 h-3.5" /> 1. Deploy & Link Docs
-                          </button>
-                          <button
-                            onClick={async () => {
-                              const targetPath = exportDir.trim() || ".";
-                              try {
-                                const evaluatedRun = await api.evaluateDeployedDirectory({
-                                  project_directory: targetPath,
-                                  task_id: selectedTask?.id,
-                                  architecture_id: selectedBlueprint.metadata.id,
-                                  harness: previewHarness,
-                                });
-                                setActiveRun(evaluatedRun);
-                                setRuns(await api.listRuns());
-                                notify(
-                                  `Evaluated project folder '${targetPath}'! Score: ${evaluatedRun.evaluation?.overall_composite_score.toFixed(1) ?? "--"
-                                  }/100`
-                                );
-                                setActiveTab("evaluation");
-                              } catch (err: unknown) {
-                                notify(
-                                  err instanceof Error ? err.message : "Failed to evaluate folder",
-                                  "err"
-                                );
-                              }
-                            }}
-                            className="flex-1 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer"
-                            title="Ingest .harness-eval telemetry & deliverables from the project folder and score performance"
-                          >
-                            <BarChart3 className="w-3.5 h-3.5" /> 2. Evaluate Project
-                          </button>
-                        </div>
-
-                        {deploymentReceipt && (
-                          <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-700/50 space-y-1.5 text-[11px]">
-                            <div className="font-bold text-emerald-300 flex items-center gap-1">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Deployment & External Docs Verified ({HARNESS_LABELS[previewHarness].name})
-                            </div>
-                            <div className="text-slate-300">
-                              <strong>Agents Installed ({deploymentReceipt.installed_agents.length}):</strong>{" "}
-                              <span className="font-mono text-cyan-300">
-                                {deploymentReceipt.installed_agents.join(", ")}
-                              </span>
-                            </div>
-                            <div className="text-slate-300">
-                              <strong>{previewHarness === "antigravity" ? "Skills Installed:" : "Commands Installed:"}</strong>{" "}
-                              <span className="font-mono text-indigo-300">
-                                {deploymentReceipt.installed_commands.join(", ")}
-                              </span>
-                            </div>
-                            <div className="text-slate-300">
-                              <strong>External Docs Linked ({deploymentReceipt.discovered_docs.length} files):</strong>{" "}
-                              <span className="font-mono text-emerald-300">
-                                {deploymentReceipt.docs_directory || externalDocsDir || "None"}
-                              </span>
-                            </div>
-                            {(deploymentReceipt.skipped_global_mcps || []).length > 0 && (
-                              <div className="text-slate-300">
-                                <strong>
-                                  Reused Global Antigravity MCPs ({deploymentReceipt.skipped_global_mcps!.length}):
-                                </strong>{" "}
-                                <span className="font-mono text-amber-300">
-                                  {deploymentReceipt.skipped_global_mcps!.join(", ")}
-                                </span>
-                              </div>
-                            )}
-                            {(deploymentReceipt.notes || []).length > 0 && (
-                              <div className="text-[10px] text-slate-300 space-y-0.5">
-                                <strong>Compilation Notes:</strong>
-                                <ul className="list-disc list-inside text-slate-400">
-                                  {deploymentReceipt.notes!.map((note, idx) => (
+                              )}
+                              {(compiledResult.notes || []).length > 0 && (
+                                <ul className="space-y-0.5 text-[10px] text-slate-300 list-disc list-inside">
+                                  {compiledResult.notes!.map((note, idx) => (
                                     <li key={idx}>{note}</li>
                                   ))}
                                 </ul>
-                              </div>
-                            )}
-                            <div className="text-[10px] text-slate-400 pt-1 border-t border-emerald-800/40">
-                              {previewHarness === "antigravity" ? (
-                                <>
-                                  Next: Open <code className="text-cyan-300">Antigravity (agy)</code> in{" "}
-                                  <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and ask:{" "}
-                                  <code className="text-emerald-300">
-                                    &ldquo;Run the verify-setup skill&rdquo;
-                                  </code>{" "}
-                                  then{" "}
-                                  <code className="text-emerald-300">
-                                    &ldquo;Run the generate-tba-pack skill&rdquo;
-                                  </code>.
-                                </>
-                              ) : previewHarness === "opencode" ? (
-                                <>
-                                  Next: Run <code className="text-cyan-300">opencode agent list</code> or open{" "}
-                                  <code className="text-cyan-300">opencode</code> in{" "}
-                                  <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and run{" "}
-                                  <code className="text-emerald-300">/verify-setup</code> then{" "}
-                                  <code className="text-emerald-300">/generate-tba-pack</code>.
-                                </>
-                              ) : (
-                                <>
-                                  Next: Open <code className="text-cyan-300">claude</code> in{" "}
-                                  <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and run{" "}
-                                  <code className="text-emerald-300">/verify-setup</code> then{" "}
-                                  <code className="text-emerald-300">/generate-tba-pack</code>.
-                                </>
                               )}
                             </div>
-                          </div>
-                        )}
+                          )}
+
+                          {/* Generated File Tabs */}
+                          {(() => {
+                            const activeFile =
+                              compiledResult.files.find((f) => f.relative_path === selectedCompiledFilePath) ||
+                              compiledResult.files[0];
+                            return (
+                              <>
+                                <div className="space-y-1 shrink-0">
+                                  <div className="text-[10px] uppercase font-bold text-slate-400">
+                                    Generated Agent & Configuration Files ({compiledResult.files.length})
+                                  </div>
+                                  <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto p-1 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                                    {compiledResult.files.map((f) => (
+                                      <button
+                                        key={f.relative_path}
+                                        onClick={() => setSelectedCompiledFilePath(f.relative_path)}
+                                        className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer ${activeFile?.relative_path === f.relative_path
+                                          ? "bg-cyan-950 border-cyan-500 text-cyan-200"
+                                          : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                                          }`}
+                                      >
+                                        {f.relative_path}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {activeFile && (
+                                  <div className="flex-1 flex flex-col min-h-[265px]">
+                                    <div className="text-[11px] text-slate-400 mb-1 flex items-center justify-between gap-2 shrink-0">
+                                      <span>{activeFile.description}</span>
+                                      {activeFile.preserve_if_exists && (
+                                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-200 border border-rose-700/60 shrink-0">
+                                          preserve_if_exists
+                                        </span>
+                                      )}
+                                    </div>
+                                    <pre className="flex-1 min-h-[240px] overflow-auto bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-200 leading-relaxed whitespace-pre-wrap">
+                                      {activeFile.content}
+                                    </pre>
+                                  </div>
+                                )}
+                                {(compiledResult.memory_excludes || []).length > 0 && (
+                                  <div className="p-2 rounded-lg bg-slate-950 border border-rose-800/40 text-[10px] text-slate-300 space-y-1 shrink-0">
+                                    <div className="font-bold uppercase tracking-wider text-rose-300">
+                                      Memory Git-Diff Excludes ({compiledResult.memory_excludes!.length})
+                                    </div>
+                                    <div className="font-mono text-slate-400 break-all">
+                                      {compiledResult.memory_excludes!.join(", ")}
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Sub-tab 2: Deploy & Evaluate */}
+                  {compiledSubTab === "deploy" && (
+                    <div className="flex-1 flex flex-col min-h-0 p-3 overflow-y-auto space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold text-slate-300">
+                          Deploy to Workspace &amp; Link External Docs
+                        </div>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-700/50 truncate max-w-[230px]" title={`${selectedBlueprint.metadata.name} (${selectedBlueprint.metadata.id})`}>
+                          {selectedBlueprint.metadata.name}
+                        </span>
                       </div>
-                    </>
+                      <div className="space-y-1.5">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            0. Architecture Blueprint to Deploy
+                          </label>
+                          <select
+                            value={selectedBlueprint.metadata.id}
+                            onChange={(e) => handleSelectBlueprint(e.target.value)}
+                            className="w-full bg-slate-950 border border-indigo-500/60 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
+                          >
+                            {blueprints.map((b) => {
+                              const displayName =
+                                b.metadata.id === selectedBlueprint.metadata.id
+                                  ? selectedBlueprint.metadata.name
+                                  : b.metadata.name;
+                              return (
+                                <option key={b.metadata.id} value={b.metadata.id}>
+                                  {displayName} ({b.metadata.id})
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            1. Target {HARNESS_LABELS[previewHarness].name} Project Workspace Folder
+                          </label>
+                          <input
+                            placeholder={`Target project directory for ${HARNESS_LABELS[previewHarness].name} (e.g. D:\\Projects\\my-app)`}
+                            value={exportDir}
+                            onChange={(e) => setExportDir(e.target.value)}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            2. External Reference Documentation Folder (Optional)
+                          </label>
+                          <input
+                            placeholder="Optional: External docs directory (e.g. D:\Projects\my-app\docs)"
+                            value={externalDocsDir}
+                            onChange={(e) => setExternalDocsDir(e.target.value)}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            3. Evaluation Benchmark Task (Verifiers used when clicking &ldquo;2. Evaluate Project&rdquo;)
+                          </label>
+                          <select
+                            value={selectedTask?.id || ""}
+                            onChange={async (e) => {
+                              const res = await api.getTask(e.target.value);
+                              setSelectedTask(res.task);
+                              setTaskYaml(res.raw_yaml);
+                            }}
+                            className="w-full bg-slate-950 border border-emerald-500/60 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-emerald-300"
+                          >
+                            {tasks.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} ({t.verifiers.length} verifiers)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={async () => {
+                            const targetPath = exportDir.trim() || ".";
+                            try {
+                              const savedBp = (await flushPendingBlueprintSave(true)) || selectedBlueprint;
+                              const res = await api.exportBlueprint(
+                                savedBp.metadata.id,
+                                previewHarness,
+                                targetPath,
+                                selectedTask?.id,
+                                externalDocsDir.trim(),
+                                skipGlobalMcpDuplicates
+                              );
+                              setExportDir(res.target_directory);
+                              setDeploymentReceipt(res);
+                              setRuns(await api.listRuns());
+                              notify(
+                                `Deployed ${res.files_written.length} ${HARNESS_LABELS[previewHarness].name} files to ${res.target_directory} with read access to ${res.discovered_docs.length} external docs!`
+                              );
+                            } catch (err: unknown) {
+                              notify(err instanceof Error ? err.message : "Export failed", "err");
+                            }
+                          }}
+                          className="flex-1 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer"
+                          title="Export native agent files, authorize external docs directory, and inject file manifest"
+                        >
+                          <FolderOutput className="w-3.5 h-3.5" /> 1. Deploy &amp; Link Docs
+                        </button>
+                        <button
+                          onClick={async () => {
+                            const targetPath = exportDir.trim() || ".";
+                            try {
+                              const evaluatedRun = await api.evaluateDeployedDirectory({
+                                project_directory: targetPath,
+                                task_id: selectedTask?.id,
+                                architecture_id: selectedBlueprint.metadata.id,
+                                harness: previewHarness,
+                              });
+                              setActiveRun(evaluatedRun);
+                              setRuns(await api.listRuns());
+                              notify(
+                                `Evaluated project folder '${targetPath}'! Score: ${evaluatedRun.evaluation?.overall_composite_score.toFixed(1) ?? "--"
+                                }/100`
+                              );
+                              setActiveTab("evaluation");
+                            } catch (err: unknown) {
+                              notify(
+                                err instanceof Error ? err.message : "Failed to evaluate folder",
+                                "err"
+                              );
+                            }
+                          }}
+                          className="flex-1 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer"
+                          title="Ingest .harness-eval telemetry & deliverables from the project folder and score performance"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" /> 2. Evaluate Project
+                        </button>
+                      </div>
+
+                      {deploymentReceipt && (
+                        <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-700/50 space-y-1.5 text-[11px]">
+                          <div className="font-bold text-emerald-300 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Deployment &amp; External Docs Verified ({HARNESS_LABELS[previewHarness].name})
+                          </div>
+                          <div className="text-slate-300">
+                            <strong>Agents Installed ({deploymentReceipt.installed_agents.length}):</strong>{" "}
+                            <span className="font-mono text-cyan-300">
+                              {deploymentReceipt.installed_agents.join(", ")}
+                            </span>
+                          </div>
+                          <div className="text-slate-300">
+                            <strong>{previewHarness === "antigravity" ? "Skills Installed:" : "Commands Installed:"}</strong>{" "}
+                            <span className="font-mono text-indigo-300">
+                              {deploymentReceipt.installed_commands.join(", ")}
+                            </span>
+                          </div>
+                          <div className="text-slate-300">
+                            <strong>External Docs Linked ({deploymentReceipt.discovered_docs.length} files):</strong>{" "}
+                            <span className="font-mono text-emerald-300">
+                              {deploymentReceipt.docs_directory || externalDocsDir || "None"}
+                            </span>
+                          </div>
+                          {(deploymentReceipt.skipped_global_mcps || []).length > 0 && (
+                            <div className="text-slate-300">
+                              <strong>
+                                Reused Global Antigravity MCPs ({deploymentReceipt.skipped_global_mcps!.length}):
+                              </strong>{" "}
+                              <span className="font-mono text-amber-300">
+                                {deploymentReceipt.skipped_global_mcps!.join(", ")}
+                              </span>
+                            </div>
+                          )}
+                          {(deploymentReceipt.notes || []).length > 0 && (
+                            <div className="text-[10px] text-slate-300 space-y-0.5">
+                              <strong>Compilation Notes:</strong>
+                              <ul className="list-disc list-inside text-slate-400">
+                                {deploymentReceipt.notes!.map((note, idx) => (
+                                  <li key={idx}>{note}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          <div className="text-[10px] text-slate-400 pt-1 border-t border-emerald-800/40">
+                            {previewHarness === "antigravity" ? (
+                              <>
+                                Next: Open <code className="text-cyan-300">Antigravity (agy)</code> in{" "}
+                                <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and ask:{" "}
+                                <code className="text-emerald-300">
+                                  &ldquo;Run the verify-setup skill&rdquo;
+                                </code>{" "}
+                                then{" "}
+                                <code className="text-emerald-300">
+                                  &ldquo;Run the generate-tba-pack skill&rdquo;
+                                </code>.
+                              </>
+                            ) : previewHarness === "opencode" ? (
+                              <>
+                                Next: Run <code className="text-cyan-300">opencode agent list</code> or open{" "}
+                                <code className="text-cyan-300">opencode</code> in{" "}
+                                <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and run{" "}
+                                <code className="text-emerald-300">/verify-setup</code> then{" "}
+                                <code className="text-emerald-300">/generate-tba-pack</code>.
+                              </>
+                            ) : (
+                              <>
+                                Next: Open <code className="text-cyan-300">claude</code> in{" "}
+                                <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and run{" "}
+                                <code className="text-emerald-300">/verify-setup</code> then{" "}
+                                <code className="text-emerald-300">/generate-tba-pack</code>.
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
-            </aside>
+            </StudioRightRail>
           </div>
         )}
 
@@ -5916,7 +6012,7 @@ export default function App() {
                               setSelectedTask(saved.task);
                               setTaskYaml(saved.raw_yaml);
                               setTasks(await api.listTasks());
-                              setStudioRightPanel("compiled");
+                              openStudioRightPanel("compiled", { compiledTab: "deploy" });
                               setActiveTab("studio");
                               notify(`Selected '${saved.task.name}' for Deploy & Evaluate!`);
                             } catch (err: unknown) {
