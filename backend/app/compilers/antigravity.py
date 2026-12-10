@@ -28,6 +28,7 @@ from app.schemas.blueprint import (
     HarnessType,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
+    resolve_memory_mcp_server_id,
 )
 
 
@@ -183,6 +184,13 @@ class AntigravityAdapter(HarnessAdapter):
 
         # 3b. Dedicated Plugin Memory Rule (rules/MEMORY.md) when memory is configured
         if blueprint.has_memory_configuration():
+            from app.compilers.base import _is_obsidian_mcp_store
+
+            has_obsidian_any = any(_is_obsidian_mcp_store(m, blueprint) for m in blueprint.memory_stores) or any(
+                _is_obsidian_mcp_store(pm, blueprint)
+                for ag in (blueprint.orchestrator, *blueprint.subagents)
+                for pm in ag.private_memory
+            )
             mem_lines: List[str] = [
                 f"# Memory Architecture Rules — {blueprint.metadata.name}",
                 "",
@@ -194,13 +202,29 @@ class AntigravityAdapter(HarnessAdapter):
                 mem_lines.append("## Shared Memory Stores")
                 for store in blueprint.memory_stores:
                     eff_p = resolve_effective_memory_path(store)
-                    loc = f"`{eff_p}`" if eff_p else (f"MCP `{store.mcp_server_id}`" if store.mcp_server_id else f"native `{store.native_scope or 'project'}`")
+                    eff_mcp_id = resolve_memory_mcp_server_id(store)
+                    if eff_p:
+                        loc = f"`{eff_p}`"
+                    elif store.backend == "mcp":
+                        scope_part = (
+                            f" (writes scoped to `{store.mcp_write_scope}/`)"
+                            if store.mcp_write_scope
+                            else ""
+                        )
+                        loc = f"MCP server `{eff_mcp_id or 'unassigned'}`{scope_part}"
+                    else:
+                        loc = f"native `{store.native_scope or 'project'}`"
                     mem_lines.append(
                         f"- **`{store.id}`** (`{store.backend}`, `{store.kind}`, `{store.lifetime}`): {loc} "
                         f"| flush_on_compact=`{store.flush_on_compact}` | flush_on_stop=`{store.flush_on_stop}` | track_in_git=`{store.track_in_git}`"
                     )
                     if store.description.strip():
                         mem_lines.append(f"  - {store.description.strip()}")
+                    if store.backend == "mcp" and store.mcp_write_scope:
+                        mem_lines.append(
+                            f"  - **Scoped MCP Policy**: Full-store reads are allowed across `{eff_mcp_id or 'unassigned'}`, "
+                            f"while all writes/edits/moves must stay inside `{store.mcp_write_scope}/` (never use pathless active-file write tools)."
+                        )
                 mem_lines.append("")
 
             mem_lines.append("## Agent Memory Permissions & Private Stores")
@@ -213,8 +237,38 @@ class AntigravityAdapter(HarnessAdapter):
                     mem_lines.append(f"- Native scope: `{ag.native_memory_scope}`")
                 for b in bindings:
                     scope_tag = "private" if b.is_private else "shared"
-                    loc = f"`{b.resolved_path}`" if b.resolved_path else b.store.backend
+                    if b.resolved_path:
+                        loc = f"`{b.resolved_path}`"
+                    elif b.store.backend == "mcp":
+                        b_mcp_id = resolve_memory_mcp_server_id(b.store)
+                        scope_part = (
+                            f" (writes scoped to `{b.store.mcp_write_scope}/`)"
+                            if b.store.mcp_write_scope
+                            else ""
+                        )
+                        loc = f"MCP server `{b_mcp_id or 'unassigned'}`{scope_part}"
+                    else:
+                        loc = b.store.backend
                     mem_lines.append(f"- `{b.store.id}` (`{b.access}`, {scope_tag}) -> {loc}")
+            if blueprint.memory_flows:
+                mem_lines.extend(["", "## Memory-to-Memory Flows"])
+                for flow in blueprint.memory_flows:
+                    exec_part = f", executor: `{flow.executor_agent_id}`" if flow.executor_agent_id else ""
+                    gate_part = ", GATE: target write required on Stop" if flow.require_target_write_on_stop else ""
+                    instr_part = f" — {flow.instructions.strip()}" if flow.instructions.strip() else ""
+                    mem_lines.append(
+                        f"- **`{flow.id}`** (`{flow.source_memory_id}` -> `{flow.target_memory_id}`, "
+                        f"`{flow.flow_type}`, `{flow.trigger}`{exec_part}{gate_part}){instr_part}"
+                    )
+            if has_obsidian_any:
+                mem_lines.extend(
+                    [
+                        "",
+                        "## Obsidian Vault Conventions",
+                        "- Structure vault notes with YAML frontmatter (`tags`, `updated`, `author`) and `[[wikilinks]]`.",
+                        "- Full-vault reads and searches are allowed; all writes, edits, appends, deletions, and moves/renames must stay inside any configured `mcp_write_scope/` folder (never use pathless active-file write tools).",
+                    ]
+                )
             files.append(
                 CompiledFile(
                     relative_path=f"{plugin_prefix}/rules/MEMORY.md",

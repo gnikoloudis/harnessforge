@@ -541,12 +541,13 @@ npm run dev`,
           "Rose Card — Shared Memory Store: Persistent or session memory shared across authorized agents with R (Read) or RW (Read/Write) edges.",
         ],
         technicalSummary:
-          "Canvas nodes use prefixed keys (orchestrator:, subagent:, skill:, hook:, mcp:, memory:) persisted under visual_layout.nodes. Agent-to-Agent edges support 8 semantic EdgeTypes and prompt/hook/dual enforcement modes; Agent-to-Memory edges derive purely from agent.memory_access (id: mem-edge::<agentId>::<memoryId>).",
+          "Canvas nodes use prefixed keys (orchestrator:, subagent:, skill:, hook:, mcp:, memory:) persisted under visual_layout.nodes. Agent-to-Agent edges support 8 semantic EdgeTypes and prompt/hook/dual enforcement modes; Agent-to-Memory edges derive from agent.memory_access (id: mem-edge::<agentId>::<memoryId>); Memory-to-Memory flow edges derive from blueprint.memory_flows (id: mem-flow-edge::<flowId>).",
         technicalBullets: [
           "enforcement_mode: 'prompt' (system prompt contract only), 'hook' (runtime hook_runner.py blocking only), or 'dual' (recommended: both prompt instructions and runtime enforcement).",
           "Workflow Handoff Edges sort by explicit 1..N order; toggle Required vs. Conditional and configure max_loops per edge.",
           "Skill edges (Agent <-> Skill) normalize directionally to Agent -> Skill and appear sorted by @agent_id in the Inspector.",
           "Memory edges (Agent <-> Memory) derive from agent.memory_access (click an edge to toggle R <-> RW, delete to unbind) without polluting topology.edges.",
+          "Memory -> Memory Flow edges (id: mem-flow-edge::<flowId>) represent `blueprint.memory_flows` (`promote`, `summarize`, `sync`, `archive`): drag from one Memory Store handle to another to connect, click any flow arrow to open its Memory Flow Editor in the right panel, or press Delete/Backspace to remove it.",
         ],
       },
       {
@@ -646,43 +647,61 @@ hooks:
         practicalSummary:
           "Give your AI team durable project memory or short-lived working scratchpads in the Memory tab or Agent Inspector. Control exactly who can only read (R) versus update (RW), and auto-save key insights before context compaction or session exit.",
         practicalBullets: [
-          "3 Memory Backends: 'file' (Markdown/JSON workspace files with optional seed content), 'native' (harness built-in project/user/local memory), and 'mcp' (external servers like memory-kg Knowledge Graph).",
+          "3 Memory Backends: 'file' (Markdown/JSON workspace files with optional seed content), 'native' (harness built-in project/user/local memory), and self-contained single-box 'mcp' (`MemoryStoreSpec.mcp_server` inline for Knowledge Graph, Obsidian Vault / REST API, SQLite, Mem0, or custom MCP — no standalone Purple MCP node required).",
           "4 Memory Kinds: 'semantic' (facts & architecture invariants), 'episodic' (session lessons & bug retrospectives), 'working' (ephemeral run scratchpads), and 'procedural' (how-to workflows).",
+          "Memory-to-Memory Flows: Drag from one Memory Store handle to another on the canvas (or edit in the Memory tab / Inspector) to define `promote`, `summarize`, `sync`, or `archive` flows with triggers (`on_stop_or_compact`, `on_stop`, `on_compact`, `on_demand`) and optional strict Stop gates (`require_target_write_on_stop`).",
           "Least-Privilege R vs. RW Enforcement: Grant Read-Only (R) to Reviewers/Planners and Read/Write (RW) to Builders/Coordinators — runtime hooks block unauthorized writes to R stores.",
           "Automatic Flush Triggers: Enable 'Flush on Compact' (triggers at orchestrator.budgets.context_compaction_threshold_pct via PreCompact) and 'Flush on Stop' so important discoveries aren't lost.",
-          "One-Click /remember & /recall Skills: Toggle 'auto_generate_memory_skills' to compile ready-to-use /remember and /recall slash skills from your blueprint's memory bindings.",
+          "One-Click /remember & /recall Skills: Toggle 'auto_generate_memory_skills' to compile ready-to-use /remember and /recall slash skills from your blueprint's memory bindings and active memory flows.",
           "Shared vs. Agent Private: Shared stores appear as Rose canvas nodes wired to multiple agents; Agent Private stores stay encapsulated inside one agent unless promoted to Shared.",
         ],
         technicalSummary:
-          "First-class MemoryStoreSpec definitions live in blueprint.memory_stores[] (shared, canvas key `memory:<id>`) and agent.private_memory[] (private), bound via agent.memory_access[] (`read` | `read_write`, `instructions`) and agent.native_memory_scope.",
+          "First-class MemoryStoreSpec definitions live in blueprint.memory_stores[] (shared, canvas key `memory:<id>`) and agent.private_memory[] (private), with optional inline `mcp_server` (`MCPServerSpec`), bound via agent.memory_access[] (`read` | `read_write`, `instructions`), and connected by blueprint.memory_flows[] (`MemoryFlowSpec`).",
         technicalBullets: [
           "File backend resolves default paths to `.harness-eval/memory/<id>.<md|json>` (shared) or `.harness-eval/memory/<agent_id>/<id>.<md|json>` (private); `track_in_git: false` adds non-.harness-eval paths to `CompilationResult.memory_excludes` and preserves existing user files via `preserve_if_exists`.",
-          "Runtime guardrails in `.harness-eval/hook_runner.py` enforce `read` vs `read_write` access on PreToolUse writes, log memory read/write/blocked-write telemetry, and emit `PreCompact` events when `context_compaction_threshold_pct` (20–99%) triggers.",
-          "One-click Memory presets scaffold Project Knowledge, Episodic Lessons, Session Scratchpad, and Knowledge Graph MCP (auto-registering `memory-kg` in `blueprint.mcp_servers`).",
+          "Runtime guardrails in `.harness-eval/hook_runner.py` enforce `read` vs `read_write` access on PreToolUse writes, track `written_memory_store_ids` in `state.json`, emit `PreCompact` reminders (including active flows), and block or remind on `Stop` for unwritten `memory_flows` targets.",
+          "One-click Memory presets scaffold Project Knowledge, Episodic Lessons, Session Scratchpad, Knowledge Graph MCP (inline `memory-kg`), and Obsidian Vault MCP (inline `memory-obsidian-vault` with folder-scoped `mcp_write_scope` writes and full-vault reads) as single-box Rose nodes.",
         ],
         codeSnippets: [
           {
             id: "arch-memory-yaml",
-            title: "Blueprint Memory YAML Example (Shared + Private + Compaction)",
+            title: "Blueprint Memory YAML Example (Single-Box Inline MCP + File + Memory Flow)",
             language: "yaml",
             code: `auto_generate_memory_skills: true
 memory_stores:
-  - id: project-knowledge
-    name: Project Knowledge Base
+  - id: session_notes
+    name: Working Session Scratchpad
     backend: file
+    kind: working
+    lifetime: session
+    path: .harness-eval/memory/session_notes.json
+    format: json
+    flush_on_compact: true
+  - id: obsidian_vault
+    name: Obsidian Knowledge Vault
+    backend: mcp
     kind: semantic
     lifetime: persistent
-    format: markdown
+    mcp_server:
+      id: memory-obsidian-vault
+      transport: stdio
+      command: npx
+      args: ["-y", "@bitbonsai/mcpvault@latest", "\${OBSIDIAN_VAULT_PATH}"]
+      env:
+        OBSIDIAN_VAULT_PATH: ""
+    mcp_write_scope: AgentMemory/Project
     flush_on_compact: true
+    flush_on_stop: true
     auto_generate_skills: true
-orchestrator:
-  native_memory_scope: project
-  budgets:
-    context_compaction_threshold_pct: 80
-  memory_access:
-    - memory_id: project-knowledge
-      access: read_write
-      instructions: "Record verified architectural decisions before compacting."`,
+memory_flows:
+  - id: promote_session_to_obsidian_vault
+    source_memory_id: session_notes
+    target_memory_id: obsidian_vault
+    flow_type: promote
+    trigger: on_stop_or_compact
+    executor_agent_id: coder
+    require_target_write_on_stop: false
+    instructions: "Promote verified conventions and decisions before compact or stop."`,
           },
         ],
       },
@@ -690,7 +709,7 @@ orchestrator:
         id: "arch-compile-deploy",
         title: "Compiled Files, Deploy & Link Docs, and Model Tiers",
         practicalSummary:
-          "Use the Compiled sub-tab to inspect every generated file, deploy your team into a real folder with optional external reference docs, and evaluate deliverables anytime.",
+          "Use the Compile panel (Preview Files & Deploy & Evaluate sub-tabs) to inspect every generated file, deploy your team into a real folder with optional external reference docs, and evaluate deliverables anytime.",
         practicalBullets: [
           "Box 0 — Architecture Blueprint: Confirms which team design is being deployed.",
           "Box 1 — Target Project Workspace Folder: Any local folder where generated files and deliverables live.",
@@ -1025,11 +1044,11 @@ verifiers:
     order: "07",
     title: "MCP Server & CLI Reference",
     shortTitle: "MCP & CLI",
-    subtitle: "All 18 MCP tools, mcp.json config, harnessforge CLI & harness playbooks",
+    subtitle: "All 20 MCP tools, mcp.json config, harnessforge CLI & harness playbooks",
     practicalSummary:
       "Prefer driving HarnessForge directly from your AI coding assistant or PowerShell? Connect HarnessForge as an MCP Server or use the `harnessforge` command-line tool.",
     technicalSummary:
-      "FastMCP server (`harnessforge-mcp` / `app.mcp.server`) exposing 18 architecture/import/MCP/task/evaluation tools over stdio or SSE, paired with the Typer CLI (`harnessforge`) and harness prompt playbooks.",
+      "FastMCP server (`harnessforge-mcp` / `app.mcp.server`) exposing 20 architecture/import/MCP/memory/task/evaluation tools over stdio or SSE, paired with the Typer CLI (`harnessforge`) and harness prompt playbooks.",
     targetTab: "studio",
     targetTabLabel: "Return to Studio",
     sections: [
@@ -1066,24 +1085,25 @@ verifiers:
         ],
       },
       {
-        id: "mcp-18-tools",
-        title: "All 18 HarnessForge MCP Tools",
+        id: "mcp-20-tools",
+        title: "All 20 HarnessForge MCP Tools",
         practicalSummary:
-          "Your AI assistant gains 18 tools grouped into Discovery, Blueprint Authoring & Directory Import, MCP Scope Management, Deployment, Benchmarking, Evaluation, and Coaching.",
+          "Your AI assistant gains 20 tools grouped into Discovery, Blueprint Authoring & Directory Import, MCP Scope Management, Blueprint Memory, Deployment, Benchmarking, Evaluation, and Coaching.",
         practicalBullets: [
           "Discovery (4): list_mcp_catalog, list_architecture_patterns, list_blueprints_and_tasks, inspect_blueprint.",
           "Authoring, CRUD & Directory Import (6): describe_and_build_system, save_blueprint, update_blueprint, delete_blueprint, validate_and_save_blueprint, import_blueprint_from_directory.",
           "MCP Scope Management (3): upsert_blueprint_mcp_server, convert_blueprint_mcp_scope, remove_blueprint_mcp_server.",
+          "Blueprint Memory (2): upsert_blueprint_memory, remove_blueprint_memory.",
           "Deploy, Benchmark, Evaluate & Advise (5): compile_and_deploy_system, create_benchmark_task, run_benchmark_task, evaluate_workspace_deliverables, get_advisor_recommendations.",
         ],
         technicalSummary:
-          "Complete reference of all 18 `@mcp_server.tool()` endpoints in `backend/app/mcp/server.py`:",
+          "Complete reference of all 20 `@mcp_server.tool()` endpoints in `backend/app/mcp/server.py`:",
         technicalBullets: [
-          "1. `list_mcp_catalog(workspace_dir='')` — Lists built-in presets and host-detected MCP servers.",
+          "1. `list_mcp_catalog(workspace_dir='')` — Lists 13 built-in presets (including `memory-obsidian-vault` & `memory-obsidian-rest`) and host-detected MCP servers.",
           "2. `list_architecture_patterns()` — Returns all 7 canonical patterns, trade-offs, and default_pattern_config.",
           "3. `list_blueprints_and_tasks()` — Summarizes saved blueprints (with MCP bindings) and benchmark tasks.",
-          "4. `inspect_blueprint(blueprint_id)` — Returns full YAML, topology, roles, skills, commands, hooks, and MCP summaries.",
-          "5. `describe_and_build_system(...)` — Scaffolds or builds full custom AgentArchitecture blueprints (patterns, custom agents/roles/skills/hooks/edges, independent & embedded MCPs, `save=True`).",
+          "4. `inspect_blueprint(blueprint_id)` — Returns full YAML, topology, roles, skills, commands, hooks, memory, and MCP summaries.",
+          "5. `describe_and_build_system(...)` — Scaffolds or builds full custom AgentArchitecture blueprints (patterns, custom agents/roles/skills/hooks/edges, `memory_stores_json`, `memory_flows_json`, `auto_generate_memory_skills`, independent & embedded MCPs, `save=True`).",
           "6. `save_blueprint(blueprint_yaml, blueprint_spec, ...)` — Creates or upserts a validated blueprint from YAML or JSON.",
           "7. `update_blueprint(blueprint_id, patch_spec, patch_yaml, merge_lists_by_id, ...)` — Deep-merges partial patches onto an existing blueprint.",
           "8. `delete_blueprint(blueprint_id)` — Deletes a saved blueprint YAML file.",
@@ -1091,12 +1111,14 @@ verifiers:
           "10. `upsert_blueprint_mcp_server(blueprint_id, mcp_id, scope, owner_agent_id, ...)` — Adds/updates an independent or embedded MCP server.",
           "11. `convert_blueprint_mcp_scope(blueprint_id, mcp_id, target_scope, agent_id, keep_shared_copy)` — Converts MCPs between embedded and independent scopes.",
           "12. `remove_blueprint_mcp_server(blueprint_id, mcp_id, scope, agent_id, detach_only)` — Removes or detaches an MCP server.",
-          "13. `compile_and_deploy_system(blueprint_id, harness, target_workspace_dir, external_docs_dir, ...)` — Compiles & deploys native files + external docs manifests.",
+          "13. `compile_and_deploy_system(blueprint_id, harness, target_workspace_dir, external_docs_dir, ..., skip_global_mcp_duplicates=True)` — Compiles & deploys native files + external docs manifests (reusing global Antigravity MCPs by default).",
           "14. `import_blueprint_from_directory(directory_path, harness='auto', plugin_id='', blueprint_id='', name='', dry_run=False, overwrite=False, redact_secrets=True, link_skill_source_dirs=True)` — Reverse-compiles an existing project directory into a validated blueprint.",
           "15. `create_benchmark_task(task_id, name, description, prompt, verifiers_json, workspace_source, rubric_dimensions_json)` — Saves a new TaskSpec YAML.",
           "16. `run_benchmark_task(blueprint_id, task_id, harness, mode, custom_prompt_override)` — Runs a sandboxed benchmark execution.",
           "17. `evaluate_workspace_deliverables(target_workspace_dir, task_id, external_docs_dir)` — Evaluates a deployed folder and returns the 4-layer scorecard.",
           "18. `get_advisor_recommendations(run_id)` — Generates AI Advisor diagnoses and proposed v2 YAML.",
+          "19. `upsert_blueprint_memory(blueprint_id, memory_id, scope, ..., mcp_server_json='', mcp_write_scope='', ...)` — Creates or updates a shared or private memory store (including single-box inline `mcp_server_json` and folder-scoped `mcp_write_scope`) with least-privilege agent bindings.",
+          "20. `remove_blueprint_memory(blueprint_id, memory_id, scope='auto', owner_agent_id='', detach_only=False)` — Removes a shared/private memory store (pruning orphaned `memory_flows`) or detaches an agent binding.",
         ],
       },
       {
@@ -1246,9 +1268,9 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     term: "Memory Backends (file / native / mcp)",
     category: "MCP & Harness",
     practicalDefinition:
-      "Choose how memory is stored: local Markdown/JSON workspace files ('file'), harness-native memory ('native'), or an MCP server like Knowledge Graph 'memory-kg' ('mcp').",
+      "Choose how memory is stored from one unified Storage Type selector: local Markdown/JSON workspace files ('file'), harness-native memory ('native'), or a self-contained single-box MCP backend ('mcp_server' inline for Obsidian Vault/REST, Knowledge Graph, SQLite, or Mem0).",
     technicalDefinition:
-      "`MemoryBackend`: `'file' | 'native' | 'mcp'`; `'file'` supports `path`, `format`, `track_in_git`, `seed_content`, and `preserve_if_exists`; `'mcp'` binds `mcp_server_id`.",
+      "`MemoryBackend`: `'file' | 'native' | 'mcp'`; `'file'` supports `path`, `format`, `track_in_git`, `seed_content`, and `preserve_if_exists`; `'mcp'` embeds `mcp_server` (`MCPServerSpec`, auto-syncing `mcp_server_id`) and optional `mcp_write_scope` (full-store reads + fail-closed subfolder writes).",
   },
   {
     term: "Memory Flush & PreCompact",
@@ -1265,6 +1287,22 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
       "Categorizes what a store holds: durable facts (semantic), session lessons (episodic), active scratchpads (working), or repeatable recipes (procedural).",
     technicalDefinition:
       "`MemoryKind`: `'semantic' | 'episodic' | 'working' | 'procedural'` paired with `MemoryLifetime`: `'persistent' | 'session'`.",
+  },
+  {
+    term: "Memory-to-Memory Flows (memory_flows)",
+    category: "Core",
+    practicalDefinition:
+      "Directed arrows between two Memory Stores (e.g., Session Scratchpad → Obsidian Vault) that govern promotion, summarization, sync, or archival before compaction or Stop.",
+    technicalDefinition:
+      "`MemoryFlowSpec` in `blueprint.memory_flows[]` (`flow_type`: `promote|summarize|sync|archive`; `trigger`: `on_stop_or_compact|on_stop|on_compact|on_demand`; `executor_agent_id`; optional `require_target_write_on_stop` Stop gate checked against `state['written_memory_store_ids']`).",
+  },
+  {
+    term: "Obsidian Vault MCP & Write Scope (mcp_write_scope)",
+    category: "MCP & Harness",
+    practicalDefinition:
+      "Connects your team to an Obsidian Markdown vault (`memory-obsidian-vault` or `memory-obsidian-rest`) in one Memory box where agents can read anywhere in the vault while writes stay safely locked inside a designated subfolder.",
+    technicalDefinition:
+      "Single-box inline `MemoryStoreSpec.mcp_server` + optional `mcp_write_scope` folder prefix enforced fail-closed across `hook_runner.py`, OpenCode's TS plugin, and `trajectory.py` (blocking pathless active-file writes, `..` traversal, and out-of-scope targets).",
   },
   {
     term: "memory_updated Verifier",
@@ -1304,7 +1342,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "An objective Pass/Fail check (such as running tests, checking a file exists, or auditing User Stories) that always grades consistently.",
     technicalDefinition:
-      "One of 10 Layer 1 graders (`command_exit_code`, `pytest_pass`, `file_exists`, regex, markdown sections, INVEST, Mermaid, git diff).",
+      "One of 11 Layer 1 graders (`command_exit_code`, `pytest_pass`, `file_exists`, regex, markdown sections, INVEST, Mermaid, `memory_updated`, git diff).",
   },
   {
     term: "Embedded vs. Independent MCP",
@@ -1360,7 +1398,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "A Model Context Protocol plug-in that connects AI specialists to tools like CodeGraph, GitHub, Figma, or databases (or exposes HarnessForge itself).",
     technicalDefinition:
-      "External `stdio`, `sse`, or `http` tool server; HarnessForge also exposes 18 authoring, reverse-compilation & evaluation tools via `harnessforge-mcp`.",
+      "External `stdio`, `sse`, or `http` tool server; HarnessForge also exposes 20 authoring, reverse-compilation, memory & evaluation tools via `harnessforge-mcp`.",
   },
   {
     term: "Model Tier",

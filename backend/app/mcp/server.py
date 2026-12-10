@@ -58,10 +58,12 @@ from app.schemas.blueprint import (
     HookSpec,
     LEGACY_TOPOLOGY_PATTERNS,
     MCPServerSpec,
+    MemoryFlowSpec,
     MemoryStoreSpec,
     NodePosition,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
+    resolve_memory_mcp_server_id,
     OrchestratorSpec,
     RoleSpec,
     SkillSpec,
@@ -268,10 +270,11 @@ def _summarize_blueprint_mcps(bp: AgentArchitecture) -> Dict[str, Any]:
 
 
 def _summarize_blueprint_memory(bp: AgentArchitecture) -> Dict[str, Any]:
-    """Summarize shared/private memory stores, bindings, and compaction settings for a blueprint."""
+    """Summarize shared/private memory stores, bindings, flows, and compaction settings for a blueprint."""
     all_agents = [bp.orchestrator, *bp.subagents]
     return {
         "memory_stores": [m.id for m in bp.memory_stores],
+        "memory_flows": [f.id for f in bp.memory_flows],
         "auto_generate_memory_skills": bp.auto_generate_memory_skills,
         "context_compaction_threshold_pct": bp.orchestrator.budgets.context_compaction_threshold_pct,
         "agent_memory_bindings": {
@@ -282,6 +285,8 @@ def _summarize_blueprint_memory(bp: AgentArchitecture) -> Dict[str, Any]:
                     "is_private": b.is_private,
                     "backend": b.store.backend,
                     "resolved_path": b.resolved_path,
+                    **({"mcp_server_id": eff_mcp_id} if (eff_mcp_id := resolve_memory_mcp_server_id(b.store)) else {}),
+                    **({"mcp_write_scope": b.store.mcp_write_scope} if b.store.mcp_write_scope else {}),
                 }
                 for b in effective_memory_bindings_for_agent(bp, ag.id)
             ]
@@ -546,9 +551,14 @@ def _collect_blueprint_warnings(
                 )
         for pm in ag.private_memory:
             if pm.backend == "mcp":
-                if not pm.mcp_server_id:
+                if pm.mcp_server is not None:
+                    if not pm.mcp_server.id:
+                        warnings.append(
+                            f"Private MCP memory store '{pm.id}' on agent '{ag.id}' has empty inline mcp_server.id."
+                        )
+                elif not pm.mcp_server_id:
                     warnings.append(
-                        f"Private MCP memory store '{pm.id}' on agent '{ag.id}' has empty mcp_server_id."
+                        f"Private MCP memory store '{pm.id}' on agent '{ag.id}' has empty mcp_server_id and no inline mcp_server."
                     )
                 elif pm.mcp_server_id not in top_mcp_ids and pm.mcp_server_id not in ag_emb_ids:
                     warnings.append(
@@ -557,12 +567,36 @@ def _collect_blueprint_warnings(
 
     for mem in bp.memory_stores:
         if mem.backend == "mcp":
-            if not mem.mcp_server_id:
-                warnings.append(f"Shared MCP memory store '{mem.id}' has empty mcp_server_id.")
+            if mem.mcp_server is not None:
+                if not mem.mcp_server.id:
+                    warnings.append(f"Shared MCP memory store '{mem.id}' has empty inline mcp_server.id.")
+            elif not mem.mcp_server_id:
+                warnings.append(f"Shared MCP memory store '{mem.id}' has empty mcp_server_id and no inline mcp_server.")
             elif mem.mcp_server_id not in top_mcp_ids:
                 warnings.append(
                     f"Shared MCP memory store '{mem.id}' references unresolved top-level MCP server '{mem.mcp_server_id}'."
                 )
+
+    all_store_ids = set(shared_mem_ids) | {
+        pm.id for ag in (bp.orchestrator, *bp.subagents) for pm in ag.private_memory
+    }
+    for flow in bp.memory_flows:
+        if flow.source_memory_id not in all_store_ids:
+            warnings.append(
+                f"Memory flow '{flow.id}' references unknown source_memory_id '{flow.source_memory_id}'."
+            )
+        if flow.target_memory_id not in all_store_ids:
+            warnings.append(
+                f"Memory flow '{flow.id}' references unknown target_memory_id '{flow.target_memory_id}'."
+            )
+        if flow.source_memory_id == flow.target_memory_id:
+            warnings.append(
+                f"Memory flow '{flow.id}' has identical source_memory_id and target_memory_id ('{flow.source_memory_id}')."
+            )
+        if flow.executor_agent_id and flow.executor_agent_id not in agent_ids:
+            warnings.append(
+                f"Memory flow '{flow.id}' references unknown executor_agent_id '{flow.executor_agent_id}'."
+            )
 
     for sa in bp.subagents:
         if sa.role_id and sa.role_id not in role_ids:
@@ -1083,6 +1117,7 @@ def describe_and_build_system(
     save: bool = True,
     pattern_config_json: Union[Dict[str, Any], str] = "",
     memory_stores_json: Union[List[Dict[str, Any]], str] = "",
+    memory_flows_json: Union[List[Dict[str, Any]], str] = "",
     auto_generate_memory_skills: Optional[bool] = None,
 ) -> str:
     """Design and build a HarnessForge AgentArchitecture blueprint from a description or full custom specification.
@@ -1149,6 +1184,7 @@ def describe_and_build_system(
         layout_override = _parse_json_or_obj(visual_layout_json, "visual_layout_json", (dict,))
         pattern_config_override = _parse_json_or_obj(pattern_config_json, "pattern_config_json", (dict,))
         memory_stores_override = _parse_json_or_obj(memory_stores_json, "memory_stores_json", (list,))
+        memory_flows_override = _parse_json_or_obj(memory_flows_json, "memory_flows_json", (list,))
         raw_indep_primary = _parse_json_or_obj(
             independent_mcp_servers_json, "independent_mcp_servers_json", (dict, list)
         )
@@ -1340,6 +1376,30 @@ def describe_and_build_system(
         if layout_override is not None and isinstance(layout_override.get("nodes"), dict):
             for k, v in layout_override["nodes"].items():
                 blueprint.visual_layout.nodes[str(k)] = NodePosition.model_validate(v)
+        if memory_stores_override is not None:
+            try:
+                blueprint.memory_stores = [MemoryStoreSpec.model_validate(m) for m in memory_stores_override]
+            except (ValidationError, ValueError) as exc:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "message": f"Invalid memory_stores_json: {exc}",
+                        "errors": _format_validation_errors(exc),
+                    }
+                )
+        if memory_flows_override is not None:
+            try:
+                blueprint.memory_flows = [MemoryFlowSpec.model_validate(f) for f in memory_flows_override]
+            except (ValidationError, ValueError) as exc:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "message": f"Invalid memory_flows_json: {exc}",
+                        "errors": _format_validation_errors(exc),
+                    }
+                )
+        if auto_generate_memory_skills is not None:
+            blueprint.auto_generate_memory_skills = bool(auto_generate_memory_skills)
         raw_edges_for_warnings = None
     else:
         # Build subagents list (custom spec, solo empty, or legacy 4-template heuristics)
@@ -1691,6 +1751,11 @@ def describe_and_build_system(
             if memory_stores_override is not None
             else (base_spec.get("memory_stores") if "memory_stores" in base_spec else [])
         )
+        memory_flows_list = (
+            memory_flows_override
+            if memory_flows_override is not None
+            else (base_spec.get("memory_flows") if "memory_flows" in base_spec else [])
+        )
         auto_gen_mem_skills = (
             auto_generate_memory_skills
             if auto_generate_memory_skills is not None
@@ -1716,6 +1781,7 @@ def describe_and_build_system(
             "hooks": hooks_list,
             "mcp_servers": base_top_mcps,
             "memory_stores": memory_stores_list,
+            "memory_flows": memory_flows_list,
             "auto_generate_memory_skills": auto_gen_mem_skills,
             "topology": {
                 "pattern": pattern_val,
@@ -1932,7 +1998,7 @@ def update_blueprint(
             return json.dumps({"status": "error", "message": str(exc), "errors": _format_validation_errors(exc)})
 
     base_dict = existing_bp.model_dump(mode="python")
-    top_list_fields = ("subagents", "roles", "skills", "commands", "hooks", "mcp_servers", "memory_stores")
+    top_list_fields = ("subagents", "roles", "skills", "commands", "hooks", "mcp_servers", "memory_stores", "memory_flows")
 
     merged_dict = _deep_merge_dicts(base_dict, {k: v for k, v in patch_dict.items() if k not in top_list_fields})
     for list_field in top_list_fields:
@@ -2575,6 +2641,8 @@ def upsert_blueprint_memory(
     native_scope: str = "",
     auto_memory_enabled: Optional[bool] = None,
     mcp_server_id: str = "",
+    mcp_server_json: Union[Dict[str, Any], str] = "",
+    mcp_write_scope: str = "",
     max_entries: Optional[int] = None,
     retention_policy: str = "",
     flush_on_compact: bool = False,
@@ -2602,6 +2670,7 @@ def upsert_blueprint_memory(
         native_scope: Optional native harness memory scope ('project', 'user', 'local').
         auto_memory_enabled: Optional toggle for native harness auto-memory (e.g. Claude autoMemoryEnabled).
         mcp_server_id: MCP server ID when backend=='mcp'.
+        mcp_write_scope: Optional relative folder prefix inside an MCP memory backend (e.g. Obsidian vault subfolder) restricting write operations while allowing full-store reads.
         max_entries: Optional max entry cap (1..10000).
         retention_policy: Optional human-readable retention rule string.
         flush_on_compact: Remind/instruct agents to flush unsaved durable memory before compaction.
@@ -2613,7 +2682,7 @@ def upsert_blueprint_memory(
         auto_generate_memory_skills: Optional blueprint-level flag override.
 
     Returns:
-        JSON status, resolved_path, warnings, memory summary, and updated YAML.
+        JSON status, resolved_path, mcp_write_scope, warnings, memory summary, and updated YAML.
     """
     _ensure_backend_ready()
     try:
@@ -2643,7 +2712,33 @@ def upsert_blueprint_memory(
     elif norm_scope == "private":
         return json.dumps({"status": "error", "message": "owner_agent_id is required when scope=='private'."})
 
+    parsed_inline_mcp: Optional[MCPServerSpec] = None
     try:
+        raw_mcp_srv = _parse_json_or_obj(mcp_server_json, "mcp_server_json", (dict,))
+    except ValueError as exc:
+        return json.dumps({"status": "error", "message": str(exc), "errors": _format_validation_errors(exc)})
+
+    if isinstance(raw_mcp_srv, dict):
+        try:
+            merged_srv = dict(raw_mcp_srv)
+            cand_id = str(merged_srv.get("id") or mcp_server_id or "").strip()
+            if cand_id and not merged_srv.get("command") and not merged_srv.get("url"):
+                preset_dict = resolve_mcp_spec(cand_id).model_dump(mode="python")
+                merged_srv = _deep_merge_dicts(preset_dict, merged_srv)
+            elif cand_id and not merged_srv.get("id"):
+                merged_srv["id"] = cand_id
+            parsed_inline_mcp = MCPServerSpec.model_validate(merged_srv)
+        except (ValidationError, ValueError) as exc:
+            return json.dumps(
+                {
+                    "status": "error",
+                    "message": f"Invalid inline mcp_server_json specification: {exc}",
+                    "errors": _format_validation_errors(exc),
+                }
+            )
+
+    try:
+        eff_mcp_id = mcp_server_id or (parsed_inline_mcp.id if parsed_inline_mcp is not None else None)
         store = MemoryStoreSpec(
             id=memory_id,
             name=name,
@@ -2657,7 +2752,9 @@ def upsert_blueprint_memory(
             seed_content=seed_content,
             native_scope=native_scope or None,  # type: ignore[arg-type]
             auto_memory_enabled=auto_memory_enabled,
-            mcp_server_id=mcp_server_id or None,
+            mcp_server_id=eff_mcp_id,
+            mcp_server=parsed_inline_mcp,
+            mcp_write_scope=mcp_write_scope or None,
             max_entries=max_entries,
             retention_policy=retention_policy or None,
             flush_on_compact=flush_on_compact,
@@ -2760,6 +2857,7 @@ def upsert_blueprint_memory(
             "scope": norm_scope,
             "owner_agent_id": target_owner.id if (norm_scope == "private" and target_owner is not None) else None,
             "resolved_path": resolved_path,
+            "mcp_write_scope": store.mcp_write_scope,
             "warnings": warnings,
             "yaml": clean_yaml,
             **_summarize_blueprint_memory(saved_bp),
@@ -2879,6 +2977,14 @@ def remove_blueprint_memory(
         bp.memory_stores = [m for m in bp.memory_stores if m.id != clean_mem_id]
         for ag in all_agents:
             ag.memory_access = [b for b in ag.memory_access if b.memory_id != clean_mem_id]
+        remaining_ids = {m.id for m in bp.memory_stores} | {
+            pm.id for ag in all_agents for pm in ag.private_memory
+        }
+        bp.memory_flows = [
+            f
+            for f in bp.memory_flows
+            if f.source_memory_id in remaining_ids and f.target_memory_id in remaining_ids
+        ]
         _remove_memory_layout_node(bp, clean_mem_id)
 
     saved_bp, clean_yaml, _ = _storage_save_blueprint(bp)

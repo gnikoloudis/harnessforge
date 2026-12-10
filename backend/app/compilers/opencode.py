@@ -24,8 +24,10 @@ from app.schemas.blueprint import (
     CompilationResult,
     CompiledFile,
     HarnessType,
+    MemoryStoreSpec,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
+    resolve_memory_mcp_server_id,
 )
 
 
@@ -73,13 +75,14 @@ class OpenCodeAdapter(HarnessAdapter):
         def _build_agent_mcp_tools(agent_id: str, assigned_shared_ids: List[str]) -> Dict[str, bool]:
             tool_flags: Dict[str, bool] = {}
             assigned_shared = set(assigned_shared_ids)
+            agent_compiled_set = set(registry.agent_compiled_ids(agent_id))
             for entry in registry.entries:
-                if entry.scope == "embedded":
-                    tool_flags[f"{entry.compiled_id}*"] = entry.owner_agent_id == agent_id
-                elif assigned_shared:
-                    tool_flags[f"{entry.compiled_id}*"] = entry.compiled_id in assigned_shared
+                if entry.compiled_id in agent_compiled_set:
+                    tool_flags[f"{entry.compiled_id}*"] = True
+                elif entry.scope == "independent":
+                    tool_flags[f"{entry.compiled_id}*"] = (not assigned_shared) and (len(entry.assigned_agent_ids) == 0)
                 else:
-                    tool_flags[f"{entry.compiled_id}*"] = len(entry.assigned_agent_ids) == 0
+                    tool_flags[f"{entry.compiled_id}*"] = False
             return tool_flags
 
         orch_model = self.resolve_agent_model(blueprint.orchestrator)
@@ -408,16 +411,28 @@ class OpenCodeAdapter(HarnessAdapter):
         # 5. OpenCode Native Zero-Python Telemetry & Memory Enforcement Plugin -> .opencode/plugin/harness_eval_telemetry.ts
         readonly_memory_by_agent: Dict[str, List[str]] = {}
         writable_memory_by_agent: Dict[str, List[str]] = {}
+        mcp_memory_by_agent: Dict[str, List[Dict[str, Any]]] = {}
+        shared_mcp_memory_stores: List[Dict[str, Any]] = []
         allow_write_by_agent: Dict[str, bool] = {}
         all_memory_paths: List[str] = []
         memory_path_to_store_id: Dict[str, str] = {}
         compaction_flush_stores: List[Dict[str, Any]] = []
         seen_flush_keys: set[str] = set()
 
+        def _resolve_store_compiled_mcp_id(
+            store: MemoryStoreSpec,
+            owner_agent_id: Optional[str],
+        ) -> Optional[str]:
+            compiled_id = registry.compiled_id_for_memory_store(store.id, owner_agent_id=owner_agent_id)
+            if compiled_id:
+                return compiled_id
+            return resolve_memory_mcp_server_id(store)
+
         for ag in (blueprint.orchestrator, *blueprint.subagents):
             allow_write_by_agent[ag.id] = bool(ag.permissions.allow_write)
             ro_paths: List[str] = []
             rw_paths: List[str] = []
+            mcp_stores_for_ag: List[Dict[str, Any]] = []
             for b in effective_memory_bindings_for_agent(blueprint, ag.id):
                 if b.resolved_path:
                     if b.resolved_path not in all_memory_paths:
@@ -429,25 +444,61 @@ class OpenCodeAdapter(HarnessAdapter):
                             rw_paths.append(b.resolved_path)
                     elif b.resolved_path not in ro_paths:
                         ro_paths.append(b.resolved_path)
+                eff_mcp_id = _resolve_store_compiled_mcp_id(b.store, b.owner_agent_id)
+                if b.store.backend == "mcp" and eff_mcp_id:
+                    mcp_stores_for_ag.append(
+                        {
+                            "store_id": b.store.id,
+                            "mcp_server_id": eff_mcp_id,
+                            "access": b.access,
+                            "mcp_write_scope": b.store.mcp_write_scope,
+                        }
+                    )
                 if b.store.flush_on_compact:
                     fkey = f"{'priv:' + ag.id if b.is_private else 'shared'}:{b.store.id}"
                     if fkey not in seen_flush_keys:
                         seen_flush_keys.add(fkey)
-                        compaction_flush_stores.append({"id": b.store.id, "path": b.resolved_path})
+                        compaction_flush_stores.append(
+                            {
+                                "id": b.store.id,
+                                "path": b.resolved_path,
+                                "mcp_server_id": eff_mcp_id,
+                                "mcp_write_scope": b.store.mcp_write_scope,
+                            }
+                        )
             readonly_memory_by_agent[ag.id] = ro_paths
             writable_memory_by_agent[ag.id] = rw_paths
+            mcp_memory_by_agent[ag.id] = mcp_stores_for_ag
 
         for m in blueprint.memory_stores:
             eff_p = resolve_effective_memory_path(m)
+            eff_mcp_id = _resolve_store_compiled_mcp_id(m, None)
             if eff_p:
                 if eff_p not in all_memory_paths:
                     all_memory_paths.append(eff_p)
                 if eff_p not in memory_path_to_store_id:
                     memory_path_to_store_id[eff_p] = m.id
+            if m.backend == "mcp" and eff_mcp_id:
+                shared_mcp_memory_stores.append(
+                    {
+                        "store_id": m.id,
+                        "mcp_server_id": eff_mcp_id,
+                        "access": "read_write",
+                        "mcp_write_scope": m.mcp_write_scope,
+                    }
+                )
             if m.flush_on_compact and f"shared:{m.id}" not in seen_flush_keys:
                 seen_flush_keys.add(f"shared:{m.id}")
-                compaction_flush_stores.append({"id": m.id, "path": eff_p})
+                compaction_flush_stores.append(
+                    {
+                        "id": m.id,
+                        "path": eff_p,
+                        "mcp_server_id": eff_mcp_id,
+                        "mcp_write_scope": m.mcp_write_scope,
+                    }
+                )
 
+        memory_flows_payload = [f.model_dump(mode="json") for f in blueprint.memory_flows]
         context_compaction_pct = int(blueprint.orchestrator.budgets.context_compaction_threshold_pct)
 
         opencode_plugin_ts = (
@@ -463,16 +514,59 @@ const CONFIG_PATH = path.join(EVAL_DIR, "topology_config.json");
 const STATE_PATH = path.join(EVAL_DIR, "state.json");
 const TELEMETRY_LOG = path.join(EVAL_DIR, "telemetry.jsonl");
 
+interface McpMemoryStoreBinding {
+  store_id: string;
+  mcp_server_id: string;
+  access: "read" | "read_write";
+  mcp_write_scope?: string | null;
+}
+
+interface MemoryFlowSpec {
+  id: string;
+  source_memory_id: string;
+  target_memory_id: string;
+  flow_type: string;
+  trigger: string;
+  executor_agent_id?: string | null;
+  require_target_write_on_stop?: boolean;
+  instructions?: string;
+}
+
 const READONLY_MEMORY_BY_AGENT: Record<string, string[]> = __READONLY_MEMORY_BY_AGENT__;
 const WRITABLE_MEMORY_BY_AGENT: Record<string, string[]> = __WRITABLE_MEMORY_BY_AGENT__;
+const MCP_MEMORY_BY_AGENT: Record<string, McpMemoryStoreBinding[]> = __MCP_MEMORY_BY_AGENT__;
+const SHARED_MCP_MEMORY_STORES: McpMemoryStoreBinding[] = __SHARED_MCP_MEMORY_STORES__;
 const ALLOW_WRITE_BY_AGENT: Record<string, boolean> = __ALLOW_WRITE_BY_AGENT__;
 const ALL_MEMORY_PATHS: string[] = __ALL_MEMORY_PATHS__;
 const MEMORY_PATH_TO_STORE_ID: Record<string, string> = __MEMORY_PATH_TO_STORE_ID__;
-const COMPACTION_FLUSH_STORES: Array<{ id: string; path: string | null }> = __COMPACTION_FLUSH_STORES__;
+const COMPACTION_FLUSH_STORES: Array<{ id: string; path: string | null; mcp_server_id?: string | null; mcp_write_scope?: string | null }> = __COMPACTION_FLUSH_STORES__;
+const MEMORY_FLOWS: MemoryFlowSpec[] = __MEMORY_FLOWS__;
 const CONTEXT_COMPACTION_PCT: number = __CONTEXT_COMPACTION_PCT__;
 
 const WRITE_TOOL_RE = /^(write|edit|patch|multiedit|createfile|write_file|edit_file)$/i;
 const READ_TOOL_RE = /^(read|view|read_file|view_file|cat|grep|glob)$/i;
+const MCP_WRITE_VERBS = new Set([
+  "save", "write", "add", "create", "upsert", "update", "delete", "remove",
+  "store", "remember", "append", "set", "patch", "put", "edit", "replace",
+  "move", "rename", "modify", "insert", "overwrite",
+]);
+const MCP_READ_PREFIX_VERBS = new Set([
+  "get", "read", "list", "search", "find", "fetch", "show", "view",
+  "query", "lookup", "check", "inspect",
+]);
+const MCP_READ_BRAND_PREFIXES = new Set([
+  "obsidian", "vault", "note", "notes", "file", "files", "memory", "kg",
+]);
+const MCP_TARGET_PATH_KEYS = [
+  "path", "filepath", "filePath", "file_path", "filename", "fileName",
+  "note_path", "notePath", "target_path", "targetPath",
+  "file", "note",
+  "source", "source_path", "sourcePath", "old_path", "oldPath",
+  "from", "from_path", "fromPath",
+  "destination", "destination_path", "destinationPath", "new_path", "newPath",
+  "dest", "dest_path", "destPath", "to", "to_path", "toPath",
+];
+const MCP_TARGET_LIST_KEYS = ["paths", "files"];
 
 function readJson(filePath: string, fallback: Record<string, any>): Record<string, any> {
   try {
@@ -510,6 +604,175 @@ function matchMemoryPath(relPath: string | null, candidates: string[]): string |
     const cNorm = String(cand).replace(/\\\\/g, "/").replace(/^\\.\\/+/, "");
     if (norm === cNorm || (process.platform === "win32" && norm.toLowerCase() === cNorm.toLowerCase())) {
       return cand;
+    }
+  }
+  return null;
+}
+
+function isMcpWriteAction(rawAction: string): boolean {
+  if (!rawAction) return false;
+  const spaced = rawAction.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+  const tokens = spaced.toLowerCase().match(/[a-z0-9]+/g) || [];
+  if (tokens.length === 0) return false;
+  if (
+    MCP_READ_PREFIX_VERBS.has(tokens[0]) ||
+    (tokens.length >= 2 && MCP_READ_BRAND_PREFIXES.has(tokens[0]) && MCP_READ_PREFIX_VERBS.has(tokens[1]))
+  ) {
+    return false;
+  }
+  return tokens.some((tok) => MCP_WRITE_VERBS.has(tok));
+}
+
+function extractMcpTargetPaths(mcpArgs: Record<string, any> | undefined): string[] {
+  if (!mcpArgs || typeof mcpArgs !== "object") return [];
+  const targets: string[] = [];
+  for (const key of MCP_TARGET_PATH_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(mcpArgs, key)) {
+      const val = mcpArgs[key];
+      if (typeof val === "string") {
+        targets.push(val.trim());
+      }
+    }
+  }
+  for (const listKey of MCP_TARGET_LIST_KEYS) {
+    const arr = mcpArgs[listKey];
+    if (Array.isArray(arr)) {
+      for (const elem of arr) {
+        if (typeof elem === "string") {
+          targets.push(elem.trim());
+        } else if (elem && typeof elem === "object") {
+          targets.push(...extractMcpTargetPaths(elem));
+        }
+      }
+    }
+  }
+  return targets;
+}
+
+function isPathWithinScope(rawPath: string, scope: string): boolean {
+  if (typeof rawPath !== "string" || typeof scope !== "string") return false;
+  if (rawPath.includes("\\0") || scope.includes("\\0")) return false;
+  let p = rawPath.replace(/\\\\/g, "/").trim();
+  let s = scope.replace(/\\\\/g, "/").trim();
+  if (!p || !s) return false;
+  if (p.startsWith("//") || p.startsWith("~") || /^[A-Za-z]:/.test(p)) return false;
+  if (s.startsWith("//") || s.startsWith("~") || /^[A-Za-z]:/.test(s)) return false;
+  if (p.startsWith("/")) p = p.slice(1);
+  if (s.startsWith("/")) s = s.slice(1);
+  while (p.startsWith("./")) p = p.slice(2);
+  while (s.startsWith("./")) s = s.slice(2);
+  if (!p || p.startsWith("~") || /^[A-Za-z]:/.test(p)) return false;
+  if (!s || s.startsWith("~") || /^[A-Za-z]:/.test(s)) return false;
+  const pParts = p.split("/");
+  const sParts = s.split("/");
+  if (pParts.some((seg) => seg === ".." || seg.includes(":"))) return false;
+  if (sParts.some((seg) => seg === ".." || seg.includes(":"))) return false;
+  const normP = pParts.filter((seg) => seg && seg !== ".").join("/").toLowerCase();
+  const normS = sParts.filter((seg) => seg && seg !== ".").join("/").toLowerCase();
+  if (!normP || !normS) return false;
+  return normP === normS || normP.startsWith(normS + "/");
+}
+
+function unwrapMcpArgs(args: Record<string, any> | undefined): Record<string, any> {
+  if (!args || typeof args !== "object") return {};
+  if ("Arguments" in args || "arguments" in args) {
+    const raw = args.Arguments !== undefined ? args.Arguments : args.arguments;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    return {};
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (k !== "ServerName" && k !== "server_name" && k !== "ToolName" && k !== "tool_name") {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function detectMemoryMcp(
+  toolName: string,
+  activeAgent: string,
+  toolArgs: Record<string, any>,
+  cfg: Record<string, any>,
+): {
+  store_id: string;
+  mcp_server_id: string;
+  access: "read" | "read_write";
+  mcp_write_scope?: string | null;
+  isWrite: boolean;
+  mcpArgs: Record<string, any>;
+} | null {
+  const rawTool = (toolName || "").trim();
+  const tLower = rawTool.toLowerCase();
+  const archIdLower = String(cfg.architecture_id || "").trim().toLowerCase();
+  const agentBindings = MCP_MEMORY_BY_AGENT[activeAgent] || [];
+  const candidates: McpMemoryStoreBinding[] = [...agentBindings, ...SHARED_MCP_MEMORY_STORES];
+  if (candidates.length === 0) return null;
+
+  let serverLower = "";
+  let rawAction = "";
+  let mcpArgs: Record<string, any> = toolArgs || {};
+
+  if (tLower === "call_mcp_tool") {
+    serverLower = String(toolArgs.ServerName || toolArgs.server_name || "").trim().toLowerCase();
+    rawAction = String(toolArgs.ToolName || toolArgs.tool_name || "").trim();
+    mcpArgs = unwrapMcpArgs(toolArgs);
+  } else if (tLower.startsWith("mcp__")) {
+    const rest = rawTool.slice(5);
+    const idx = rest.lastIndexOf("__");
+    if (idx <= 0) return null;
+    serverLower = rest.slice(0, idx).toLowerCase();
+    rawAction = rest.slice(idx + 2);
+  } else {
+    const knownServers = Array.from(
+      new Set(candidates.map((c) => String(c.mcp_server_id || "").trim().toLowerCase()).filter(Boolean)),
+    ).sort((a, b) => b.length - a.length);
+    for (const srv of knownServers) {
+      const prefixes = [`${srv}_`, `${srv}-`, `${srv}:`];
+      if (archIdLower) {
+        for (const sep of ["_", "-", ":"]) {
+          prefixes.push(`${archIdLower}_${srv}${sep}`);
+          prefixes.push(`${archIdLower}-${srv}${sep}`);
+        }
+      }
+      for (const pref of prefixes) {
+        if (tLower.startsWith(pref) && rawTool.length > pref.length) {
+          serverLower = srv;
+          rawAction = rawTool.slice(pref.length);
+          break;
+        }
+      }
+      if (serverLower) break;
+    }
+  }
+
+  if (!serverLower) return null;
+  const isWrite = isMcpWriteAction(rawAction);
+  for (const item of candidates) {
+    const srv = String(item.mcp_server_id || "").trim().toLowerCase();
+    if (!srv) continue;
+    const matches =
+      serverLower === srv ||
+      (archIdLower && (serverLower === `${archIdLower}_${srv}` || serverLower === `${archIdLower}-${srv}`)) ||
+      serverLower.endsWith(`_${srv}`) ||
+      serverLower.endsWith(`-${srv}`);
+    if (matches) {
+      return {
+        store_id: item.store_id,
+        mcp_server_id: item.mcp_server_id,
+        access: item.access,
+        mcp_write_scope: item.mcp_write_scope,
+        isWrite,
+        mcpArgs,
+      };
     }
   }
   return null;
@@ -643,6 +906,43 @@ export const HarnessForgeEvalPlugin = async () => {
         }
       }
 
+      if (enforce) {
+        const mcpMem = detectMemoryMcp(input.tool || "", activeAgent, toolArgs, cfg);
+        if (mcpMem && mcpMem.isWrite) {
+          if (mcpMem.access === "read") {
+            const msg = `[HarnessForge Memory Guard] Agent ${activeAgent} has read-only access to MCP memory store ${mcpMem.store_id} and cannot invoke ${input.tool}`;
+            await emitTelemetry(
+              "TopologyViolation",
+              input.tool,
+              toolArgs,
+              { memory_write_blocked: true, memory_store_id: mcpMem.store_id },
+              msg,
+              "blocked",
+            );
+            throw new Error(msg);
+          }
+          if (mcpMem.mcp_write_scope) {
+            const targets = extractMcpTargetPaths(mcpMem.mcpArgs);
+            if (targets.length === 0 || targets.some((p) => !isPathWithinScope(p, mcpMem.mcp_write_scope!))) {
+              const msg = `[HarnessForge Memory Scope Guard] MCP write to store ${mcpMem.store_id} via ${input.tool} must target explicit path(s) inside ${mcpMem.mcp_write_scope}/`;
+              await emitTelemetry(
+                "TopologyViolation",
+                input.tool,
+                toolArgs,
+                {
+                  memory_write_blocked: true,
+                  memory_store_id: mcpMem.store_id,
+                  mcp_write_scope: mcpMem.mcp_write_scope,
+                },
+                msg,
+                "blocked",
+              );
+              throw new Error(msg);
+            }
+          }
+        }
+      }
+
       await emitTelemetry("PreToolUse", input.tool, toolArgs);
     },
     "tool.execute.after": async (input: { tool: string; args?: Record<string, any> }) => {
@@ -674,15 +974,45 @@ export const HarnessForgeEvalPlugin = async () => {
             ...(MEMORY_PATH_TO_STORE_ID[matched] ? { memory_store_id: MEMORY_PATH_TO_STORE_ID[matched] } : {}),
           };
         }
+      } else {
+        const mcpMem = detectMemoryMcp(input.tool || "", activeAgent, toolArgs, cfg);
+        if (mcpMem) {
+          const targets = extractMcpTargetPaths(mcpMem.mcpArgs);
+          memMeta = {
+            [mcpMem.isWrite ? "memory_write" : "memory_read"]: true,
+            memory_store_id: mcpMem.store_id,
+            ...(targets.length > 0 ? { memory_path: targets[0] } : {}),
+          };
+        }
       }
 
       await emitTelemetry("PostToolUse", input.tool, toolArgs, memMeta);
     },
     "experimental.session.compacting": async (_input: Record<string, any>, output: { context?: string[] }) => {
-      const storeNames = COMPACTION_FLUSH_STORES.map((s) => (s.path ? `${s.id} (${s.path})` : s.id));
+      const storeNames = COMPACTION_FLUSH_STORES.map((s) => {
+        if (s.path) return `${s.id} (${s.path})`;
+        if (s.mcp_server_id) {
+          const scopePart = s.mcp_write_scope ? ` (${s.mcp_write_scope}/)` : "";
+          return `${s.id} (MCP:${s.mcp_server_id}${scopePart})`;
+        }
+        return s.id;
+      });
+      const compactFlows = MEMORY_FLOWS.filter(
+        (f) => f.trigger === "on_compact" || f.trigger === "on_stop_or_compact",
+      );
+      const flowReminders = compactFlows.map(
+        (f) => `${f.source_memory_id} -> ${f.target_memory_id} (${f.flow_type || "promote"})`,
+      );
+      const parts: string[] = [];
+      if (storeNames.length > 0) {
+        parts.push(`Flush unsaved durable learnings to: ${storeNames.join(", ")}.`);
+      }
+      if (flowReminders.length > 0) {
+        parts.push(`Execute memory flows: ${flowReminders.join(", ")}.`);
+      }
       const summaryMsg =
-        storeNames.length > 0
-          ? `[HarnessForge PreCompact] Context threshold ${CONTEXT_COMPACTION_PCT}% reached. Flush unsaved durable learnings to: ${storeNames.join(", ")}.`
+        parts.length > 0
+          ? `[HarnessForge PreCompact] Context threshold ${CONTEXT_COMPACTION_PCT}% reached. ${parts.join(" ")}`
           : `[HarnessForge PreCompact] Context threshold ${CONTEXT_COMPACTION_PCT}% reached.`;
       await emitTelemetry(
         "PreCompact",
@@ -691,11 +1021,12 @@ export const HarnessForgeEvalPlugin = async () => {
         {
           context_compaction_threshold_pct: CONTEXT_COMPACTION_PCT,
           flush_stores: COMPACTION_FLUSH_STORES,
+          ...(compactFlows.length > 0 ? { memory_flows: compactFlows } : {}),
         },
         summaryMsg,
         "info",
       );
-      if (output && Array.isArray(output.context) && COMPACTION_FLUSH_STORES.length > 0) {
+      if (output && Array.isArray(output.context) && (COMPACTION_FLUSH_STORES.length > 0 || compactFlows.length > 0)) {
         output.context.push(summaryMsg);
       }
     },
@@ -709,10 +1040,13 @@ export const HarnessForgeEvalPlugin = async () => {
 '''
             .replace("__READONLY_MEMORY_BY_AGENT__", json.dumps(readonly_memory_by_agent))
             .replace("__WRITABLE_MEMORY_BY_AGENT__", json.dumps(writable_memory_by_agent))
+            .replace("__MCP_MEMORY_BY_AGENT__", json.dumps(mcp_memory_by_agent))
+            .replace("__SHARED_MCP_MEMORY_STORES__", json.dumps(shared_mcp_memory_stores))
             .replace("__ALLOW_WRITE_BY_AGENT__", json.dumps(allow_write_by_agent))
             .replace("__ALL_MEMORY_PATHS__", json.dumps(all_memory_paths))
             .replace("__MEMORY_PATH_TO_STORE_ID__", json.dumps(memory_path_to_store_id))
             .replace("__COMPACTION_FLUSH_STORES__", json.dumps(compaction_flush_stores))
+            .replace("__MEMORY_FLOWS__", json.dumps(memory_flows_payload))
             .replace("__CONTEXT_COMPACTION_PCT__", str(context_compaction_pct))
         )
         files.append(

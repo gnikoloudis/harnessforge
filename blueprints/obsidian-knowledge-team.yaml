@@ -1,0 +1,373 @@
+api_version: harnessforge/v1
+kind: AgentArchitecture
+metadata:
+  id: obsidian-knowledge-team
+  name: Obsidian Knowledge & Analysis Team
+  version: 1.0.0
+  description: Domain-agnostic knowledge synthesis, research, and review team backed by an Obsidian
+    Vault MCP memory store with full-vault read access, folder-scoped writes (AgentMemory/KnowledgeTeam/),
+    YAML frontmatter, and [[wikilinks]].
+  tags:
+  - multi-agent
+  - obsidian
+  - knowledge
+  - memory
+  - mcp
+  - actor-critic
+  author: HarnessForge Presets
+orchestrator:
+  id: lead_coordinator
+  name: Lead Coordinator
+  role: Coordinates research discovery, structured knowledge synthesis, and independent review across
+    Obsidian vault memory
+  model: default
+  harness_models: {}
+  system_prompt: 'You are the Lead Coordinator managing a domain-agnostic knowledge and analysis team.
+    Recall prior decisions and linked context from `obsidian_vault` at session start before delegating:
+    1. Delegate discovery and source synthesis to `research_analyst`. 2. Delegate structured note authoring
+    and deliverable drafting to `knowledge_author`. 3. Delegate independent quality review to `quality_reviewer`.
+    4. Loop back to `knowledge_author` on `VERDICT: FAIL` (max 3 loops); stop only on `VERDICT: PASS`.
+    Do NOT edit workspace deliverable files directly; keep any vault memory writes strictly inside
+    `AgentMemory/KnowledgeTeam/` with YAML frontmatter (`tags`, `updated`, `author`) and `[[wikilinks]]`.'
+  tools:
+  - read
+  - grep
+  - glob
+  - subagent
+  mcp_servers: []
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read_write
+    instructions: Search full Obsidian vault on start; keep coordinator milestone summaries inside AgentMemory/KnowledgeTeam/ with YAML frontmatter (tags, updated, author) and [[wikilinks]].
+  - memory_id: session_notes
+    access: read_write
+    instructions: Track active subagent handoff state, scope, and review status for the current session.
+  native_memory_scope: project
+  permissions:
+    allow_shell: false
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  budgets:
+    max_turns: 40
+    max_cost_usd: 2.5
+    timeout_seconds: 600
+    context_compaction_threshold_pct: 75
+subagents:
+- id: research_analyst
+  name: Research Analyst
+  role_id: null
+  role: Read-only investigator that searches the full Obsidian vault and workspace documents to produce
+    grounded discovery briefs
+  model: reasoning
+  harness_models: {}
+  system_prompt: You are the Research Analyst in strictly read-only vault/source mode. Query the full
+    Obsidian vault (`obsidian_vault`) by tags, YAML frontmatter (`tags`, `updated`, `author`), and
+    `[[wikilinks]]` to gather prior context and conventions. Record intermediate hypotheses in private
+    `research_scratchpad` and write structured discovery findings into `session_notes` for `knowledge_author`.
+  tools:
+  - read
+  - grep
+  - glob
+  mcp_servers: []
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read
+    instructions: Read and search the entire vault without modifying any notes.
+  - memory_id: session_notes
+    access: read_write
+    instructions: Publish synthesized research findings, references, and open questions for knowledge_author.
+  private_memory:
+  - id: research_scratchpad
+    name: Research Working Scratchpad
+    description: Ephemeral source-triangulation notes and search leads during discovery
+    backend: file
+    kind: working
+    lifetime: session
+    path: null
+    format: markdown
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    mcp_write_scope: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: false
+    flush_on_stop: false
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: false
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 15
+- id: knowledge_author
+  name: Knowledge Author
+  role_id: null
+  role: Synthesizes deliverables and writes structured Obsidian vault notes scoped to AgentMemory/KnowledgeTeam/
+  model: coding
+  harness_models: {}
+  system_prompt: 'You are the Knowledge Author. Read `session_notes` and consult `obsidian_vault` before
+    authoring deliverables. Structure all Obsidian notes with YAML frontmatter (`tags`, `updated`, `author`)
+    and `[[wikilinks]]`, keep all vault writes, edits, appends, and moves strictly inside `AgentMemory/KnowledgeTeam/`
+    (never invoke pathless active-file write tools), and record reusable authoring checklists in private
+    `author_notes`.'
+  tools:
+  - read
+  - write
+  - edit
+  - grep
+  - glob
+  mcp_servers: []
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read_write
+    instructions: Read full vault for context; write/edit/move notes strictly inside AgentMemory/KnowledgeTeam/ using YAML frontmatter (tags, updated, author) and [[wikilinks]].
+  - memory_id: session_notes
+    access: read_write
+    instructions: Log authored deliverables, vault note paths, and revision updates for quality_reviewer.
+  private_memory:
+  - id: author_notes
+    name: Author Procedural Notes
+    description: Reusable structure templates, frontmatter conventions, and authoring checklists
+    backend: file
+    kind: procedural
+    lifetime: persistent
+    path: null
+    format: json
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    mcp_write_scope: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: true
+    flush_on_stop: false
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: false
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 20
+- id: quality_reviewer
+  name: Quality Reviewer
+  role_id: null
+  role: Independent read-only reviewer auditing accuracy, frontmatter/wikilinks hygiene, and deliverable
+    completeness
+  model: fast
+  harness_models: {}
+  system_prompt: 'You are the independent Quality Reviewer. Never modify project deliverables or shared
+    memory. Verify factual consistency against `obsidian_vault` and `session_notes`, confirm authored
+    vault notes use YAML frontmatter (`tags`, `updated`, `author`) and `[[wikilinks]]`, log recurring
+    review patterns in private `review_history`, and conclude with `VERDICT: PASS` or `VERDICT: FAIL`.'
+  tools:
+  - read
+  - grep
+  - glob
+  mcp_servers: []
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read
+    instructions: Audit vault notes and references read-only.
+  - memory_id: session_notes
+    access: read
+    instructions: Review authored deliverable summary and verification scope.
+  private_memory:
+  - id: review_history
+    name: Reviewer Episodic Audit Log
+    description: Private historical log of quality checks, recurring gaps, and pass/fail verdicts
+    backend: file
+    kind: episodic
+    lifetime: persistent
+    path: null
+    format: markdown
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    mcp_write_scope: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: false
+    flush_on_stop: true
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: false
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 12
+roles: []
+skills: []
+commands: []
+hooks:
+- id: enforce_orchestrator_delegation
+  event: PreToolUse
+  matcher: Write|Edit|MultiEdit
+  target_agent: lead_coordinator
+  action: block
+  command: null
+  message: Lead coordinator cannot edit workspace files directly; delegate authoring to knowledge_author.
+- id: require_reviewer_pass
+  event: Stop
+  matcher: .*
+  target_agent: lead_coordinator
+  action: block
+  command: null
+  message: 'Cannot finish task until `quality_reviewer` has audited deliverables and reported VERDICT:
+    PASS.'
+mcp_servers: []
+memory_stores:
+- id: obsidian_vault
+  name: Obsidian Knowledge Vault
+  description: Persistent Obsidian vault knowledge base (full-vault reads; writes scoped to AgentMemory/KnowledgeTeam/
+    with YAML frontmatter and [[wikilinks]])
+  backend: mcp
+  kind: semantic
+  lifetime: persistent
+  path: null
+  format: markdown
+  track_in_git: false
+  seed_content: ''
+  native_scope: null
+  auto_memory_enabled: null
+  mcp_server_id: memory-obsidian-vault
+  mcp_server:
+    id: memory-obsidian-vault
+    description: Obsidian Vault Direct Filesystem Memory Server (MCPVault). Reads and writes Markdown notes,
+      frontmatter, and wikilinks directly in a local Obsidian vault without requiring the Obsidian desktop
+      app to be open.
+    transport: stdio
+    command: npx
+    args:
+    - -y
+    - '@bitbonsai/mcpvault@latest'
+    - ${OBSIDIAN_VAULT_PATH}
+    cwd: null
+    url: null
+    headers: {}
+    env:
+      OBSIDIAN_VAULT_PATH: ''
+  mcp_write_scope: AgentMemory/KnowledgeTeam
+  max_entries: null
+  retention_policy: Retain verified synthesis notes with YAML frontmatter (`tags`, `updated`, `author`)
+    and `[[wikilinks]]` inside `AgentMemory/KnowledgeTeam/`.
+  flush_on_compact: true
+  flush_on_stop: true
+  auto_generate_skills: true
+- id: session_notes
+  name: Working Session Scratchpad
+  description: Structured JSON handoff log connecting Research Analyst, Knowledge Author, and Quality
+    Reviewer
+  backend: file
+  kind: working
+  lifetime: session
+  path: .harness-eval/memory/session_notes.json
+  format: json
+  track_in_git: false
+  seed_content: ''
+  native_scope: null
+  auto_memory_enabled: null
+  mcp_server_id: null
+  mcp_write_scope: null
+  max_entries: 100
+  retention_policy: null
+  flush_on_compact: true
+  flush_on_stop: false
+  auto_generate_skills: false
+memory_flows:
+- id: promote_session_to_obsidian_vault
+  source_memory_id: session_notes
+  target_memory_id: obsidian_vault
+  flow_type: promote
+  trigger: on_stop_or_compact
+  executor_agent_id: knowledge_author
+  require_target_write_on_stop: false
+  instructions: Promote verified synthesis findings from session scratchpad notes into persistent Obsidian
+    Vault notes under AgentMemory/KnowledgeTeam/ with YAML frontmatter and [[wikilinks]].
+auto_generate_memory_skills: true
+topology:
+  pattern: generator-verifier-loop
+  enforcement_mode: dual
+  entry_node: lead_coordinator
+  edges:
+  - id: e1
+    source: lead_coordinator
+    target: research_analyst
+    condition: 'Step 1: Recall Obsidian vault context and synthesize discovery brief'
+    order: 1
+    required: true
+    max_loops: 1
+  - id: e2
+    source: research_analyst
+    target: knowledge_author
+    condition: 'Step 2: Hand off discovery brief and session notes for authoring'
+    order: 2
+    required: true
+    max_loops: 1
+  - id: e3
+    source: knowledge_author
+    target: quality_reviewer
+    condition: 'Step 3: Submit authored deliverables and vault notes for independent review'
+    order: 3
+    required: true
+    max_loops: 3
+  - id: e4
+    source: quality_reviewer
+    target: knowledge_author
+    condition: 'Conditional: Loop back to knowledge_author on VERDICT: FAIL (max 3 loops)'
+    order: 4
+    required: false
+    max_loops: 3
+    edge_type: loopback
+visual_layout:
+  nodes:
+    lead_coordinator:
+      x: 40.0
+      y: -60.0
+    research_analyst:
+      x: -360.0
+      y: 260.0
+    knowledge_author:
+      x: 80.0
+      y: 260.0
+    quality_reviewer:
+      x: 540.0
+      y: 260.0
+    enforce_orchestrator_delegation:
+      x: 520.0
+      y: -110.0
+    require_reviewer_pass:
+      x: 520.0
+      y: 20.0
+    memory:obsidian_vault:
+      x: 240.0
+      y: 660.0
+    memory:session_notes:
+      x: 680.0
+      y: 660.0

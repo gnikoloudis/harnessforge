@@ -3,6 +3,9 @@ import type {
   AgentMemoryBinding,
   MCPServerSpec,
   MemoryAccessMode,
+  MemoryFlowSpec,
+  MemoryFlowTrigger,
+  MemoryFlowType,
   MemoryStoreSpec,
 } from "../types";
 import {
@@ -16,11 +19,27 @@ export interface MemoryTemplatePreset {
     | "project-knowledge"
     | "episodic-lessons"
     | "session-scratchpad"
-    | "knowledge-graph-mcp";
+    | "knowledge-graph-mcp"
+    | "obsidian-vault-mcp";
   label: string;
   shortDesc: string;
   requiresMemoryKgMcp?: boolean;
+  requiredMcpPreset?: MCPServerSpec;
   spec: MemoryStoreSpec;
+}
+
+export function cloneMcpServerSpec(srv: MCPServerSpec): MCPServerSpec {
+  return {
+    id: srv.id,
+    description: srv.description || "",
+    transport: srv.transport || "stdio",
+    command: srv.command ?? null,
+    args: [...(srv.args || [])],
+    cwd: srv.cwd ?? null,
+    url: srv.url ?? null,
+    headers: { ...(srv.headers || {}) },
+    env: { ...(srv.env || {}) },
+  };
 }
 
 export const MEMORY_KG_MCP_PRESET: MCPServerSpec = {
@@ -35,6 +54,284 @@ export const MEMORY_KG_MCP_PRESET: MCPServerSpec = {
   headers: {},
   env: {},
 };
+
+export const MEMORY_SQLITE_MCP_PRESET: MCPServerSpec = {
+  id: "memory-sqlite",
+  description:
+    "SQLite Persistent Memory Server. Stores structured episodic logs and architectural state in local SQLite.",
+  transport: "stdio",
+  command: "uvx",
+  args: ["mcp-server-sqlite", "--db-path", ".harness-eval/memory.db"],
+  cwd: null,
+  url: null,
+  headers: {},
+  env: {},
+};
+
+export const MEMORY_MEM0_MCP_PRESET: MCPServerSpec = {
+  id: "memory-mem0",
+  description:
+    "Mem0 Vector Memory Server. Semantic recall and long-term cross-session memory retrieval.",
+  transport: "stdio",
+  command: "uvx",
+  args: ["mem0-mcp-server"],
+  cwd: null,
+  url: null,
+  headers: {},
+  env: { MEM0_API_KEY: "" },
+};
+
+export const MEMORY_OBSIDIAN_VAULT_MCP_PRESET: MCPServerSpec = {
+  id: "memory-obsidian-vault",
+  description:
+    "Obsidian Vault Direct Filesystem Memory Server (MCPVault). Reads and writes Markdown notes, frontmatter, and wikilinks directly in a local Obsidian vault without requiring the Obsidian desktop app to be open.",
+  transport: "stdio",
+  command: "npx",
+  args: ["-y", "@bitbonsai/mcpvault@latest", "${OBSIDIAN_VAULT_PATH}"],
+  cwd: null,
+  url: null,
+  headers: {},
+  env: { OBSIDIAN_VAULT_PATH: "" },
+};
+
+export const MEMORY_OBSIDIAN_REST_MCP_PRESET: MCPServerSpec = {
+  id: "memory-obsidian-rest",
+  description:
+    "Obsidian Local REST API Memory Server (mcp-obsidian). Connects to a running Obsidian desktop vault via the Local REST API community plugin for live search, notes, and frontmatter access.",
+  transport: "stdio",
+  command: "uvx",
+  args: ["mcp-obsidian"],
+  cwd: null,
+  url: null,
+  headers: {},
+  env: {
+    OBSIDIAN_API_KEY: "",
+    OBSIDIAN_HOST: "127.0.0.1",
+    OBSIDIAN_PORT: "27124",
+  },
+};
+
+export type MemoryStorageTypeId =
+  | "file_markdown"
+  | "file_json"
+  | "native"
+  | "mcp_obsidian_vault"
+  | "mcp_obsidian_rest"
+  | "mcp_kg"
+  | "mcp_sqlite"
+  | "mcp_mem0"
+  | "mcp_custom";
+
+export interface MemoryStorageTypeOption {
+  id: MemoryStorageTypeId;
+  label: string;
+  pill: string;
+  shortDesc: string;
+}
+
+export const MEMORY_STORAGE_TYPE_OPTIONS: MemoryStorageTypeOption[] = [
+  {
+    id: "file_markdown",
+    label: "Workspace Markdown File",
+    pill: "File · MD",
+    shortDesc: "Project-relative Markdown file tracked or seeded in workspace",
+  },
+  {
+    id: "file_json",
+    label: "Workspace JSON File",
+    pill: "File · JSON",
+    shortDesc: "Structured JSON file (ideal for session scratchpads and state logs)",
+  },
+  {
+    id: "native",
+    label: "Harness Native Memory",
+    pill: "Native",
+    shortDesc: "Compiled harness-native memory scope (e.g. CLAUDE.md / GEMINI.md)",
+  },
+  {
+    id: "mcp_obsidian_vault",
+    label: "Obsidian Vault (MCPVault)",
+    pill: "Obsidian Vault",
+    shortDesc: "Single-box inline MCP reading/writing local Obsidian Markdown vault",
+  },
+  {
+    id: "mcp_obsidian_rest",
+    label: "Obsidian Local REST API (MCP)",
+    pill: "Obsidian REST",
+    shortDesc: "Single-box inline MCP connected to running Obsidian Local REST plugin",
+  },
+  {
+    id: "mcp_kg",
+    label: "Knowledge Graph (MCP)",
+    pill: "Knowledge Graph",
+    shortDesc: "Single-box inline MCP (@modelcontextprotocol/server-memory)",
+  },
+  {
+    id: "mcp_sqlite",
+    label: "SQLite Database (MCP)",
+    pill: "SQLite MCP",
+    shortDesc: "Single-box inline MCP (mcp-server-sqlite)",
+  },
+  {
+    id: "mcp_mem0",
+    label: "Mem0 Vector Store (MCP)",
+    pill: "Mem0",
+    shortDesc: "Single-box inline MCP semantic vector memory server",
+  },
+  {
+    id: "mcp_custom",
+    label: "Custom MCP Memory Server",
+    pill: "Custom MCP",
+    shortDesc: "Single-box inline MCP with custom command, args, and environment",
+  },
+];
+
+export function getEffectiveMemoryMcpId(
+  store: Pick<MemoryStoreSpec, "mcp_server" | "mcp_server_id">
+): string | null {
+  const inlineId = store.mcp_server?.id?.trim();
+  if (inlineId) return inlineId;
+  const legacyId = store.mcp_server_id?.trim();
+  return legacyId || null;
+}
+
+export function detectMemoryStorageType(store: MemoryStoreSpec): MemoryStorageTypeId {
+  if (store.backend === "file") {
+    return store.format === "json" ? "file_json" : "file_markdown";
+  }
+  if (store.backend === "native") {
+    return "native";
+  }
+  const srv = store.mcp_server;
+  const mcpId = (srv?.id || store.mcp_server_id || "").toLowerCase();
+  const cmdArgs = `${srv?.command || ""} ${(srv?.args || []).join(" ")}`.toLowerCase();
+  const envKeys = Object.keys(srv?.env || {}).map((k) => k.toUpperCase());
+
+  if (
+    mcpId.includes("obsidian-rest") ||
+    cmdArgs.includes("mcp-obsidian") ||
+    envKeys.includes("OBSIDIAN_API_KEY")
+  ) {
+    return "mcp_obsidian_rest";
+  }
+  if (
+    mcpId.includes("obsidian") ||
+    cmdArgs.includes("mcpvault") ||
+    envKeys.includes("OBSIDIAN_VAULT_PATH")
+  ) {
+    return "mcp_obsidian_vault";
+  }
+  if (
+    mcpId.includes("memory-kg") ||
+    mcpId === "kg" ||
+    cmdArgs.includes("server-memory")
+  ) {
+    return "mcp_kg";
+  }
+  if (mcpId.includes("sqlite") || cmdArgs.includes("mcp-server-sqlite")) {
+    return "mcp_sqlite";
+  }
+  if (
+    mcpId.includes("mem0") ||
+    cmdArgs.includes("mem0") ||
+    envKeys.includes("MEM0_API_KEY")
+  ) {
+    return "mcp_mem0";
+  }
+  return "mcp_custom";
+}
+
+export function getMemoryStorageBadgeLabel(store: MemoryStoreSpec): string {
+  const typeId = detectMemoryStorageType(store);
+  return (
+    MEMORY_STORAGE_TYPE_OPTIONS.find((opt) => opt.id === typeId)?.pill ||
+    store.backend
+  );
+}
+
+export function applyMemoryStorageType(
+  store: MemoryStoreSpec,
+  typeId: MemoryStorageTypeId
+): MemoryStoreSpec {
+  if (typeId === "file_markdown") {
+    return {
+      ...store,
+      backend: "file",
+      format: "markdown",
+      native_scope: null,
+      auto_memory_enabled: null,
+      mcp_server: null,
+      mcp_server_id: null,
+      mcp_write_scope: null,
+    };
+  }
+  if (typeId === "file_json") {
+    return {
+      ...store,
+      backend: "file",
+      format: "json",
+      native_scope: null,
+      auto_memory_enabled: null,
+      mcp_server: null,
+      mcp_server_id: null,
+      mcp_write_scope: null,
+    };
+  }
+  if (typeId === "native") {
+    return {
+      ...store,
+      backend: "native",
+      native_scope: store.native_scope || "project",
+      mcp_server: null,
+      mcp_server_id: null,
+      mcp_write_scope: null,
+    };
+  }
+  const presetMap: Partial<Record<MemoryStorageTypeId, MCPServerSpec>> = {
+    mcp_obsidian_vault: MEMORY_OBSIDIAN_VAULT_MCP_PRESET,
+    mcp_obsidian_rest: MEMORY_OBSIDIAN_REST_MCP_PRESET,
+    mcp_kg: MEMORY_KG_MCP_PRESET,
+    mcp_sqlite: MEMORY_SQLITE_MCP_PRESET,
+    mcp_mem0: MEMORY_MEM0_MCP_PRESET,
+  };
+  const preset = presetMap[typeId];
+  if (preset) {
+    const cloned = cloneMcpServerSpec(preset);
+    const isObsidian =
+      typeId === "mcp_obsidian_vault" || typeId === "mcp_obsidian_rest";
+    return {
+      ...store,
+      backend: "mcp",
+      format: typeId === "mcp_kg" || typeId === "mcp_sqlite" ? store.format : "markdown",
+      native_scope: null,
+      auto_memory_enabled: null,
+      mcp_server: cloned,
+      mcp_server_id: cloned.id,
+      mcp_write_scope: isObsidian ? store.mcp_write_scope || "AgentMemory" : null,
+    };
+  }
+  const fallbackSrv: MCPServerSpec = store.mcp_server
+    ? cloneMcpServerSpec(store.mcp_server)
+    : {
+        id: store.mcp_server_id?.trim() || `${store.id || "memory"}-mcp`,
+        description: store.description || "Custom MCP memory backend",
+        transport: "stdio",
+        command: "npx",
+        args: [],
+        cwd: null,
+        url: null,
+        headers: {},
+        env: {},
+      };
+  return {
+    ...store,
+    backend: "mcp",
+    native_scope: null,
+    auto_memory_enabled: null,
+    mcp_server: fallbackSrv,
+    mcp_server_id: fallbackSrv.id,
+  };
+}
 
 export const MEMORY_TEMPLATES: MemoryTemplatePreset[] = [
   {
@@ -57,6 +354,7 @@ export const MEMORY_TEMPLATES: MemoryTemplatePreset[] = [
       native_scope: null,
       auto_memory_enabled: null,
       mcp_server_id: null,
+      mcp_write_scope: null,
       max_entries: null,
       retention_policy: null,
       flush_on_compact: true,
@@ -84,6 +382,7 @@ export const MEMORY_TEMPLATES: MemoryTemplatePreset[] = [
       native_scope: null,
       auto_memory_enabled: null,
       mcp_server_id: null,
+      mcp_write_scope: null,
       max_entries: null,
       retention_policy: null,
       flush_on_compact: false,
@@ -110,6 +409,7 @@ export const MEMORY_TEMPLATES: MemoryTemplatePreset[] = [
       native_scope: null,
       auto_memory_enabled: null,
       mcp_server_id: null,
+      mcp_write_scope: null,
       max_entries: null,
       retention_policy: null,
       flush_on_compact: false,
@@ -120,13 +420,12 @@ export const MEMORY_TEMPLATES: MemoryTemplatePreset[] = [
   {
     templateId: "knowledge-graph-mcp",
     label: "Knowledge Graph MCP",
-    shortDesc: "MCP semantic graph · auto-adds memory-kg server",
-    requiresMemoryKgMcp: true,
+    shortDesc: "Self-contained MCP semantic graph (inline memory-kg)",
     spec: {
       id: "knowledge-graph-mcp",
       name: "Knowledge Graph Memory (MCP)",
       description:
-        "Persistent semantic entity-relation knowledge graph backed by the memory-kg MCP server.",
+        "Persistent semantic entity-relation knowledge graph backed by an embedded memory-kg MCP server.",
       backend: "mcp",
       kind: "semantic",
       lifetime: "persistent",
@@ -137,11 +436,41 @@ export const MEMORY_TEMPLATES: MemoryTemplatePreset[] = [
       native_scope: null,
       auto_memory_enabled: null,
       mcp_server_id: "memory-kg",
+      mcp_server: cloneMcpServerSpec(MEMORY_KG_MCP_PRESET),
+      mcp_write_scope: null,
       max_entries: null,
       retention_policy: null,
       flush_on_compact: false,
       flush_on_stop: false,
       auto_generate_skills: false,
+    },
+  },
+  {
+    templateId: "obsidian-vault-mcp",
+    label: "Obsidian Vault MCP",
+    shortDesc: "Self-contained Obsidian vault MCP · full reads, scoped writes",
+    spec: {
+      id: "obsidian-vault",
+      name: "Obsidian Vault Memory",
+      description:
+        "Persistent Obsidian vault memory backed by embedded MCPVault; allows full-vault search/reads while scoping writes to a dedicated folder.",
+      backend: "mcp",
+      kind: "semantic",
+      lifetime: "persistent",
+      path: null,
+      format: "markdown",
+      track_in_git: false,
+      seed_content: "",
+      native_scope: null,
+      auto_memory_enabled: null,
+      mcp_server_id: "memory-obsidian-vault",
+      mcp_server: cloneMcpServerSpec(MEMORY_OBSIDIAN_VAULT_MCP_PRESET),
+      mcp_write_scope: "AgentMemory",
+      max_entries: null,
+      retention_policy: null,
+      flush_on_compact: true,
+      flush_on_stop: true,
+      auto_generate_skills: true,
     },
   },
 ];
@@ -173,7 +502,9 @@ export function cloneMemoryStoreSpec(
     native_scope: store.native_scope ?? null,
     auto_memory_enabled:
       store.auto_memory_enabled === undefined ? null : store.auto_memory_enabled,
-    mcp_server_id: store.mcp_server_id ?? null,
+    mcp_server_id: store.mcp_server?.id ?? store.mcp_server_id ?? null,
+    mcp_server: store.mcp_server ? cloneMcpServerSpec(store.mcp_server) : null,
+    mcp_write_scope: store.mcp_write_scope ?? null,
     max_entries: store.max_entries ?? null,
     retention_policy: store.retention_policy ?? null,
     flush_on_compact: Boolean(store.flush_on_compact),
@@ -186,6 +517,9 @@ export function createDefaultMemoryStore(
   id: string,
   overrides?: Partial<MemoryStoreSpec>
 ): MemoryStoreSpec {
+  const inlineMcp = overrides?.mcp_server
+    ? cloneMcpServerSpec(overrides.mcp_server)
+    : null;
   return {
     id,
     name: overrides?.name ?? id,
@@ -199,7 +533,9 @@ export function createDefaultMemoryStore(
     seed_content: overrides?.seed_content ?? "",
     native_scope: overrides?.native_scope ?? null,
     auto_memory_enabled: overrides?.auto_memory_enabled ?? null,
-    mcp_server_id: overrides?.mcp_server_id ?? null,
+    mcp_server_id: inlineMcp?.id ?? overrides?.mcp_server_id ?? null,
+    mcp_server: inlineMcp,
+    mcp_write_scope: overrides?.mcp_write_scope ?? null,
     max_entries: overrides?.max_entries ?? null,
     retention_policy: overrides?.retention_policy ?? null,
     flush_on_compact: overrides?.flush_on_compact ?? false,
@@ -340,6 +676,144 @@ export function getAgentMemoryBinding(
   return bindings.find((b) => b.memory_id === memoryId) || null;
 }
 
+export function ensureAgentHasSharedMcp(
+  bp: AgentArchitecture,
+  agentKind: AgentKind,
+  agentId: string,
+  mcpServerId: string
+): AgentArchitecture {
+  const cleanMcpId = mcpServerId.trim();
+  if (!cleanMcpId || !(bp.mcp_servers || []).some((m) => m.id === cleanMcpId)) {
+    return bp;
+  }
+
+  if (agentKind === "orchestrator") {
+    const shared = bp.orchestrator.mcp_servers || [];
+    const embedded = bp.orchestrator.embedded_mcp_servers || [];
+    if (shared.includes(cleanMcpId) || embedded.some((em) => em.id === cleanMcpId)) {
+      return bp;
+    }
+    return {
+      ...bp,
+      orchestrator: {
+        ...bp.orchestrator,
+        mcp_servers: [...shared, cleanMcpId],
+      },
+    };
+  }
+
+  const target = (bp.subagents || []).find((sa) => sa.id === agentId);
+  if (!target) {
+    return bp;
+  }
+  const shared = target.mcp_servers || [];
+  const embedded = target.embedded_mcp_servers || [];
+  if (shared.includes(cleanMcpId) || embedded.some((em) => em.id === cleanMcpId)) {
+    return bp;
+  }
+  return {
+    ...bp,
+    subagents: bp.subagents.map((sa) =>
+      sa.id === agentId ? { ...sa, mcp_servers: [...shared, cleanMcpId] } : sa
+    ),
+  };
+}
+
+export function syncBoundAgentsBackingMcp(
+  bp: AgentArchitecture,
+  memoryId: string,
+  mcpServerId: string | null
+): AgentArchitecture {
+  const cleanMcpId = mcpServerId?.trim() || "";
+  if (!cleanMcpId || !(bp.mcp_servers || []).some((m) => m.id === cleanMcpId)) {
+    return bp;
+  }
+  let nextBp = bp;
+  for (const agent of getAgentsBoundToMemory(nextBp, memoryId)) {
+    nextBp = ensureAgentHasSharedMcp(nextBp, agent.kind, agent.id, cleanMcpId);
+  }
+  return nextBp;
+}
+
+export function syncAllAgentsMcpForServer(
+  bp: AgentArchitecture,
+  mcpServerId: string
+): AgentArchitecture {
+  const cleanMcpId = mcpServerId.trim();
+  if (!cleanMcpId || !(bp.mcp_servers || []).some((m) => m.id === cleanMcpId)) {
+    return bp;
+  }
+  const matchingSharedIds = new Set(
+    (bp.memory_stores || [])
+      .filter(
+        (s) =>
+          s.backend === "mcp" &&
+          !s.mcp_server &&
+          s.mcp_server_id?.trim() === cleanMcpId
+      )
+      .map((s) => s.id)
+  );
+
+  const agentReferencesServer = (
+    bindings: AgentMemoryBinding[] | undefined,
+    privateMemories: MemoryStoreSpec[] | undefined
+  ): boolean => {
+    const privateList = privateMemories || [];
+    const privateIds = new Set(privateList.map((pm) => pm.id));
+    const usesShared = (bindings || []).some(
+      (b) => matchingSharedIds.has(b.memory_id) && !privateIds.has(b.memory_id)
+    );
+    const usesPrivate = privateList.some(
+      (pm) =>
+        pm.backend === "mcp" &&
+        !pm.mcp_server &&
+        pm.mcp_server_id?.trim() === cleanMcpId
+    );
+    return usesShared || usesPrivate;
+  };
+
+  let nextBp = bp;
+  if (
+    agentReferencesServer(
+      nextBp.orchestrator.memory_access,
+      nextBp.orchestrator.private_memory
+    )
+  ) {
+    nextBp = ensureAgentHasSharedMcp(
+      nextBp,
+      "orchestrator",
+      nextBp.orchestrator.id,
+      cleanMcpId
+    );
+  }
+  for (const sa of nextBp.subagents || []) {
+    if (agentReferencesServer(sa.memory_access, sa.private_memory)) {
+      nextBp = ensureAgentHasSharedMcp(nextBp, "subagent", sa.id, cleanMcpId);
+    }
+  }
+  return nextBp;
+}
+
+export function updateSharedMemoryStore(
+  bp: AgentArchitecture,
+  storeId: string,
+  updater: (store: MemoryStoreSpec) => MemoryStoreSpec
+): AgentArchitecture {
+  const stores = bp.memory_stores || [];
+  const idx = stores.findIndex((m) => m.id === storeId);
+  if (idx < 0) return bp;
+  const nextStore = updater(stores[idx]);
+  const nextBp: AgentArchitecture = {
+    ...bp,
+    memory_stores: stores.map((m, i) => (i === idx ? nextStore : m)),
+  };
+  const cleanMcpId = !nextStore.mcp_server ? nextStore.mcp_server_id?.trim() || "" : "";
+  if (nextStore.backend === "mcp" && cleanMcpId) {
+    return syncBoundAgentsBackingMcp(nextBp, storeId, cleanMcpId);
+  }
+  return nextBp;
+}
+
 export function setAgentMemoryAccess(
   bp: AgentArchitecture,
   agentKind: AgentKind,
@@ -348,7 +822,7 @@ export function setAgentMemoryAccess(
   access: MemoryAccessMode | "none",
   instructions?: string
 ): AgentArchitecture {
-  return updateAgentMemoryAccessList(bp, agentKind, agentId, (curr) => {
+  let nextBp = updateAgentMemoryAccessList(bp, agentKind, agentId, (curr) => {
     const existing = curr.find((b) => b.memory_id === memoryId);
     if (access === "none") {
       return curr.filter((b) => b.memory_id !== memoryId);
@@ -364,6 +838,19 @@ export function setAgentMemoryAccess(
     }
     return [...curr, { memory_id: memoryId, access, instructions: nextInstructions }];
   });
+
+  if (access !== "none") {
+    const store =
+      getAgentPrivateMemories(nextBp, agentKind, agentId).find(
+        (pm) => pm.id === memoryId
+      ) || (nextBp.memory_stores || []).find((m) => m.id === memoryId);
+    const cleanMcpId = store && !store.mcp_server ? store.mcp_server_id?.trim() || "" : "";
+    if (store && store.backend === "mcp" && cleanMcpId) {
+      nextBp = ensureAgentHasSharedMcp(nextBp, agentKind, agentId, cleanMcpId);
+    }
+  }
+
+  return nextBp;
 }
 
 export function cycleAgentMemoryAccess(
@@ -555,6 +1042,17 @@ export function renameSharedMemoryInBlueprint(
             }
           : m
       ),
+      ...(bp.memory_flows !== undefined
+        ? {
+            memory_flows: bp.memory_flows.map((f) => ({
+              ...f,
+              source_memory_id:
+                f.source_memory_id === oldId ? candidate : f.source_memory_id,
+              target_memory_id:
+                f.target_memory_id === oldId ? candidate : f.target_memory_id,
+            })),
+          }
+        : {}),
       orchestrator: {
         ...bp.orchestrator,
         memory_access: rewriteBindings(
@@ -597,9 +1095,24 @@ export function removeSharedMemoryStore(
     return (bindings || []).filter((b) => b.memory_id !== memoryId);
   };
 
+  const remainingPrivateIds = new Set<string>();
+  for (const pm of bp.orchestrator.private_memory || []) remainingPrivateIds.add(pm.id);
+  for (const sa of bp.subagents || []) {
+    for (const pm of sa.private_memory || []) remainingPrivateIds.add(pm.id);
+  }
+
   return {
     ...bp,
     memory_stores: (bp.memory_stores || []).filter((m) => m.id !== memoryId),
+    ...(bp.memory_flows !== undefined
+      ? {
+          memory_flows: bp.memory_flows.filter(
+            (f) =>
+              remainingPrivateIds.has(memoryId) ||
+              (f.source_memory_id !== memoryId && f.target_memory_id !== memoryId)
+          ),
+        }
+      : {}),
     orchestrator: {
       ...bp.orchestrator,
       memory_access: stripBinding(
@@ -717,13 +1230,171 @@ export function upsertPrivateMemoryOnAgent(
   store: MemoryStoreSpec
 ): AgentArchitecture {
   const cleanSpec = cloneMemoryStoreSpec(store, store.id.trim());
-  return updateAgentPrivateMemoryList(bp, agentKind, agentId, (curr) => {
+  let nextBp = updateAgentPrivateMemoryList(bp, agentKind, agentId, (curr) => {
     const idx = curr.findIndex((m) => m.id === cleanSpec.id);
     if (idx >= 0) {
       return curr.map((m, i) => (i === idx ? cleanSpec : m));
     }
     return [...curr, cleanSpec];
   });
+  const cleanMcpId = !cleanSpec.mcp_server
+    ? cleanSpec.mcp_server_id?.trim() || ""
+    : "";
+  if (cleanSpec.backend === "mcp" && cleanMcpId) {
+    nextBp = ensureAgentHasSharedMcp(nextBp, agentKind, agentId, cleanMcpId);
+  }
+  return nextBp;
+}
+
+export function getUniqueMemoryFlowId(
+  bp: AgentArchitecture,
+  preferredId = "promote_memory"
+): string {
+  const taken = new Set((bp.memory_flows || []).map((f) => f.id));
+  const base = sanitizeMemorySlug(preferredId) || "memory-flow";
+  if (!taken.has(base)) return base;
+  let suffix = 2;
+  while (taken.has(`${base}-${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}-${suffix}`;
+}
+
+export function createDefaultMemoryFlow(
+  bp: AgentArchitecture,
+  sourceId: string,
+  targetId: string,
+  overrides?: Partial<MemoryFlowSpec>
+): MemoryFlowSpec {
+  const stores = bp.memory_stores || [];
+  const srcStore = stores.find((m) => m.id === sourceId);
+  const tgtStore = stores.find((m) => m.id === targetId);
+  const defaultType: MemoryFlowType =
+    overrides?.flow_type ??
+    (srcStore?.kind === "working" && tgtStore?.kind === "semantic"
+      ? "promote"
+      : "promote");
+  const defaultTrigger: MemoryFlowTrigger =
+    overrides?.trigger ??
+    (srcStore?.lifetime === "session" && tgtStore?.lifetime === "persistent"
+      ? "on_stop_or_compact"
+      : "on_stop_or_compact");
+  const defaultExecutor =
+    overrides?.executor_agent_id !== undefined
+      ? overrides.executor_agent_id
+      : (() => {
+          const boundTarget = getAgentsBoundToMemory(bp, targetId);
+          const rwSub = boundTarget.find(
+            (a) => a.kind === "subagent" && a.access === "read_write"
+          );
+          if (rwSub) return rwSub.id;
+          const rwAny = boundTarget.find((a) => a.access === "read_write");
+          if (rwAny) return rwAny.id;
+          return bp.subagents[0]?.id ?? null;
+        })();
+
+  const preferred =
+    overrides?.id || `promote-${sourceId}-to-${targetId}`;
+  return {
+    id: getUniqueMemoryFlowId(bp, preferred),
+    source_memory_id: sourceId,
+    target_memory_id: targetId,
+    flow_type: defaultType,
+    trigger: defaultTrigger,
+    executor_agent_id: defaultExecutor,
+    require_target_write_on_stop: overrides?.require_target_write_on_stop ?? false,
+    instructions:
+      overrides?.instructions ??
+      (srcStore?.lifetime === "session" && tgtStore?.lifetime === "persistent"
+        ? `Promote verified findings from ${sourceId} into ${targetId} before context compaction or session stop.`
+        : ""),
+  };
+}
+
+export function upsertMemoryFlow(
+  bp: AgentArchitecture,
+  flow: MemoryFlowSpec
+): AgentArchitecture {
+  const existing = bp.memory_flows || [];
+  const idx = existing.findIndex((f) => f.id === flow.id);
+  const nextFlows =
+    idx >= 0
+      ? existing.map((f, i) => (i === idx ? { ...flow } : f))
+      : [...existing, { ...flow }];
+  return {
+    ...bp,
+    memory_flows: nextFlows,
+  };
+}
+
+export function removeMemoryFlow(
+  bp: AgentArchitecture,
+  flowId: string
+): AgentArchitecture {
+  const nextFlows = (bp.memory_flows || []).filter((f) => f.id !== flowId);
+  return {
+    ...bp,
+    memory_flows: nextFlows,
+  };
+}
+
+export function embedLegacyMcpIntoMemoryStore(
+  bp: AgentArchitecture,
+  storeId: string
+): AgentArchitecture {
+  const store = (bp.memory_stores || []).find((m) => m.id === storeId);
+  if (!store || store.mcp_server || !store.mcp_server_id?.trim()) {
+    return bp;
+  }
+  const legacyId = store.mcp_server_id.trim();
+  const topSrv = (bp.mcp_servers || []).find((m) => m.id === legacyId);
+  if (!topSrv) return bp;
+
+  const inlineCopy = cloneMcpServerSpec(topSrv);
+  const stillReferencedBySharedStore = (bp.memory_stores || []).some(
+    (m) =>
+      m.id !== storeId &&
+      !m.mcp_server &&
+      m.mcp_server_id?.trim() === legacyId
+  );
+  const stillReferencedByPrivateStore = [
+    bp.orchestrator,
+    ...(bp.subagents || []),
+  ].some((ag) =>
+    (ag.private_memory || []).some(
+      (pm) => !pm.mcp_server && pm.mcp_server_id?.trim() === legacyId
+    )
+  );
+
+  let nextBp: AgentArchitecture = {
+    ...bp,
+    memory_stores: (bp.memory_stores || []).map((m) =>
+      m.id === storeId
+        ? { ...m, mcp_server: inlineCopy, mcp_server_id: inlineCopy.id }
+        : m
+    ),
+  };
+
+  if (!stillReferencedBySharedStore && !stillReferencedByPrivateStore) {
+    const nextLayout = { ...(nextBp.visual_layout?.nodes || {}) };
+    delete nextLayout[`mcp:${legacyId}`];
+    nextBp = {
+      ...nextBp,
+      mcp_servers: (nextBp.mcp_servers || []).filter((m) => m.id !== legacyId),
+      orchestrator: {
+        ...nextBp.orchestrator,
+        mcp_servers: (nextBp.orchestrator.mcp_servers || []).filter(
+          (id) => id !== legacyId
+        ),
+      },
+      subagents: (nextBp.subagents || []).map((sa) => ({
+        ...sa,
+        mcp_servers: (sa.mcp_servers || []).filter((id) => id !== legacyId),
+      })),
+      visual_layout: { nodes: nextLayout },
+    };
+  }
+  return nextBp;
 }
 
 export function removePrivateMemoryFromAgent(
@@ -784,32 +1455,124 @@ export function renamePrivateMemoryOnAgent(
   return { blueprint: nextBp, newId: candidate };
 }
 
-export function ensureMemoryKgMcpInBlueprint(bp: AgentArchitecture): {
+export function ensureMemoryMcpPresetInBlueprint(
+  bp: AgentArchitecture,
+  preset: MCPServerSpec
+): {
   blueprint: AgentArchitecture;
   added: boolean;
 } {
   const existing = bp.mcp_servers || [];
-  if (existing.some((m) => m.id === MEMORY_KG_MCP_PRESET.id)) {
-    return { blueprint: bp, added: false };
+  if (existing.some((m) => m.id === preset.id)) {
+    return {
+      blueprint: syncAllAgentsMcpForServer(bp, preset.id),
+      added: false,
+    };
   }
   const nextBp: AgentArchitecture = {
     ...bp,
-    mcp_servers: [...existing, { ...MEMORY_KG_MCP_PRESET, args: [...MEMORY_KG_MCP_PRESET.args], env: {}, headers: {} }],
+    mcp_servers: [
+      ...existing,
+      {
+        ...preset,
+        args: [...(preset.args || [])],
+        env: { ...(preset.env || {}) },
+        headers: { ...(preset.headers || {}) },
+      },
+    ],
   };
-  const layoutKey = getSafeMcpLayoutKey(nextBp, MEMORY_KG_MCP_PRESET.id);
+  const layoutKey = getSafeMcpLayoutKey(nextBp, preset.id);
   const pos = findIndependentMcpPositionNearAgent(nextBp, bp.orchestrator.id);
-  return {
-    added: true,
-    blueprint: {
-      ...nextBp,
-      visual_layout: {
-        nodes: {
-          ...(nextBp.visual_layout?.nodes || {}),
-          [layoutKey]: nextBp.visual_layout?.nodes?.[layoutKey] || pos,
-        },
+  const resultBp: AgentArchitecture = {
+    ...nextBp,
+    visual_layout: {
+      nodes: {
+        ...(nextBp.visual_layout?.nodes || {}),
+        [layoutKey]: nextBp.visual_layout?.nodes?.[layoutKey] || pos,
       },
     },
   };
+  return {
+    added: true,
+    blueprint: syncAllAgentsMcpForServer(resultBp, preset.id),
+  };
+}
+
+export function removeMcpServerFromBlueprint(
+  bp: AgentArchitecture,
+  mcpId: string
+): AgentArchitecture {
+  const cleanMcpId = mcpId.trim();
+  const clearMatchingMcpRef = (store: MemoryStoreSpec): MemoryStoreSpec =>
+    store.mcp_server_id?.trim() === cleanMcpId
+      ? { ...store, mcp_server_id: null }
+      : store;
+
+  const clearPrivateMemories = (
+    privateList: MemoryStoreSpec[] | undefined,
+    embeddedList: MCPServerSpec[] | undefined
+  ): MemoryStoreSpec[] | undefined => {
+    if (!privateList) return privateList;
+    const isShadowedByEmbedded = (embeddedList || []).some(
+      (em) => em.id === cleanMcpId
+    );
+    if (isShadowedByEmbedded) return privateList;
+    return privateList.map(clearMatchingMcpRef);
+  };
+
+  const nextLayout = { ...(bp.visual_layout?.nodes || {}) };
+  delete nextLayout[`mcp:${cleanMcpId}`];
+  const usedElsewhere =
+    bp.orchestrator.id === cleanMcpId ||
+    (bp.subagents || []).some((s) => s.id === cleanMcpId) ||
+    (bp.skills || []).some((sk) => sk.id === cleanMcpId) ||
+    (bp.hooks || []).some((h) => h.id === cleanMcpId) ||
+    (bp.memory_stores || []).some((m) => m.id === cleanMcpId);
+  if (!usedElsewhere) {
+    delete nextLayout[cleanMcpId];
+  }
+
+  return {
+    ...bp,
+    mcp_servers: (bp.mcp_servers || []).filter((m) => m.id !== cleanMcpId),
+    ...(bp.memory_stores !== undefined
+      ? { memory_stores: bp.memory_stores.map(clearMatchingMcpRef) }
+      : {}),
+    orchestrator: {
+      ...bp.orchestrator,
+      mcp_servers: (bp.orchestrator.mcp_servers || []).filter(
+        (m) => m !== cleanMcpId
+      ),
+      ...(bp.orchestrator.private_memory !== undefined
+        ? {
+            private_memory: clearPrivateMemories(
+              bp.orchestrator.private_memory,
+              bp.orchestrator.embedded_mcp_servers
+            ),
+          }
+        : {}),
+    },
+    subagents: (bp.subagents || []).map((sa) => ({
+      ...sa,
+      mcp_servers: (sa.mcp_servers || []).filter((m) => m !== cleanMcpId),
+      ...(sa.private_memory !== undefined
+        ? {
+            private_memory: clearPrivateMemories(
+              sa.private_memory,
+              sa.embedded_mcp_servers
+            ),
+          }
+        : {}),
+    })),
+    visual_layout: { nodes: nextLayout },
+  };
+}
+
+export function ensureMemoryKgMcpInBlueprint(bp: AgentArchitecture): {
+  blueprint: AgentArchitecture;
+  added: boolean;
+} {
+  return ensureMemoryMcpPresetInBlueprint(bp, MEMORY_KG_MCP_PRESET);
 }
 
 export interface UnresolvedMemoryReferenceResult {
@@ -826,6 +1589,11 @@ export interface UnresolvedMemoryReferenceResult {
       ownerAgentId?: string;
       storeId: string;
     }>;
+  }>;
+  invalidFlows: Array<{
+    flowId: string;
+    issue: "missing_source" | "missing_target" | "self_loop";
+    storeId: string;
   }>;
 }
 
@@ -899,6 +1667,9 @@ export function findUnresolvedMemoryReferences(
     }
     for (const pm of privateMemories || []) {
       if (pm.backend === "mcp") {
+        if (pm.mcp_server?.id?.trim()) {
+          continue;
+        }
         const mid = pm.mcp_server_id?.trim() || "";
         if (!mid || (!topMcpIds.has(mid) && !embIds.has(mid))) {
           recordMissingMcp(mid, {
@@ -933,9 +1704,43 @@ export function findUnresolvedMemoryReferences(
 
   for (const store of bp.memory_stores || []) {
     if (store.backend === "mcp") {
+      if (store.mcp_server?.id?.trim()) {
+        continue;
+      }
       const mid = store.mcp_server_id?.trim() || "";
       if (!mid || !topMcpIds.has(mid)) {
         recordMissingMcp(mid, { scope: "shared", storeId: store.id });
+      }
+    }
+  }
+
+  const allKnownStoreIds = new Set(sharedIds);
+  for (const pm of bp.orchestrator.private_memory || []) allKnownStoreIds.add(pm.id);
+  for (const sa of bp.subagents || []) {
+    for (const pm of sa.private_memory || []) allKnownStoreIds.add(pm.id);
+  }
+  const invalidFlows: UnresolvedMemoryReferenceResult["invalidFlows"] = [];
+  for (const flow of bp.memory_flows || []) {
+    if (flow.source_memory_id === flow.target_memory_id) {
+      invalidFlows.push({
+        flowId: flow.id,
+        issue: "self_loop",
+        storeId: flow.source_memory_id,
+      });
+    } else {
+      if (!allKnownStoreIds.has(flow.source_memory_id)) {
+        invalidFlows.push({
+          flowId: flow.id,
+          issue: "missing_source",
+          storeId: flow.source_memory_id,
+        });
+      }
+      if (!allKnownStoreIds.has(flow.target_memory_id)) {
+        invalidFlows.push({
+          flowId: flow.id,
+          issue: "missing_target",
+          storeId: flow.target_memory_id,
+        });
       }
     }
   }
@@ -951,12 +1756,17 @@ export function findUnresolvedMemoryReferences(
         referencingStores: data.referencingStores,
       })
     ),
+    invalidFlows,
   };
 }
 
 export function blueprintHasMemoryConfig(bp: AgentArchitecture | null | undefined): boolean {
   if (!bp) return false;
-  if ((bp.memory_stores || []).length > 0 || bp.auto_generate_memory_skills) {
+  if (
+    (bp.memory_stores || []).length > 0 ||
+    (bp.memory_flows || []).length > 0 ||
+    bp.auto_generate_memory_skills
+  ) {
     return true;
   }
   if (

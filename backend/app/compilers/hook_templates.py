@@ -12,6 +12,7 @@ from app.schemas.blueprint import (
     MemoryStoreSpec,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
+    resolve_memory_mcp_server_id,
 )
 from app.utils.unicode import json_dumps_sanitized
 
@@ -107,13 +108,16 @@ def generate_harness_eval_bundle(
         for pm in ag.private_memory:
             _register_file_store(pm, ag.id)
 
+    from app.compilers.base import resolve_compiled_mcp_registry
+
+    compiled_mcp_registry = resolve_compiled_mcp_registry(blueprint)
     agent_memories: Dict[str, Dict[str, Any]] = {}
     for ag in all_agents:
         bindings = effective_memory_bindings_for_agent(blueprint, ag.id)
         readable_paths: List[str] = []
         writable_paths: List[str] = []
         readonly_paths: List[str] = []
-        mcp_memory_stores: List[Dict[str, str]] = []
+        mcp_memory_stores: List[Dict[str, Any]] = []
         for b in bindings:
             if b.resolved_path:
                 if b.resolved_path not in readable_paths:
@@ -123,14 +127,25 @@ def generate_harness_eval_bundle(
                         writable_paths.append(b.resolved_path)
                 elif b.resolved_path not in readonly_paths:
                     readonly_paths.append(b.resolved_path)
-            if b.store.backend == "mcp" and b.store.mcp_server_id:
-                mcp_memory_stores.append(
-                    {
-                        "store_id": b.store.id,
-                        "mcp_server_id": b.store.mcp_server_id,
-                        "access": b.access,
-                    }
+            if b.store.backend == "mcp":
+                raw_mcp_id = resolve_memory_mcp_server_id(b.store)
+                compiled_mcp_id = (
+                    compiled_mcp_registry.compiled_id_for_memory_store(
+                        b.store.id,
+                        owner_agent_id=ag.id if b.is_private else None,
+                    )
+                    or raw_mcp_id
                 )
+                if compiled_mcp_id or raw_mcp_id:
+                    entry: Dict[str, Any] = {
+                        "store_id": b.store.id,
+                        "mcp_server_id": compiled_mcp_id or raw_mcp_id,
+                        "access": b.access,
+                        "mcp_write_scope": b.store.mcp_write_scope,
+                    }
+                    if raw_mcp_id and compiled_mcp_id and raw_mcp_id != compiled_mcp_id:
+                        entry["raw_mcp_server_id"] = raw_mcp_id
+                    mcp_memory_stores.append(entry)
         agent_memories[ag.id] = {
             "native_memory_scope": ag.native_memory_scope,
             "memory_access": [b.model_dump(mode="json") for b in ag.memory_access],
@@ -164,6 +179,7 @@ def generate_harness_eval_bundle(
         "edges": [e.model_dump() for e in blueprint.workflow_handoff_edges()],
         "hooks": [h.model_dump() for h in blueprint.hooks],
         "memory_stores": [m.model_dump(mode="json") for m in blueprint.memory_stores],
+        "memory_flows": [f.model_dump(mode="json") for f in blueprint.memory_flows],
         "memory_store_paths": shared_store_paths,
         "memory_path_to_id": memory_path_to_id,
         "all_memory_paths": all_memory_paths,
@@ -185,6 +201,7 @@ def generate_harness_eval_bundle(
         "debate_rounds": 0,
         "last_gate_passed": None,
         "escalated": False,
+        "written_memory_store_ids": [],
         "root_conversation_id": None,
         "conversation_agents": {},
         "pending_subagents": [],
@@ -235,7 +252,25 @@ READ_TOOL_PATTERNS = re.compile(
 )
 SHELL_TOOL_PATTERNS = re.compile(r"^(Bash|run_command|shell|terminal|exec)$", re.IGNORECASE)
 SUBAGENT_TOOL_PATTERNS = re.compile(r"^(Task|Agent|invoke_subagent|subagent|dispatch_agent)$", re.IGNORECASE)
-MCP_WRITE_TOOL_HINTS = ("save", "write", "add", "create", "upsert", "update", "delete", "remove", "store", "remember", "append", "set")
+MCP_WRITE_VERBS = frozenset({
+    "save", "write", "add", "create", "upsert", "update", "delete", "remove",
+    "store", "remember", "append", "set", "patch", "put", "edit", "replace",
+    "move", "rename", "modify", "insert", "overwrite",
+})
+MCP_READ_PREFIX_VERBS = frozenset({
+    "get", "read", "list", "search", "find", "fetch", "show", "view",
+    "query", "lookup", "check", "inspect",
+})
+_MCP_TARGET_PATH_KEYS = (
+    "path", "filepath", "filePath", "file_path", "filename", "fileName",
+    "note_path", "notePath", "target_path", "targetPath",
+    "file", "note",
+    "source", "source_path", "sourcePath", "old_path", "oldPath",
+    "from", "from_path", "fromPath",
+    "destination", "destination_path", "destinationPath", "new_path", "newPath",
+    "dest", "dest_path", "destPath", "to", "to_path", "toPath",
+)
+_MCP_TARGET_LIST_KEYS = ("paths", "files")
 _SURROGATE_RE = re.compile(r"[\\ud800-\\udfff]")
 _CONV_CONTEXT: dict = {"conversation_id": "", "root_conversation_id": None}
 
@@ -496,6 +531,119 @@ def _mcp_server_matches(server_lower: str, srv: str, arch_id_lower: str) -> bool
     return False
 
 
+def _is_mcp_write_action(raw_action: str) -> bool:
+    """Classify an MCP action name as a write operation via camelCase + delimiter tokenization."""
+    if not raw_action:
+        return False
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\\1_\\2", str(raw_action))
+    tokens = re.findall(r"[a-z0-9]+", spaced.lower())
+    if not tokens:
+        return False
+    if tokens[0] in MCP_READ_PREFIX_VERBS or (
+        len(tokens) >= 2
+        and tokens[0] in ("obsidian", "vault", "note", "notes", "file", "files", "memory", "kg")
+        and tokens[1] in MCP_READ_PREFIX_VERBS
+    ):
+        return False
+    return any(tok in MCP_WRITE_VERBS for tok in tokens)
+
+
+def _extract_mcp_target_paths(mcp_args: dict) -> list[str]:
+    """Extract all single-target, source/destination, and batch target paths from MCP tool arguments."""
+    if not isinstance(mcp_args, dict):
+        return []
+    targets: list[str] = []
+    for key in _MCP_TARGET_PATH_KEYS:
+        if key in mcp_args:
+            val = mcp_args.get(key)
+            if isinstance(val, str):
+                stripped = val.strip()
+                targets.append(stripped)
+    for list_key in _MCP_TARGET_LIST_KEYS:
+        raw_list = mcp_args.get(list_key)
+        if isinstance(raw_list, list):
+            for elem in raw_list:
+                if isinstance(elem, str):
+                    targets.append(elem.strip())
+                elif isinstance(elem, dict):
+                    targets.extend(_extract_mcp_target_paths(elem))
+    return targets
+
+
+def _path_within_scope(raw_path: str, scope: str) -> bool:
+    """Check whether raw_path is safely contained inside relative folder scope (fail-closed)."""
+    if not isinstance(raw_path, str) or not isinstance(scope, str):
+        return False
+    if "\\x00" in raw_path or "\\x00" in scope:
+        return False
+    p = raw_path.replace("\\\\", "/").strip()
+    s = scope.replace("\\\\", "/").strip()
+    if not p or not s:
+        return False
+    if p.startswith("//") or p.startswith("~") or re.match(r"^[A-Za-z]:", p):
+        return False
+    if s.startswith("//") or s.startswith("~") or re.match(r"^[A-Za-z]:", s):
+        return False
+    if p.startswith("/"):
+        p = p[1:]
+    if s.startswith("/"):
+        s = s[1:]
+    while p.startswith("./"):
+        p = p[2:]
+    while s.startswith("./"):
+        s = s[2:]
+    if not p or p.startswith("~") or re.match(r"^[A-Za-z]:", p):
+        return False
+    if not s or s.startswith("~") or re.match(r"^[A-Za-z]:", s):
+        return False
+    p_parts = p.split("/")
+    s_parts = s.split("/")
+    if any(seg == ".." or ":" in seg for seg in p_parts):
+        return False
+    if any(seg == ".." or ":" in seg for seg in s_parts):
+        return False
+    norm_p = "/".join(seg for seg in p_parts if seg and seg != ".")
+    norm_s = "/".join(seg for seg in s_parts if seg and seg != ".")
+    if not norm_p or not norm_s:
+        return False
+    np_low = norm_p.lower()
+    ns_low = norm_s.lower()
+    return np_low == ns_low or np_low.startswith(ns_low + "/")
+
+
+def _unwrap_mcp_arguments(ti: dict) -> dict:
+    """Unwrap Antigravity call_mcp_tool Arguments/arguments (dict or JSON string)."""
+    if not isinstance(ti, dict):
+        return {}
+    if "Arguments" in ti or "arguments" in ti:
+        raw_args = ti.get("Arguments") if ti.get("Arguments") is not None else ti.get("arguments")
+        if isinstance(raw_args, dict):
+            return raw_args
+        if isinstance(raw_args, str):
+            stripped = raw_args.strip()
+            if not stripped:
+                return {}
+            try:
+                parsed = json.loads(stripped)
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+        return {}
+    return {k: v for k, v in ti.items() if k not in ("ServerName", "server_name", "ToolName", "tool_name")}
+
+
+def _item_mcp_server_ids(item: dict) -> list[str]:
+    """Return lowercased candidate MCP server IDs for a memory store dict (inline or legacy)."""
+    out: list[str] = []
+    inline = item.get("mcp_server")
+    inline_id = inline.get("id") if isinstance(inline, dict) else None
+    for cand in (item.get("mcp_server_id"), inline_id, item.get("raw_mcp_server_id")):
+        val = str(cand or "").strip().lower()
+        if val and val not in out:
+            out.append(val)
+    return out
+
+
 def _detect_memory_mcp(
     tool_name: str,
     agent_mem: dict,
@@ -504,41 +652,73 @@ def _detect_memory_mcp(
     arch_id: str | None = None,
 ) -> dict | None:
     """Detect whether an MCP tool invocation targets a configured MCP-backed memory store."""
-    t_lower = (tool_name or "").strip().lower()
+    raw_tool = (tool_name or "").strip()
+    t_lower = raw_tool.lower()
     arch_id_lower = (arch_id or "").strip().lower()
+    ti = tool_input if isinstance(tool_input, dict) else {}
     server_lower = ""
-    action_lower = ""
+    raw_action = ""
+    mcp_args: dict = ti
 
-    if t_lower == "call_mcp_tool":
-        ti = tool_input if isinstance(tool_input, dict) else {}
-        server_lower = str(ti.get("ServerName") or ti.get("server_name") or "").strip().lower()
-        action_lower = str(ti.get("ToolName") or ti.get("tool_name") or "").strip().lower()
-        if not server_lower:
-            return None
-    elif t_lower.startswith("mcp__"):
-        rest = t_lower[5:]
-        if "__" not in rest:
-            return None
-        server_lower, action_lower = rest.rsplit("__", 1)
-    else:
-        return None
-
-    is_write = any(h in action_lower for h in MCP_WRITE_TOOL_HINTS)
     candidate_groups = [
         (agent_mem.get("mcp_memory_stores", []) or [], "store_id", False),
         (shared_stores or [], "id", True),
     ]
+
+    if t_lower == "call_mcp_tool":
+        server_lower = str(ti.get("ServerName") or ti.get("server_name") or "").strip().lower()
+        raw_action = str(ti.get("ToolName") or ti.get("tool_name") or "").strip()
+        mcp_args = _unwrap_mcp_arguments(ti)
+        if not server_lower:
+            return None
+    elif t_lower.startswith("mcp__"):
+        rest = raw_tool[5:]
+        if "__" not in rest:
+            return None
+        raw_server, raw_action = rest.rsplit("__", 1)
+        server_lower = raw_server.lower()
+    else:
+        # Support OpenCode <srv>_<act>, <srv>-<act>, and <srv>:<act> MCP tool names
+        known_servers: list[str] = []
+        for entries, _, require_mcp_backend in candidate_groups:
+            for item in entries:
+                if require_mcp_backend and item.get("backend") != "mcp":
+                    continue
+                for srv in _item_mcp_server_ids(item):
+                    if srv not in known_servers:
+                        known_servers.append(srv)
+        known_servers.sort(key=len, reverse=True)
+        for srv in known_servers:
+            prefixes = [f"{srv}_", f"{srv}-", f"{srv}:"]
+            if arch_id_lower:
+                for sep in ("_", "-", ":"):
+                    prefixes.append(f"{arch_id_lower}_{srv}{sep}")
+                    prefixes.append(f"{arch_id_lower}-{srv}{sep}")
+            for pref in prefixes:
+                if t_lower.startswith(pref) and len(raw_tool) > len(pref):
+                    server_lower = srv
+                    raw_action = raw_tool[len(pref):]
+                    break
+            if server_lower:
+                break
+        if not server_lower:
+            return None
+
+    is_write = _is_mcp_write_action(raw_action)
     for entries, id_key, require_mcp_backend in candidate_groups:
         for item in entries:
             if require_mcp_backend and item.get("backend") != "mcp":
                 continue
-            srv = str(item.get("mcp_server_id") or "").strip().lower()
-            if _mcp_server_matches(server_lower, srv, arch_id_lower):
+            inline = item.get("mcp_server")
+            eff_mcp_id = item.get("mcp_server_id") or (inline.get("id") if isinstance(inline, dict) else None)
+            if any(_mcp_server_matches(server_lower, srv, arch_id_lower) for srv in _item_mcp_server_ids(item)):
                 return {
                     "store_id": item.get(id_key),
-                    "mcp_server_id": item.get("mcp_server_id"),
+                    "mcp_server_id": eff_mcp_id,
                     "access": item.get("access", "read_write") if not require_mcp_backend else "read_write",
+                    "mcp_write_scope": item.get("mcp_write_scope"),
                     "is_write": is_write,
+                    "mcp_args": mcp_args,
                 }
     return None
 
@@ -677,6 +857,7 @@ def main() -> int:
             "debate_rounds": 0,
             "last_gate_passed": None,
             "escalated": False,
+            "written_memory_store_ids": [],
             "root_conversation_id": None,
             "conversation_agents": {},
             "pending_subagents": [],
@@ -690,6 +871,7 @@ def main() -> int:
     state.setdefault("debate_rounds", 0)
     state.setdefault("last_gate_passed", None)
     state.setdefault("escalated", False)
+    state.setdefault("written_memory_store_ids", [])
     state.setdefault("root_conversation_id", None)
     state.setdefault("conversation_agents", {})
     state.setdefault("pending_subagents", [])
@@ -792,6 +974,7 @@ def main() -> int:
                 state["last_gate_passed"] = None
                 state["escalated"] = False
                 state["stop_warned"] = False
+                state["written_memory_store_ids"] = []
                 state["root_conversation_id"] = conv_id
                 conv_agents = {conv_id: orch_id}
                 state["conversation_agents"] = conv_agents
@@ -868,18 +1051,46 @@ def main() -> int:
             if s.get("flush_on_compact"):
                 sid = s.get("id")
                 flush_store_ids.append(sid)
-                spath = config.get("memory_store_paths", {}).get(sid) or s.get("path") or sid
+                s_mcp_id = (s.get("mcp_server") or {}).get("id") or s.get("mcp_server_id")
+                if s.get("backend") == "mcp" and s_mcp_id:
+                    spath = f"MCP:{s_mcp_id}"
+                    if s.get("mcp_write_scope"):
+                        spath += f" ({s.get('mcp_write_scope')}/)"
+                else:
+                    spath = config.get("memory_store_paths", {}).get(sid) or s.get("path") or sid
                 flush_stores.append(f"{sid} ({spath})")
         for ag_id, amem in (config.get("agent_memories", {}) or {}).items():
             for pm in amem.get("private_memory", []) or []:
                 if pm.get("flush_on_compact"):
                     pid = f"{ag_id}.{pm.get('id')}"
                     flush_store_ids.append(pid)
-                    flush_stores.append(pid)
+                    pm_mcp_id = (pm.get("mcp_server") or {}).get("id") or pm.get("mcp_server_id")
+                    if pm.get("backend") == "mcp" and pm_mcp_id:
+                        pscope = f" ({pm.get('mcp_write_scope')}/)" if pm.get("mcp_write_scope") else ""
+                        flush_stores.append(f"{pid} (MCP:{pm_mcp_id}{pscope})")
+                    else:
+                        flush_stores.append(pid)
+        active_compact_flows = [
+            f
+            for f in (config.get("memory_flows") or [])
+            if f.get("trigger") in ("on_compact", "on_stop_or_compact")
+        ]
+        flow_notes = []
+        for f in active_compact_flows:
+            src = f.get("source_memory_id")
+            tgt = f.get("target_memory_id")
+            ftype = f.get("flow_type", "promote")
+            exec_ag = f.get("executor_agent_id")
+            instr = str(f.get("instructions") or "").strip()
+            note = f"{src} -> {tgt} ({ftype}" + (f", by {exec_ag}" if exec_ag else "") + ")"
+            if instr:
+                note += f": {instr}"
+            flow_notes.append(note)
         flush_list_str = ", ".join(flush_stores) if flush_stores else "authorized writable memory stores"
+        flow_suffix = f" Active memory flows: {'; '.join(flow_notes)}." if flow_notes else ""
         compact_msg = (
             f"[HarnessForge PreCompact] Context reached {compaction_pct}% compaction threshold. "
-            f"Flush unsaved durable decisions and state to: {flush_list_str}."
+            f"Flush unsaved durable decisions and state to: {flush_list_str}.{flow_suffix}"
         )
         emit_telemetry(
             config,
@@ -1119,31 +1330,61 @@ def main() -> int:
         mcp_mem = _detect_memory_mcp(
             tool_name,
             agent_mem,
+            config.get("memory_stores", []),
             tool_input=tool_input,
             arch_id=config.get("architecture_id"),
         )
-        if mcp_mem and mcp_mem.get("is_write") and mcp_mem.get("access") == "read":
-            msg = (
-                f"[HarnessForge Memory Guard] Agent `{active_agent}` has read-only access to "
-                f"MCP memory store `{mcp_mem.get('store_id')}` and cannot invoke `{tool_name}`."
-            )
-            return _block_violation(
-                config,
-                state,
-                is_antigravity,
-                "PreToolUse",
-                active_agent,
-                tool_name,
-                tool_input,
-                elapsed_ms,
-                msg,
-                extra_fields={
-                    "metadata": {
-                        "memory_write_blocked": True,
-                        "memory_store_id": mcp_mem.get("store_id"),
-                    }
-                },
-            )
+        if mcp_mem and mcp_mem.get("is_write"):
+            if mcp_mem.get("access") == "read":
+                msg = (
+                    f"[HarnessForge Memory Guard] Agent `{active_agent}` has read-only access to "
+                    f"MCP memory store `{mcp_mem.get('store_id')}` and cannot invoke `{tool_name}`."
+                )
+                return _block_violation(
+                    config,
+                    state,
+                    is_antigravity,
+                    "PreToolUse",
+                    active_agent,
+                    tool_name,
+                    tool_input,
+                    elapsed_ms,
+                    msg,
+                    extra_fields={
+                        "metadata": {
+                            "memory_write_blocked": True,
+                            "memory_store_id": mcp_mem.get("store_id"),
+                        }
+                    },
+                )
+            write_scope = mcp_mem.get("mcp_write_scope")
+            if write_scope:
+                mcp_targets = _extract_mcp_target_paths(mcp_mem.get("mcp_args") or {})
+                if not mcp_targets or any(not _path_within_scope(tp, write_scope) for tp in mcp_targets):
+                    msg = (
+                        f"[HarnessForge Memory Scope Guard] MCP write to store `{mcp_mem.get('store_id')}` "
+                        f"via `{tool_name}` must target explicit path(s) inside `{write_scope}/` "
+                        "(pathless active-file writes and out-of-scope paths are blocked)."
+                    )
+                    return _block_violation(
+                        config,
+                        state,
+                        is_antigravity,
+                        "PreToolUse",
+                        active_agent,
+                        tool_name,
+                        tool_input,
+                        elapsed_ms,
+                        msg,
+                        extra_fields={
+                            "metadata": {
+                                "memory_write_blocked": True,
+                                "memory_store_id": mcp_mem.get("store_id"),
+                                "mcp_write_scope": write_scope,
+                            }
+                        },
+                    )
+            is_authorized_memory_write = True
 
         # 2. Allow explicit read_write memory paths even when agent allow_write=False on regular code
         if is_write_tool and matched_rw:
@@ -1358,6 +1599,57 @@ def main() -> int:
                             sys.stderr.write(msg + "\\n")
                             return 2
 
+            # 4. Memory-to-Memory Flow Stop enforcement
+            written_mem_ids = {str(x) for x in (state.get("written_memory_store_ids") or []) if x}
+            for mflow in (config.get("memory_flows") or []):
+                if mflow.get("trigger") not in ("on_stop", "on_stop_or_compact"):
+                    continue
+                if not mflow.get("require_target_write_on_stop"):
+                    continue
+                tgt_id = str(mflow.get("target_memory_id") or "").strip()
+                if not tgt_id or tgt_id in written_mem_ids:
+                    continue
+                src_id = str(mflow.get("source_memory_id") or "").strip()
+                ftype = str(mflow.get("flow_type") or "promote").strip()
+                exec_ag = str(mflow.get("executor_agent_id") or "").strip()
+                instr = str(mflow.get("instructions") or "").strip()
+                exec_note = f" (assigned to `{exec_ag}`)" if exec_ag else ""
+                instr_note = f" Instructions: {instr}" if instr else ""
+                msg = (
+                    f"[HarnessForge Memory Flow Guard] Cannot complete session before "
+                    f"Memory Flow `{src_id} -> {tgt_id}` ({ftype}) writes to `{tgt_id}`{exec_note}.{instr_note}"
+                )
+                return _block_violation(
+                    config,
+                    state,
+                    is_antigravity,
+                    "Stop",
+                    orch_id,
+                    "Stop",
+                    {
+                        "memory_flow_id": mflow.get("id"),
+                        "source_memory_id": src_id,
+                        "target_memory_id": tgt_id,
+                    },
+                    elapsed_ms,
+                    msg,
+                )
+
+        written_mem_ids = {str(x) for x in (state.get("written_memory_store_ids") or []) if x}
+        stop_flow_reminders = []
+        for mflow in (config.get("memory_flows") or []):
+            if mflow.get("trigger") not in ("on_stop", "on_stop_or_compact"):
+                continue
+            tgt_id = str(mflow.get("target_memory_id") or "").strip()
+            if not tgt_id or tgt_id in written_mem_ids:
+                continue
+            src_id = str(mflow.get("source_memory_id") or "").strip()
+            ftype = str(mflow.get("flow_type") or "promote").strip()
+            stop_flow_reminders.append(f"{src_id} -> {tgt_id} ({ftype})")
+        stop_msg = "Harness session completed"
+        if stop_flow_reminders:
+            stop_msg += " | Memory flow reminders (unwritten targets): " + "; ".join(stop_flow_reminders)
+
         emit_telemetry(
             config,
             {
@@ -1368,7 +1660,7 @@ def main() -> int:
                 "agent_id": orch_id,
                 "status": "ok",
                 "duration_ms": elapsed_ms,
-                "message": "Harness session completed",
+                "message": stop_msg,
             },
         )
         print_hook_stdout(is_antigravity, "Stop", decision="allow")
@@ -1435,6 +1727,15 @@ def main() -> int:
                 if mcp_mem:
                     mem_key = "memory_write" if mcp_mem.get("is_write") else "memory_read"
                     mem_meta = {mem_key: True, "memory_store_id": mcp_mem.get("store_id")}
+                    mcp_targets = _extract_mcp_target_paths(mcp_mem.get("mcp_args") or {})
+                    if mcp_targets:
+                        mem_meta["memory_path"] = mcp_targets[0]
+            if mem_meta.get("memory_write") and mem_meta.get("memory_store_id"):
+                written_sid = str(mem_meta.get("memory_store_id") or "").strip()
+                written_list = state.setdefault("written_memory_store_ids", [])
+                if written_sid and written_sid not in written_list:
+                    written_list.append(written_sid)
+                    save_json(STATE_PATH, state)
 
         ev_payload = {
             "run_id": config.get("run_id", "preview-run"),

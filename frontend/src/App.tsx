@@ -132,6 +132,7 @@ export default function App() {
   const [selectedBlueprint, setSelectedBlueprint] = useState<AgentArchitecture | null>(null);
   const [rawYaml, setRawYaml] = useState<string>("");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedMemoryFlowId, setSelectedMemoryFlowId] = useState<string | null>(null);
   const [focusedAgentMcpId, setFocusedAgentMcpId] = useState<string | null>(null);
   const [mcpCatalog, setMcpCatalog] = useState<MCPCatalogItem[]>([]);
   const [showCreateAgentModal, setShowCreateAgentModal] = useState<boolean>(false);
@@ -222,13 +223,27 @@ export default function App() {
 
   const handleSelectCanvasNode = useCallback((key: string) => {
     setFocusedAgentMcpId(null);
+    setSelectedMemoryFlowId(null);
     setSelectedNodeId(key);
   }, []);
 
   const handleSelectAgentMcp = useCallback(
     (agentCanvasKey: string, mcpId: string) => {
+      setSelectedMemoryFlowId(null);
       setSelectedNodeId(agentCanvasKey);
       setFocusedAgentMcpId(mcpId);
+      openStudioRightPanel("inspector");
+    },
+    [openStudioRightPanel]
+  );
+
+  const handleSelectMemoryFlow = useCallback(
+    (flowId: string, sourceMemoryId: string) => {
+      setFocusedAgentMcpId(null);
+      setSelectedMemoryFlowId(flowId);
+      if (sourceMemoryId) {
+        setSelectedNodeId(makeCanvasNodeKey("memory", sourceMemoryId));
+      }
       openStudioRightPanel("inspector");
     },
     [openStudioRightPanel]
@@ -513,6 +528,7 @@ export default function App() {
         const full = await api.getBlueprint(defaultBp.metadata.id);
         setSelectedBlueprint(full.blueprint);
         setRawYaml(full.raw_yaml);
+        setSelectedMemoryFlowId(null);
         setSelectedNodeId(makeCanvasNodeKey("orchestrator", full.blueprint.orchestrator.id));
       }
       if (tks.length > 0) {
@@ -755,6 +771,7 @@ export default function App() {
       setSelectedBlueprint(res.blueprint);
       setRawYaml(res.raw_yaml);
       setFocusedAgentMcpId(null);
+      setSelectedMemoryFlowId(null);
       setSelectedNodeId(makeCanvasNodeKey("orchestrator", res.blueprint.orchestrator.id));
       setSaveStatus("saved");
     } catch (err: unknown) {
@@ -1414,6 +1431,9 @@ export default function App() {
         ? (selectedBlueprint.mcp_servers || []).find((m) => m.id === parsedSelection.id)
         : undefined
     : undefined;
+  const activeSelectedMemoryFlow = selectedBlueprint && selectedMemoryFlowId
+    ? (selectedBlueprint.memory_flows || []).find((f) => f.id === selectedMemoryFlowId)
+    : undefined;
   const selectedMemoryStore = selectedBlueprint
     ? parsedSelection?.kind === "memory"
       ? (selectedBlueprint.memory_stores || []).find((m) => m.id === parsedSelection.id)
@@ -1424,10 +1444,15 @@ export default function App() {
           !selectedHook &&
           !selectedMcpServer
         ? (selectedBlueprint.memory_stores || []).find((m) => m.id === parsedSelection.id)
-        : undefined
+        : activeSelectedMemoryFlow
+          ? (selectedBlueprint.memory_stores || []).find(
+              (m) => m.id === activeSelectedMemoryFlow.source_memory_id
+            )
+          : undefined
     : undefined;
   const isOrchestratorSelected = Boolean(
     selectedBlueprint &&
+      !activeSelectedMemoryFlow &&
       (!selectedNodeId ||
         parsedSelection?.kind === "orchestrator" ||
         (parsedSelection?.kind === null &&
@@ -2705,8 +2730,10 @@ export default function App() {
                   harnessModels={harnessModels}
                   activeAgentId={activeAgentNode}
                   selectedNodeId={selectedNodeId}
+                  selectedMemoryFlowId={selectedMemoryFlowId}
                   onSelectNode={handleSelectCanvasNode}
                   onSelectAgentMcp={handleSelectAgentMcp}
+                  onSelectMemoryFlow={handleSelectMemoryFlow}
                   onUpdateBlueprint={handleCanvasBlueprintChange}
                 />
               </div>
@@ -4327,7 +4354,7 @@ export default function App() {
                             Shared Memory Store: {selectedMemoryStore.id}
                           </span>
                           <p className="text-[10px] text-slate-400 mt-0.5">
-                            Click Rose canvas edges to toggle R ↔ RW, or configure access below.
+                            Click Rose canvas edges to toggle R ↔ RW, drag Memory → Memory to add a Flow, or edit below.
                           </p>
                         </div>
                         <button
@@ -4343,6 +4370,7 @@ export default function App() {
                         store={selectedMemoryStore}
                         blueprint={selectedBlueprint}
                         alwaysExpanded={true}
+                        selectedMemoryFlowId={selectedMemoryFlowId}
                         onUpdateBlueprint={handleCanvasBlueprintChange}
                         onRenamedMemoryId={(_, newId) =>
                           setSelectedNodeId(makeCanvasNodeKey("memory", newId))

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownLeft,
+  ArrowRight,
   ChevronDown,
   ChevronRight,
   Database,
@@ -13,8 +14,10 @@ import {
 import type {
   AgentArchitecture,
   MCPServerSpec,
-  MemoryBackend,
   MemoryFileFormat,
+  MemoryFlowSpec,
+  MemoryFlowTrigger,
+  MemoryFlowType,
   MemoryKind,
   MemoryLifetime,
   MemoryStoreSpec,
@@ -22,21 +25,36 @@ import type {
 } from "../types";
 import {
   MEMORY_KG_MCP_PRESET,
+  MEMORY_OBSIDIAN_REST_MCP_PRESET,
+  MEMORY_OBSIDIAN_VAULT_MCP_PRESET,
+  MEMORY_STORAGE_TYPE_OPTIONS,
   MEMORY_TEMPLATES,
+  type MemoryStorageTypeId,
   type MemoryTemplatePreset,
+  applyMemoryStorageType,
+  cloneMcpServerSpec,
   cloneMemoryStoreSpec,
+  createDefaultMemoryFlow,
   createDefaultMemoryStore,
   defaultResolvedMemoryPath,
   demoteSharedMemoryToPrivate,
-  ensureMemoryKgMcpInBlueprint,
+  detectMemoryStorageType,
+  embedLegacyMcpIntoMemoryStore,
+  ensureMemoryMcpPresetInBlueprint,
   findSharedMemoryPosition,
   findUnresolvedMemoryReferences,
   getAgentMemoryBinding,
   getAgentsBoundToMemory,
+  getEffectiveMemoryMcpId,
+  getMemoryStorageBadgeLabel,
   getUniqueMemoryId,
+  removeMemoryFlow,
   removeSharedMemoryStore,
   renameSharedMemoryInBlueprint,
   setAgentMemoryAccess,
+  syncAllAgentsMcpForServer,
+  updateSharedMemoryStore,
+  upsertMemoryFlow,
 } from "../utils/memoryScope";
 import { findIndependentMcpPositionNearAgent, getSafeMcpLayoutKey, type AgentKind } from "../utils/mcpScope";
 
@@ -49,6 +67,8 @@ export interface MemoryStoreFieldsEditorProps {
   onChangeStore: (updater: (curr: MemoryStoreSpec) => MemoryStoreSpec) => void;
   onRenameStoreId: (oldId: string, rawNewId: string) => { newId: string; error?: string };
   onEnsureMemoryKgMcp?: () => void;
+  onEnsureMemoryMcpPreset?: (preset: MCPServerSpec) => void;
+  onEmbedLegacyMcp?: () => void;
   onNotify?: (text: string, type?: "ok" | "err") => void;
 }
 
@@ -61,26 +81,11 @@ export const MemoryStoreFieldsEditor: React.FC<MemoryStoreFieldsEditorProps> = (
   onChangeStore,
   onRenameStoreId,
   onEnsureMemoryKgMcp,
+  onEnsureMemoryMcpPreset,
+  onEmbedLegacyMcp,
   onNotify,
 }) => {
   const sharedMcps = blueprint.mcp_servers || [];
-  const embeddedMcpsByAgent = useMemo(() => {
-    const entries: Array<{ agentId: string; server: MCPServerSpec }> = [];
-    for (const srv of blueprint.orchestrator.embedded_mcp_servers || []) {
-      entries.push({ agentId: blueprint.orchestrator.id, server: srv });
-    }
-    for (const sa of blueprint.subagents || []) {
-      for (const srv of sa.embedded_mcp_servers || []) {
-        entries.push({ agentId: sa.id, server: srv });
-      }
-    }
-    if (scope === "private" && ownerAgentId) {
-      entries.sort((a, b) =>
-        a.agentId === ownerAgentId ? -1 : b.agentId === ownerAgentId ? 1 : 0
-      );
-    }
-    return entries;
-  }, [blueprint, scope, ownerAgentId]);
 
   const ownerEmbeddedMcps = useMemo(() => {
     if (scope !== "private" || !ownerAgentId) return [];
@@ -93,12 +98,72 @@ export const MemoryStoreFieldsEditor: React.FC<MemoryStoreFieldsEditorProps> = (
     );
   }, [blueprint, scope, ownerAgentKind, ownerAgentId]);
 
+  const storageType = detectMemoryStorageType(store);
+  const selectedStorageOpt = MEMORY_STORAGE_TYPE_OPTIONS.find(
+    (opt) => opt.id === storageType
+  );
+  const [showAdvancedMcp, setShowAdvancedMcp] = useState(
+    () => storageType === "mcp_custom"
+  );
+
+  useEffect(() => {
+    if (storageType === "mcp_custom") {
+      setShowAdvancedMcp(true);
+    }
+  }, [storageType]);
+
   const hasMemoryKg = sharedMcps.some((m) => m.id === MEMORY_KG_MCP_PRESET.id);
+  const hasObsidianVault = sharedMcps.some(
+    (m) => m.id === MEMORY_OBSIDIAN_VAULT_MCP_PRESET.id
+  );
+  const hasObsidianRest = sharedMcps.some(
+    (m) => m.id === MEMORY_OBSIDIAN_REST_MCP_PRESET.id
+  );
+  const triggerEnsurePreset = (preset: MCPServerSpec) => {
+    if (onEnsureMemoryMcpPreset) {
+      onEnsureMemoryMcpPreset(preset);
+    } else if (preset.id === MEMORY_KG_MCP_PRESET.id && onEnsureMemoryKgMcp) {
+      onEnsureMemoryKgMcp();
+    }
+  };
   const currentMcpId = store.mcp_server_id?.trim() || "";
   const isSelectedMcpResolved =
-    Boolean(currentMcpId) &&
-    (sharedMcps.some((m) => m.id === currentMcpId) ||
-      (scope === "private" && ownerEmbeddedMcps.some((m) => m.id === currentMcpId)));
+    Boolean(store.mcp_server?.id?.trim()) ||
+    (Boolean(currentMcpId) &&
+      (sharedMcps.some((m) => m.id === currentMcpId) ||
+        (scope === "private" &&
+          ownerEmbeddedMcps.some((m) => m.id === currentMcpId))));
+  const canEmbedFromTop =
+    Boolean(!store.mcp_server && currentMcpId) &&
+    sharedMcps.some((m) => m.id === currentMcpId) &&
+    Boolean(onEmbedLegacyMcp);
+
+  const updateInlineMcp = (
+    updater: (currSrv: MCPServerSpec) => MCPServerSpec
+  ) => {
+    onChangeStore((m) => {
+      const base: MCPServerSpec = m.mcp_server
+        ? cloneMcpServerSpec(m.mcp_server)
+        : {
+            id: m.mcp_server_id?.trim() || `${m.id || "memory"}-mcp`,
+            description: m.description || "",
+            transport: "stdio",
+            command: "npx",
+            args: [],
+            cwd: null,
+            url: null,
+            headers: {},
+            env: {},
+          };
+      const nextSrv = updater(base);
+      return {
+        ...m,
+        backend: "mcp",
+        mcp_server: nextSrv,
+        mcp_server_id: nextSrv.id,
+      };
+    });
+  };
 
   const resolvedDefaultPath = defaultResolvedMemoryPath(
     { ...store, path: null },
@@ -174,72 +239,71 @@ export const MemoryStoreFieldsEditor: React.FC<MemoryStoreFieldsEditorProps> = (
         />
       </div>
 
-      {/* Backend, Kind, Lifetime */}
-      <div className="grid grid-cols-3 gap-2">
+      {/* Unified Storage / Memory Type, Kind & Lifetime */}
+      <div className="space-y-2">
         <div>
           <label className="block text-[10px] text-slate-400 mb-0.5">
-            Backend
+            Storage / Memory Type
           </label>
           <select
-            value={store.backend}
+            value={storageType}
             onChange={(e) => {
-              const nextBackend = e.target.value as MemoryBackend;
-              onChangeStore((m) => ({
-                ...m,
-                backend: nextBackend,
-                mcp_server_id:
-                  nextBackend === "mcp"
-                    ? m.mcp_server_id ||
-                      sharedMcps.find((s) => s.id === "memory-kg")?.id ||
-                      sharedMcps[0]?.id ||
-                      null
-                    : m.mcp_server_id ?? null,
-              }));
+              const nextType = e.target.value as MemoryStorageTypeId;
+              onChangeStore((m) => applyMemoryStorageType(m, nextType));
             }}
-            className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-rose-200 focus:outline-none focus:border-rose-500"
+            className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-[11px] font-semibold text-rose-200 focus:outline-none focus:border-rose-500"
           >
-            <option value="file">file</option>
-            <option value="native">native</option>
-            <option value="mcp">mcp</option>
+            {MEMORY_STORAGE_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
           </select>
+          {selectedStorageOpt && (
+            <div className="text-[9px] text-slate-400 mt-0.5 leading-snug">
+              {selectedStorageOpt.shortDesc}
+            </div>
+          )}
         </div>
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">
-            Kind
-          </label>
-          <select
-            value={store.kind}
-            onChange={(e) =>
-              onChangeStore((m) => ({
-                ...m,
-                kind: e.target.value as MemoryKind,
-              }))
-            }
-            className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none focus:border-rose-500"
-          >
-            <option value="semantic">semantic</option>
-            <option value="episodic">episodic</option>
-            <option value="working">working</option>
-            <option value="procedural">procedural</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">
-            Lifetime
-          </label>
-          <select
-            value={store.lifetime}
-            onChange={(e) =>
-              onChangeStore((m) => ({
-                ...m,
-                lifetime: e.target.value as MemoryLifetime,
-              }))
-            }
-            className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none focus:border-rose-500"
-          >
-            <option value="persistent">persistent</option>
-            <option value="session">session</option>
-          </select>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-0.5">
+              Cognitive Kind
+            </label>
+            <select
+              value={store.kind}
+              onChange={(e) =>
+                onChangeStore((m) => ({
+                  ...m,
+                  kind: e.target.value as MemoryKind,
+                }))
+              }
+              className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none focus:border-rose-500"
+            >
+              <option value="semantic">semantic</option>
+              <option value="episodic">episodic</option>
+              <option value="working">working</option>
+              <option value="procedural">procedural</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-0.5">
+              Lifetime
+            </label>
+            <select
+              value={store.lifetime}
+              onChange={(e) =>
+                onChangeStore((m) => ({
+                  ...m,
+                  lifetime: e.target.value as MemoryLifetime,
+                }))
+              }
+              className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none focus:border-rose-500"
+            >
+              <option value="persistent">persistent</option>
+              <option value="session">session</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -401,80 +465,363 @@ export const MemoryStoreFieldsEditor: React.FC<MemoryStoreFieldsEditorProps> = (
       )}
 
       {store.backend === "mcp" && (
-        <div className="p-2 rounded-lg bg-slate-950/90 border border-rose-900/40 space-y-2">
-          <div className="flex items-center justify-between gap-2">
+        <div className="p-2.5 rounded-lg bg-slate-950/90 border border-rose-900/40 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300">
-              MCP-Backed Memory Options
+              {store.mcp_server
+                ? "Embedded MCP Memory Config"
+                : "MCP-Backed Memory Config (Legacy External)"}
             </span>
-            {!hasMemoryKg && onEnsureMemoryKgMcp && (
-              <button
-                type="button"
-                onClick={onEnsureMemoryKgMcp}
-                className="px-2 py-0.5 rounded bg-purple-700 hover:bg-purple-600 text-white text-[10px] font-semibold cursor-pointer inline-flex items-center gap-1"
-              >
-                <Server className="w-2.5 h-2.5" />
-                + Add memory-kg MCP
-              </button>
+            {store.mcp_server && (
+              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-200 border border-rose-700/50">
+                inline: {store.mcp_server.id}
+              </span>
             )}
           </div>
-          <div>
-            <label className="block text-[10px] text-slate-400 mb-0.5">
-              MCP Server ID
-            </label>
-            <select
-              value={store.mcp_server_id || ""}
-              onChange={(e) =>
-                onChangeStore((m) => ({
-                  ...m,
-                  mcp_server_id: e.target.value || null,
-                }))
-              }
-              className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-purple-200"
-            >
-              <option value="">-- Select MCP server --</option>
-              {sharedMcps.length > 0 && (
-                <optgroup label="Shared Blueprint MCP Servers">
-                  {sharedMcps.map((srv) => (
-                    <option key={`shared-${srv.id}`} value={srv.id}>
-                      {srv.id} ({srv.transport})
-                    </option>
-                  ))}
-                </optgroup>
+
+          {!store.mcp_server && (
+            <div className="p-2 rounded bg-amber-950/40 border border-amber-700/50 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[10px] text-amber-200">
+                <span>
+                  {currentMcpId
+                    ? `Using legacy external MCP server '${currentMcpId}'.`
+                    : "No inline MCP server configured."}
+                </span>
+                {canEmbedFromTop && (
+                  <button
+                    type="button"
+                    onClick={onEmbedLegacyMcp}
+                    className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white text-[10px] font-semibold cursor-pointer"
+                  >
+                    Embed Inside This Store
+                  </button>
+                )}
+              </div>
+              {(!currentMcpId || !isSelectedMcpResolved) && (
+                <div className="space-y-1">
+                  <select
+                    value={store.mcp_server_id || ""}
+                    onChange={(e) =>
+                      onChangeStore((m) => ({
+                        ...m,
+                        mcp_server_id: e.target.value || null,
+                      }))
+                    }
+                    className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-purple-200"
+                  >
+                    <option value="">-- Select legacy MCP server --</option>
+                    {sharedMcps.map((srv) => (
+                      <option key={`shared-${srv.id}`} value={srv.id}>
+                        {srv.id} ({srv.transport})
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {!hasObsidianVault && onEnsureMemoryMcpPreset && (
+                      <button
+                        type="button"
+                        onClick={() => triggerEnsurePreset(MEMORY_OBSIDIAN_VAULT_MCP_PRESET)}
+                        className="px-1.5 py-0.5 rounded bg-purple-700 hover:bg-purple-600 text-white text-[9px] font-semibold cursor-pointer"
+                      >
+                        Link Obsidian Vault
+                      </button>
+                    )}
+                    {!hasObsidianRest && onEnsureMemoryMcpPreset && (
+                      <button
+                        type="button"
+                        onClick={() => triggerEnsurePreset(MEMORY_OBSIDIAN_REST_MCP_PRESET)}
+                        className="px-1.5 py-0.5 rounded bg-indigo-700 hover:bg-indigo-600 text-white text-[9px] font-semibold cursor-pointer"
+                      >
+                        Link Obsidian REST
+                      </button>
+                    )}
+                    {!hasMemoryKg && (onEnsureMemoryMcpPreset || onEnsureMemoryKgMcp) && (
+                      <button
+                        type="button"
+                        onClick={() => triggerEnsurePreset(MEMORY_KG_MCP_PRESET)}
+                        className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-[9px] font-semibold cursor-pointer"
+                      >
+                        Link memory-kg
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
-              {embeddedMcpsByAgent.length > 0 && (
-                <optgroup label="Agent Embedded MCP Servers">
-                  {embeddedMcpsByAgent.map(({ agentId: agId, server }) => (
-                    <option key={`emb-${agId}-${server.id}`} value={server.id}>
-                      {server.id} (embedded in {agId})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {currentMcpId && !isSelectedMcpResolved && (
-                <option value={currentMcpId}>
-                  [Unresolved] {currentMcpId}
-                </option>
-              )}
-            </select>
-          </div>
-          {(!currentMcpId || !isSelectedMcpResolved) && (
-            <div className="p-1.5 rounded bg-amber-950/50 border border-amber-700/60 text-amber-200 text-[10px] flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3 shrink-0" />
-                {!currentMcpId
-                  ? "Select an MCP server ID for this memory store."
-                  : `MCP server '${currentMcpId}' is not defined in blueprint.mcp_servers${
-                      scope === "private" ? " or this agent's embedded MCPs" : ""
-                    }.`}
-              </span>
-              {!hasMemoryKg && onEnsureMemoryKgMcp && (
-                <button
-                  type="button"
-                  onClick={onEnsureMemoryKgMcp}
-                  className="px-1.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold shrink-0 cursor-pointer"
-                >
-                  Use memory-kg
-                </button>
+            </div>
+          )}
+
+          {/* Friendly Preset Settings */}
+          {store.mcp_server && storageType === "mcp_obsidian_vault" && (
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">
+                Vault Path (<code>OBSIDIAN_VAULT_PATH</code> env, optional override)
+              </label>
+              <input
+                value={store.mcp_server.env?.OBSIDIAN_VAULT_PATH || ""}
+                onChange={(e) =>
+                  updateInlineMcp((srv) => ({
+                    ...srv,
+                    env: { ...(srv.env || {}), OBSIDIAN_VAULT_PATH: e.target.value },
+                  }))
+                }
+                placeholder="Leave blank to supply via host OBSIDIAN_VAULT_PATH env"
+                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100 focus:outline-none focus:border-rose-500"
+              />
+            </div>
+          )}
+
+          {store.mcp_server && storageType === "mcp_obsidian_rest" && (
+            <div className="grid grid-cols-3 gap-1.5">
+              <div className="col-span-3">
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Obsidian REST API Key (<code>OBSIDIAN_API_KEY</code>)
+                </label>
+                <input
+                  value={store.mcp_server.env?.OBSIDIAN_API_KEY || ""}
+                  onChange={(e) =>
+                    updateInlineMcp((srv) => ({
+                      ...srv,
+                      env: { ...(srv.env || {}), OBSIDIAN_API_KEY: e.target.value },
+                    }))
+                  }
+                  placeholder="${OBSIDIAN_API_KEY} or leave blank"
+                  className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Host
+                </label>
+                <input
+                  value={store.mcp_server.env?.OBSIDIAN_HOST || "127.0.0.1"}
+                  onChange={(e) =>
+                    updateInlineMcp((srv) => ({
+                      ...srv,
+                      env: { ...(srv.env || {}), OBSIDIAN_HOST: e.target.value },
+                    }))
+                  }
+                  className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Port
+                </label>
+                <input
+                  value={store.mcp_server.env?.OBSIDIAN_PORT || "27124"}
+                  onChange={(e) =>
+                    updateInlineMcp((srv) => ({
+                      ...srv,
+                      env: { ...(srv.env || {}), OBSIDIAN_PORT: e.target.value },
+                    }))
+                  }
+                  className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100"
+                />
+              </div>
+            </div>
+          )}
+
+          {store.mcp_server && storageType === "mcp_sqlite" && (
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">
+                SQLite Database Path (<code>--db-path</code>)
+              </label>
+              <input
+                value={(() => {
+                  const args = store.mcp_server?.args || [];
+                  const idx = args.indexOf("--db-path");
+                  return idx >= 0 && idx + 1 < args.length
+                    ? args[idx + 1]
+                    : ".harness-eval/memory.db";
+                })()}
+                onChange={(e) => {
+                  const val = e.target.value || ".harness-eval/memory.db";
+                  updateInlineMcp((srv) => ({
+                    ...srv,
+                    args: ["mcp-server-sqlite", "--db-path", val],
+                  }));
+                }}
+                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100 focus:outline-none focus:border-rose-500"
+              />
+            </div>
+          )}
+
+          {store.mcp_server && storageType === "mcp_mem0" && (
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">
+                Mem0 API Key (<code>MEM0_API_KEY</code>)
+              </label>
+              <input
+                value={store.mcp_server.env?.MEM0_API_KEY || ""}
+                onChange={(e) =>
+                  updateInlineMcp((srv) => ({
+                    ...srv,
+                    env: { ...(srv.env || {}), MEM0_API_KEY: e.target.value },
+                  }))
+                }
+                placeholder="${MEM0_API_KEY}"
+                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100 focus:outline-none focus:border-rose-500"
+              />
+            </div>
+          )}
+
+          {(storageType === "mcp_obsidian_vault" ||
+            storageType === "mcp_obsidian_rest" ||
+            storageType === "mcp_custom" ||
+            Boolean(store.mcp_write_scope)) && (
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">
+                Write Folder Scope (<code>mcp_write_scope</code>, optional)
+              </label>
+              <input
+                value={store.mcp_write_scope || ""}
+                onChange={(e) =>
+                  onChangeStore((m) => ({
+                    ...m,
+                    mcp_write_scope: e.target.value ? e.target.value : null,
+                  }))
+                }
+                placeholder="AgentMemory/MyProject"
+                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-emerald-200 focus:outline-none focus:border-rose-500"
+              />
+              <div className="text-[9px] text-slate-400 mt-0.5 leading-snug">
+                Allows full-vault reads while fail-closed blocking writes, edits, moves, and pathless active-file writes outside this subfolder.
+              </div>
+            </div>
+          )}
+
+          {store.mcp_server && (
+            <div className="pt-1 border-t border-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedMcp((v) => !v)}
+                className="text-[10px] text-slate-400 hover:text-rose-200 inline-flex items-center gap-1 cursor-pointer"
+              >
+                {showAdvancedMcp ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
+                <Server className="w-2.5 h-2.5" />
+                <span>Inline MCP Server Definition ({store.mcp_server.id})</span>
+              </button>
+              {showAdvancedMcp && (
+                <div className="mt-2 space-y-1.5 pl-1 border-l border-rose-800/50">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="block text-[9px] text-slate-400 mb-0.5">
+                        Compiled MCP ID
+                      </label>
+                      <input
+                        value={store.mcp_server.id}
+                        onChange={(e) =>
+                          updateInlineMcp((srv) => ({
+                            ...srv,
+                            id: e.target.value,
+                          }))
+                        }
+                        className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-rose-200"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] text-slate-400 mb-0.5">
+                        Transport
+                      </label>
+                      <select
+                        value={store.mcp_server.transport}
+                        onChange={(e) =>
+                          updateInlineMcp((srv) => ({
+                            ...srv,
+                            transport: e.target.value as MCPServerSpec["transport"],
+                          }))
+                        }
+                        className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-200"
+                      >
+                        <option value="stdio">stdio</option>
+                        <option value="sse">sse</option>
+                        <option value="http">http</option>
+                      </select>
+                    </div>
+                  </div>
+                  {store.mcp_server.transport === "stdio" ? (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <label className="block text-[9px] text-slate-400 mb-0.5">
+                          Command
+                        </label>
+                        <input
+                          value={store.mcp_server.command || ""}
+                          onChange={(e) =>
+                            updateInlineMcp((srv) => ({
+                              ...srv,
+                              command: e.target.value || null,
+                            }))
+                          }
+                          placeholder="npx"
+                          className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[9px] text-slate-400 mb-0.5">
+                          Args (space-separated)
+                        </label>
+                        <input
+                          value={(store.mcp_server.args || []).join(" ")}
+                          onChange={(e) =>
+                            updateInlineMcp((srv) => ({
+                              ...srv,
+                              args: e.target.value
+                                .split(/\s+/)
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            }))
+                          }
+                          className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-[9px] text-slate-400 mb-0.5">
+                        Remote URL
+                      </label>
+                      <input
+                        value={store.mcp_server.url || ""}
+                        onChange={(e) =>
+                          updateInlineMcp((srv) => ({
+                            ...srv,
+                            url: e.target.value || null,
+                          }))
+                        }
+                        placeholder="https://..."
+                        className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-100"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[9px] text-slate-400 mb-0.5">
+                      Environment Variables (<code>KEY=VALUE</code> per line)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={Object.entries(store.mcp_server.env || {})
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join("\n")}
+                      onChange={(e) => {
+                        const envObj: Record<string, string> = {};
+                        for (const line of e.target.value.split("\n")) {
+                          const eq = line.indexOf("=");
+                          if (eq > 0) {
+                            const k = line.slice(0, eq).trim();
+                            if (k) envObj[k] = line.slice(eq + 1);
+                          }
+                        }
+                        updateInlineMcp((srv) => ({ ...srv, env: envObj }));
+                      }}
+                      className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-200"
+                    />
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -568,11 +915,264 @@ export const MemoryStoreFieldsEditor: React.FC<MemoryStoreFieldsEditorProps> = (
   );
 };
 
+interface MemoryFlowsEditorBlockProps {
+  blueprint: AgentArchitecture;
+  filterStoreId?: string;
+  selectedMemoryFlowId?: string | null;
+  onUpdateBlueprint: (updated: AgentArchitecture) => void;
+  onNotify?: (text: string, type?: "ok" | "err") => void;
+}
+
+const MemoryFlowsEditorBlock: React.FC<MemoryFlowsEditorBlockProps> = ({
+  blueprint,
+  filterStoreId,
+  selectedMemoryFlowId,
+  onUpdateBlueprint,
+  onNotify,
+}) => {
+  const sharedStores = blueprint.memory_stores || [];
+  const allAgents = [
+    blueprint.orchestrator,
+    ...(blueprint.subagents || []),
+  ];
+  const flows = (blueprint.memory_flows || []).filter((f) =>
+    filterStoreId
+      ? f.source_memory_id === filterStoreId ||
+        f.target_memory_id === filterStoreId
+      : true
+  );
+
+  const handleAddFlow = () => {
+    if (sharedStores.length < 2) return;
+    const defaultSource =
+      filterStoreId ||
+      sharedStores.find((s) => s.lifetime === "session")?.id ||
+      sharedStores[0].id;
+    const defaultTarget =
+      sharedStores.find(
+        (s) => s.id !== defaultSource && s.lifetime === "persistent"
+      )?.id || sharedStores.find((s) => s.id !== defaultSource)?.id;
+    if (!defaultSource || !defaultTarget) return;
+    const flow = createDefaultMemoryFlow(blueprint, defaultSource, defaultTarget);
+    onUpdateBlueprint(upsertMemoryFlow(blueprint, flow));
+    onNotify?.(`Added Memory Flow '${flow.source_memory_id} -> ${flow.target_memory_id}'`);
+  };
+
+  const updateFlow = (
+    flowId: string,
+    patch: Partial<MemoryFlowSpec>
+  ) => {
+    const existing = (blueprint.memory_flows || []).find((f) => f.id === flowId);
+    if (!existing) return;
+    const next = { ...existing, ...patch };
+    if (next.source_memory_id === next.target_memory_id) {
+      onNotify?.("Memory flow source and target must be different stores.", "err");
+      return;
+    }
+    onUpdateBlueprint(upsertMemoryFlow(blueprint, next));
+  };
+
+  return (
+    <div className="p-2.5 rounded-xl bg-slate-950 border border-amber-700/40 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+          <ArrowRight className="w-3 h-3" />
+          {filterStoreId ? "Memory Flows (Memory → Memory)" : "Memory-to-Memory Flows"}
+        </span>
+        {sharedStores.length >= 2 && (
+          <button
+            type="button"
+            onClick={handleAddFlow}
+            className="px-2 py-0.5 rounded bg-amber-700/80 hover:bg-amber-600 text-white text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-2.5 h-2.5" />
+            Add Flow
+          </button>
+        )}
+      </div>
+
+      {flows.length === 0 ? (
+        <div className="text-[10px] text-slate-400 leading-snug">
+          {sharedStores.length < 2
+            ? "Add at least two shared Memory Stores to connect promotion, summarization, sync, or archival flows."
+            : "No flows connected yet. Click '+ Add Flow' or drag one Memory Store handle to another on the canvas."}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {flows.map((flow) => {
+            const isHighlighted = selectedMemoryFlowId === flow.id;
+            return (
+              <div
+                key={flow.id}
+                className={`p-2 rounded-lg bg-slate-900/90 border space-y-1.5 ${
+                  isHighlighted
+                    ? "border-amber-400 ring-1 ring-amber-400/50"
+                    : "border-slate-800"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-mono text-[10px] font-semibold text-amber-200 truncate">
+                    {flow.id}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateBlueprint(removeMemoryFlow(blueprint, flow.id));
+                      onNotify?.(`Removed Memory Flow '${flow.id}'`);
+                    }}
+                    className="p-0.5 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                    title={`Delete Memory Flow '${flow.id}'`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label className="block text-[9px] text-slate-400 mb-0.5">
+                      Source Store
+                    </label>
+                    <select
+                      value={flow.source_memory_id}
+                      onChange={(e) =>
+                        updateFlow(flow.id, { source_memory_id: e.target.value })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px] text-slate-200"
+                    >
+                      {sharedStores.map((s) => (
+                        <option
+                          key={s.id}
+                          value={s.id}
+                          disabled={s.id === flow.target_memory_id}
+                        >
+                          {s.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[9px] text-slate-400 mb-0.5">
+                      Target Store
+                    </label>
+                    <select
+                      value={flow.target_memory_id}
+                      onChange={(e) =>
+                        updateFlow(flow.id, { target_memory_id: e.target.value })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px] text-slate-200"
+                    >
+                      {sharedStores.map((s) => (
+                        <option
+                          key={s.id}
+                          value={s.id}
+                          disabled={s.id === flow.source_memory_id}
+                        >
+                          {s.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div>
+                    <label className="block text-[9px] text-slate-400 mb-0.5">
+                      Flow Type
+                    </label>
+                    <select
+                      value={flow.flow_type}
+                      onChange={(e) =>
+                        updateFlow(flow.id, {
+                          flow_type: e.target.value as MemoryFlowType,
+                        })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px] text-amber-200"
+                    >
+                      <option value="promote">promote</option>
+                      <option value="summarize">summarize</option>
+                      <option value="sync">sync</option>
+                      <option value="archive">archive</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[9px] text-slate-400 mb-0.5">
+                      Trigger
+                    </label>
+                    <select
+                      value={flow.trigger}
+                      onChange={(e) =>
+                        updateFlow(flow.id, {
+                          trigger: e.target.value as MemoryFlowTrigger,
+                        })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px] text-slate-200"
+                    >
+                      <option value="on_stop_or_compact">on_stop_or_compact</option>
+                      <option value="on_stop">on_stop</option>
+                      <option value="on_compact">on_compact</option>
+                      <option value="on_demand">on_demand</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[9px] text-slate-400 mb-0.5">
+                      Executor Agent
+                    </label>
+                    <select
+                      value={flow.executor_agent_id || ""}
+                      onChange={(e) =>
+                        updateFlow(flow.id, {
+                          executor_agent_id: e.target.value || null,
+                        })
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px] text-cyan-200"
+                    >
+                      <option value="">Any Bound</option>
+                      {allAgents.map((ag) => (
+                        <option key={ag.id} value={ag.id}>
+                          {ag.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(flow.require_target_write_on_stop)}
+                    onChange={(e) =>
+                      updateFlow(flow.id, {
+                        require_target_write_on_stop: e.target.checked,
+                      })
+                    }
+                    className="rounded border-slate-700 bg-slate-950 text-rose-500"
+                  />
+                  <span>Require target store write before Stop (hard runtime gate)</span>
+                </label>
+
+                <input
+                  value={flow.instructions || ""}
+                  onChange={(e) =>
+                    updateFlow(flow.id, { instructions: e.target.value })
+                  }
+                  placeholder="Optional promotion / summarization guidance for the executor agent..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export interface MemoryStoreEditorCardProps {
   store: MemoryStoreSpec;
   blueprint: AgentArchitecture;
   isExpanded?: boolean;
   alwaysExpanded?: boolean;
+  selectedMemoryFlowId?: string | null;
   onToggleExpand?: () => void;
   onUpdateBlueprint: (updated: AgentArchitecture) => void;
   onRenamedMemoryId?: (oldId: string, newId: string) => void;
@@ -591,6 +1191,7 @@ export const MemoryStoreEditorCard: React.FC<MemoryStoreEditorCardProps> = ({
   blueprint,
   isExpanded = false,
   alwaysExpanded = false,
+  selectedMemoryFlowId = null,
   onToggleExpand,
   onUpdateBlueprint,
   onRenamedMemoryId,
@@ -633,12 +1234,7 @@ export const MemoryStoreEditorCard: React.FC<MemoryStoreEditorCardProps> = ({
   const updateSharedStore = (
     updater: (curr: MemoryStoreSpec) => MemoryStoreSpec
   ) => {
-    onUpdateBlueprint({
-      ...blueprint,
-      memory_stores: (blueprint.memory_stores || []).map((m) =>
-        m.id === store.id ? updater(m) : m
-      ),
-    });
+    onUpdateBlueprint(updateSharedMemoryStore(blueprint, store.id, updater));
   };
 
   const handleRenameSharedId = (oldId: string, rawNewId: string) => {
@@ -651,19 +1247,18 @@ export const MemoryStoreEditorCard: React.FC<MemoryStoreEditorCardProps> = ({
     return { newId: res.newId, error: res.error };
   };
 
-  const handleEnsureMemoryKg = () => {
-    const res = ensureMemoryKgMcpInBlueprint(blueprint);
-    const updatedBp: AgentArchitecture = {
-      ...res.blueprint,
-      memory_stores: (res.blueprint.memory_stores || []).map((m) =>
-        m.id === store.id ? { ...m, mcp_server_id: MEMORY_KG_MCP_PRESET.id } : m
-      ),
-    };
+  const handleEnsureMcpPreset = (preset: MCPServerSpec) => {
+    const res = ensureMemoryMcpPresetInBlueprint(blueprint, preset);
+    const updatedBp = updateSharedMemoryStore(
+      res.blueprint,
+      store.id,
+      (m) => ({ ...m, mcp_server_id: preset.id })
+    );
     onUpdateBlueprint(updatedBp);
     onNotify?.(
       res.added
-        ? `Added 'memory-kg' MCP server and linked it to '${store.id}'`
-        : `Linked '${store.id}' to 'memory-kg' MCP server`
+        ? `Added '${preset.id}' MCP server and linked it to '${store.id}'`
+        : `Linked '${store.id}' to '${preset.id}' MCP server`
     );
   };
 
@@ -715,8 +1310,8 @@ export const MemoryStoreEditorCard: React.FC<MemoryStoreEditorCardProps> = ({
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-950/90 text-rose-200 border border-rose-700/60">
                   {store.id}
                 </span>
-                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-800 text-rose-300 border border-slate-700">
-                  {store.backend}
+                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-rose-300 border border-slate-700">
+                  {getMemoryStorageBadgeLabel(store)}
                 </span>
                 <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700">
                   {store.kind}
@@ -736,9 +1331,14 @@ export const MemoryStoreEditorCard: React.FC<MemoryStoreEditorCardProps> = ({
                     {resolvedPath}
                   </span>
                 )}
-                {store.backend === "mcp" && store.mcp_server_id && (
+                {store.backend === "mcp" && !store.mcp_server && getEffectiveMemoryMcpId(store) && (
                   <span className="font-mono text-purple-200 bg-purple-950/70 px-1.5 py-0.5 rounded border border-purple-700/50">
-                    mcp: {store.mcp_server_id}
+                    legacy mcp: {getEffectiveMemoryMcpId(store)}
+                  </span>
+                )}
+                {store.backend === "mcp" && store.mcp_write_scope && (
+                  <span className="font-mono text-emerald-200 bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-700/50">
+                    writes: {store.mcp_write_scope}/
                   </span>
                 )}
                 <span
@@ -796,7 +1396,12 @@ export const MemoryStoreEditorCard: React.FC<MemoryStoreEditorCardProps> = ({
             scope="shared"
             onChangeStore={updateSharedStore}
             onRenameStoreId={handleRenameSharedId}
-            onEnsureMemoryKgMcp={handleEnsureMemoryKg}
+            onEnsureMemoryMcpPreset={handleEnsureMcpPreset}
+            onEmbedLegacyMcp={() => {
+              const nextBp = embedLegacyMcpIntoMemoryStore(blueprint, store.id);
+              onUpdateBlueprint(nextBp);
+              onNotify?.(`Embedded MCP server inline inside '${store.id}'`);
+            }}
             onNotify={onNotify}
           />
 
@@ -915,6 +1520,15 @@ export const MemoryStoreEditorCard: React.FC<MemoryStoreEditorCardProps> = ({
             </div>
           </div>
 
+          {/* Memory Flows (Memory -> Memory) */}
+          <MemoryFlowsEditorBlock
+            blueprint={blueprint}
+            filterStoreId={store.id}
+            selectedMemoryFlowId={selectedMemoryFlowId}
+            onUpdateBlueprint={onUpdateBlueprint}
+            onNotify={onNotify}
+          />
+
           {/* Demote to Agent Private & Delete */}
           <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
@@ -1023,33 +1637,20 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
   const handleAddTemplate = (preset: MemoryTemplatePreset) => {
     const newId = getUniqueMemoryId(blueprint, preset.spec.id);
     const created = cloneMemoryStoreSpec(preset.spec, newId);
-    let nextBp: AgentArchitecture = blueprint;
-    let addedKg = false;
-
-    if (preset.requiresMemoryKgMcp) {
-      const kgRes = ensureMemoryKgMcpInBlueprint(nextBp);
-      nextBp = kgRes.blueprint;
-      addedKg = kgRes.added;
-    }
-
-    const pos = findSharedMemoryPosition(nextBp);
-    nextBp = {
-      ...nextBp,
-      memory_stores: [...(nextBp.memory_stores || []), created],
+    const pos = findSharedMemoryPosition(blueprint);
+    const nextBp: AgentArchitecture = {
+      ...blueprint,
+      memory_stores: [...(blueprint.memory_stores || []), created],
       visual_layout: {
         nodes: {
-          ...(nextBp.visual_layout?.nodes || {}),
+          ...(blueprint.visual_layout?.nodes || {}),
           [`memory:${newId}`]: pos,
         },
       },
     };
     onUpdateBlueprint(nextBp);
     setExpandedStoreId(newId);
-    onNotify?.(
-      addedKg
-        ? `Added '${newId}' memory store and auto-registered 'memory-kg' MCP server`
-        : `Added '${newId}' from ${preset.label} template`
-    );
+    onNotify?.(`Added self-contained '${newId}' store from ${preset.label} template`);
   };
 
   const handleCreateMissingStore = (missingId: string) => {
@@ -1096,19 +1697,22 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
     onNotify?.(`Removed stale bindings referencing '${missingId}'`);
   };
 
-  const handleQuickAddMemoryKg = (targetMcpId?: string) => {
-    const res = ensureMemoryKgMcpInBlueprint(blueprint);
+  const handleQuickAddMcpPreset = (
+    preset: MCPServerSpec,
+    targetMcpId?: string
+  ) => {
+    const res = ensureMemoryMcpPresetInBlueprint(blueprint, preset);
     let nextBp = res.blueprint;
     const linkTargets = new Set(
       unresolved.missingMcpServers
-        .filter((m) => m.isEmptyId || m.mcpServerId === (targetMcpId || "memory-kg"))
+        .filter((m) => m.isEmptyId || m.mcpServerId === (targetMcpId || preset.id))
         .flatMap((m) => m.referencingStores.map((r) => `${r.scope}:${r.ownerAgentId || ""}:${r.storeId}`))
     );
     nextBp = {
       ...nextBp,
       memory_stores: (nextBp.memory_stores || []).map((s) =>
         linkTargets.has(`shared::${s.id}`) || (!s.mcp_server_id && s.backend === "mcp")
-          ? { ...s, mcp_server_id: MEMORY_KG_MCP_PRESET.id }
+          ? { ...s, mcp_server_id: preset.id }
           : s
       ),
       orchestrator: {
@@ -1116,7 +1720,7 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
         private_memory: (nextBp.orchestrator.private_memory || []).map((pm) =>
           linkTargets.has(`private:${nextBp.orchestrator.id}:${pm.id}`) ||
           (!pm.mcp_server_id && pm.backend === "mcp")
-            ? { ...pm, mcp_server_id: MEMORY_KG_MCP_PRESET.id }
+            ? { ...pm, mcp_server_id: preset.id }
             : pm
         ),
       },
@@ -1125,13 +1729,14 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
         private_memory: (sa.private_memory || []).map((pm) =>
           linkTargets.has(`private:${sa.id}:${pm.id}`) ||
           (!pm.mcp_server_id && pm.backend === "mcp")
-            ? { ...pm, mcp_server_id: MEMORY_KG_MCP_PRESET.id }
+            ? { ...pm, mcp_server_id: preset.id }
             : pm
         ),
       })),
     };
+    nextBp = syncAllAgentsMcpForServer(nextBp, preset.id);
     onUpdateBlueprint(nextBp);
-    onNotify?.(`Added 'memory-kg' MCP server to blueprint and linked MCP memory store(s)`);
+    onNotify?.(`Added '${preset.id}' MCP server to blueprint and linked MCP memory store(s)`);
   };
 
   const handleCreateCustomMissingMcp = (mcpId: string) => {
@@ -1156,15 +1761,20 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
     };
     const layoutKey = getSafeMcpLayoutKey(nextBp, cleanId);
     const pos = findIndependentMcpPositionNearAgent(nextBp, blueprint.orchestrator.id);
-    onUpdateBlueprint({
-      ...nextBp,
-      visual_layout: {
-        nodes: {
-          ...(nextBp.visual_layout?.nodes || {}),
-          [layoutKey]: pos,
+    onUpdateBlueprint(
+      syncAllAgentsMcpForServer(
+        {
+          ...nextBp,
+          visual_layout: {
+            nodes: {
+              ...(nextBp.visual_layout?.nodes || {}),
+              [layoutKey]: pos,
+            },
+          },
         },
-      },
-    });
+        cleanId
+      )
+    );
     onNotify?.(`Created Independent MCP server '${cleanId}'`);
   };
 
@@ -1257,7 +1867,8 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
 
       {/* Unresolved Reference Quick-Fix Banner */}
       {(unresolved.missingStores.length > 0 ||
-        unresolved.missingMcpServers.length > 0) && (
+        unresolved.missingMcpServers.length > 0 ||
+        unresolved.invalidFlows.length > 0) && (
         <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-600/60 space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
             <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -1319,30 +1930,86 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
                     .join(", ")}
                 </div>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {!item.isEmptyId && item.mcpServerId !== "memory-kg" && (
+              <div className="flex items-center gap-1 shrink-0 flex-wrap">
+                {!item.isEmptyId &&
+                  item.mcpServerId !== "memory-kg" &&
+                  item.mcpServerId !== "memory-obsidian-vault" &&
+                  item.mcpServerId !== "memory-obsidian-rest" && (
+                    <button
+                      type="button"
+                      onClick={() => handleCreateCustomMissingMcp(item.mcpServerId)}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-purple-200 text-[10px] cursor-pointer"
+                    >
+                      Create {item.mcpServerId}
+                    </button>
+                  )}
+                {(item.isEmptyId || item.mcpServerId === "memory-obsidian-vault") && (
                   <button
                     type="button"
-                    onClick={() => handleCreateCustomMissingMcp(item.mcpServerId)}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-purple-200 text-[10px] cursor-pointer"
+                    onClick={() =>
+                      handleQuickAddMcpPreset(
+                        MEMORY_OBSIDIAN_VAULT_MCP_PRESET,
+                        item.mcpServerId
+                      )
+                    }
+                    className="px-2 py-0.5 rounded bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-semibold cursor-pointer"
                   >
-                    Create {item.mcpServerId}
+                    + Add memory-obsidian-vault
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => handleQuickAddMemoryKg(item.mcpServerId)}
-                  className="px-2 py-0.5 rounded bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-semibold cursor-pointer"
-                >
-                  Add memory-kg MCP
-                </button>
+                {(item.isEmptyId || item.mcpServerId === "memory-obsidian-rest") && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleQuickAddMcpPreset(
+                        MEMORY_OBSIDIAN_REST_MCP_PRESET,
+                        item.mcpServerId
+                      )
+                    }
+                    className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-semibold cursor-pointer"
+                  >
+                    + Add memory-obsidian-rest
+                  </button>
+                )}
+                {(item.isEmptyId || item.mcpServerId === "memory-kg") && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleQuickAddMcpPreset(MEMORY_KG_MCP_PRESET, item.mcpServerId)
+                    }
+                    className="px-2 py-0.5 rounded bg-purple-700 hover:bg-purple-600 text-white text-[10px] font-semibold cursor-pointer"
+                  >
+                    + Add memory-kg MCP
+                  </button>
+                )}
               </div>
+            </div>
+          ))}
+
+          {unresolved.invalidFlows.map((item) => (
+            <div
+              key={`bad-flow-${item.flowId}`}
+              className="flex items-center justify-between gap-2 bg-slate-950/85 border border-amber-800/50 rounded-lg px-2.5 py-1.5"
+            >
+              <div className="min-w-0 font-mono text-[11px] text-amber-200 truncate">
+                Broken Flow `{item.flowId}` ({item.issue}: {item.storeId})
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateBlueprint(removeMemoryFlow(blueprint, item.flowId));
+                  onNotify?.(`Removed broken memory flow '${item.flowId}'`);
+                }}
+                className="px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-600 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+              >
+                Remove Flow
+              </button>
             </div>
           ))}
         </div>
       )}
 
-      {/* 4 One-Click Presets */}
+      {/* 5 One-Click Presets */}
       <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
         <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1">
           <Sparkles className="w-3 h-3" />
@@ -1358,8 +2025,8 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
             >
               <div className="font-semibold text-[11px] text-rose-200 flex items-center justify-between gap-1">
                 <span>+ {preset.label}</span>
-                <span className="font-mono text-[9px] text-slate-400 uppercase">
-                  {preset.spec.backend}
+                <span className="font-mono text-[9px] text-slate-400">
+                  {getMemoryStorageBadgeLabel(preset.spec)}
                 </span>
               </div>
               <div className="text-[10px] text-slate-400 leading-snug">
@@ -1369,6 +2036,15 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
           ))}
         </div>
       </div>
+
+      {/* Memory-to-Memory Flows */}
+      {(memoryStores.length >= 2 || (blueprint.memory_flows || []).length > 0) && (
+        <MemoryFlowsEditorBlock
+          blueprint={blueprint}
+          onUpdateBlueprint={onUpdateBlueprint}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* Shared Memory Store Cards */}
       {memoryStores.length === 0 ? (
@@ -1397,6 +2073,27 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
               onSelectAgent={(kind, id) => onSelectAgent(kind, id)}
               onNotify={onNotify}
             />
+          ))}
+
+          {unresolved.invalidFlows.map((item) => (
+            <div
+              key={`bad-flow-${item.flowId}`}
+              className="flex items-center justify-between gap-2 bg-slate-950/85 border border-amber-800/50 rounded-lg px-2.5 py-1.5"
+            >
+              <div className="min-w-0 font-mono text-[11px] text-amber-200 truncate">
+                Broken Flow `{item.flowId}` ({item.issue}: {item.storeId})
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateBlueprint(removeMemoryFlow(blueprint, item.flowId));
+                  onNotify?.(`Removed broken memory flow '${item.flowId}'`);
+                }}
+                className="px-2 py-0.5 rounded bg-amber-700 hover:bg-amber-600 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+              >
+                Remove Flow
+              </button>
+            </div>
           ))}
         </div>
       )}

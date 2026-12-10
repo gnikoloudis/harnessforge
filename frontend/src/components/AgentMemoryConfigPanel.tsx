@@ -12,17 +12,18 @@ import {
 } from "lucide-react";
 import type {
   AgentArchitecture,
+  MCPServerSpec,
   MemoryStoreSpec,
   NativeMemoryScope,
 } from "../types";
 import {
-  MEMORY_KG_MCP_PRESET,
   createDefaultMemoryStore,
   defaultResolvedMemoryPath,
-  ensureMemoryKgMcpInBlueprint,
   findSharedMemoryPosition,
   getAgentMemoryBinding,
   getAgentPrivateMemories,
+  getEffectiveMemoryMcpId,
+  getMemoryStorageBadgeLabel,
   getUniqueMemoryId,
   promotePrivateMemoryToShared,
   removePrivateMemoryFromAgent,
@@ -207,24 +208,25 @@ export const AgentMemoryConfigPanel: React.FC<Props> = ({
     onNotify?.(`Deleted private memory '${memoryId}' from '${agentId}'`);
   };
 
-  const handleEnsureMemoryKgForPrivate = (storeId: string) => {
-    const kgRes = ensureMemoryKgMcpInBlueprint(blueprint);
+  const handleEmbedLegacyMcpForPrivate = (storeId: string) => {
     const target = privateMemories.find((pm) => pm.id === storeId);
-    if (!target) {
-      onUpdateBlueprint(kgRes.blueprint);
-      return;
-    }
+    const legacyId = target?.mcp_server_id?.trim();
+    if (!target || target.mcp_server || !legacyId) return;
+    const matchSrv = (blueprint.mcp_servers || []).find((m) => m.id === legacyId);
+    if (!matchSrv) return;
     onUpdateBlueprint(
-      upsertPrivateMemoryOnAgent(kgRes.blueprint, agentKind, agentId, {
+      upsertPrivateMemoryOnAgent(blueprint, agentKind, agentId, {
         ...target,
-        mcp_server_id: MEMORY_KG_MCP_PRESET.id,
+        mcp_server: {
+          ...matchSrv,
+          args: [...(matchSrv.args || [])],
+          env: { ...(matchSrv.env || {}) },
+          headers: { ...(matchSrv.headers || {}) },
+        },
+        mcp_server_id: matchSrv.id,
       })
     );
-    onNotify?.(
-      kgRes.added
-        ? `Added 'memory-kg' MCP server and linked private store '${storeId}'`
-        : `Linked private store '${storeId}' to 'memory-kg'`
-    );
+    onNotify?.(`Embedded '${matchSrv.id}' inline inside private store '${storeId}'`);
   };
 
   return (
@@ -365,11 +367,14 @@ export const AgentMemoryConfigPanel: React.FC<Props> = ({
                             <span className="font-mono text-[11px] font-semibold text-rose-200 truncate">
                               {store.id}
                             </span>
-                            <span className="text-[9px] px-1 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700 uppercase">
-                              {store.backend}
+                            <span className="text-[9px] px-1 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                              {getMemoryStorageBadgeLabel(store)}
                             </span>
                             <span className="text-[9px] font-mono text-slate-400">
                               {store.kind} · {store.lifetime}
+                              {store.backend === "mcp" && store.mcp_write_scope
+                                ? ` · writes: ${store.mcp_write_scope}/`
+                                : ""}
                             </span>
                           </div>
                           {shadowedByPrivate && (
@@ -514,12 +519,22 @@ export const AgentMemoryConfigPanel: React.FC<Props> = ({
                             <span className="font-mono text-[11px] font-semibold text-rose-200 truncate">
                               {pm.id}
                             </span>
-                            <span className="text-[9px] px-1 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-700/50 uppercase shrink-0">
-                              {pm.backend}
+                            <span className="text-[9px] px-1 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-700/50 shrink-0">
+                              {getMemoryStorageBadgeLabel(pm)}
                             </span>
                             <span className="text-[9px] px-1 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
                               {pm.kind} · {pm.lifetime}
                             </span>
+                            {pm.backend === "mcp" && !pm.mcp_server && getEffectiveMemoryMcpId(pm) && (
+                              <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-purple-950/80 text-purple-200 border border-purple-700/60 shrink-0">
+                                legacy mcp: {getEffectiveMemoryMcpId(pm)}
+                              </span>
+                            )}
+                            {pm.backend === "mcp" && pm.mcp_write_scope && (
+                              <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-emerald-950/70 text-emerald-200 border border-emerald-700/60 shrink-0">
+                                writes: {pm.mcp_write_scope}/
+                              </span>
+                            )}
                           </div>
                           {resolvedPrivPath && (
                             <div className="font-mono text-[9px] text-slate-400 truncate mt-0.5">
@@ -597,9 +612,7 @@ export const AgentMemoryConfigPanel: React.FC<Props> = ({
                               }
                               return { newId: res.newId, error: res.error };
                             }}
-                            onEnsureMemoryKgMcp={() =>
-                              handleEnsureMemoryKgForPrivate(pm.id)
-                            }
+                            onEmbedLegacyMcp={() => handleEmbedLegacyMcpForPrivate(pm.id)}
                             onNotify={onNotify}
                           />
 

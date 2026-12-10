@@ -1,0 +1,396 @@
+api_version: harnessforge/v1
+kind: AgentArchitecture
+metadata:
+  id: obsidian-memory-sdlc
+  name: Obsidian Memory-Augmented SDLC
+  version: 1.0.0
+  description: Engineering SDLC pipeline pairing an Obsidian Vault MCP memory store (full-vault reads,
+    folder-scoped AgentMemory/SDLC/ writes with YAML frontmatter and [[wikilinks]]) with code-graph AST
+    search, session JSON handoffs, and private per-agent scratchpads.
+  tags:
+  - multi-agent
+  - obsidian
+  - memory
+  - mcp
+  - actor-critic
+  - verified
+  author: HarnessForge Presets
+orchestrator:
+  id: root_orchestrator
+  name: Lead Orchestrator
+  role: Workflow coordinator routing tasks across Planner, Coder, and Verifier with Obsidian vault memory
+    recall and compaction flushing
+  model: default
+  harness_models: {}
+  system_prompt: 'You are the Lead Orchestrator managing an Obsidian-backed SDLC pipeline. Recall prior
+    architecture decisions and linked vault context from `obsidian_vault` at session start before delegating:
+    1. Delegate codebase analysis and planning to `planner`. 2. Delegate implementation to `coder`.
+    3. Delegate independent verification to `verifier`. 4. Loop back to `coder` on `VERDICT: FAIL`
+    (max 3 loops); stop only on `VERDICT: PASS`. Do NOT edit source code files directly; keep any vault
+    memory summaries strictly inside `AgentMemory/SDLC/` with YAML frontmatter (`tags`, `updated`, `author`)
+    and `[[wikilinks]]`.'
+  tools:
+  - read
+  - grep
+  - glob
+  - subagent
+  mcp_servers: []
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read_write
+    instructions: Recall conventions from full vault on start; record milestone summaries inside AgentMemory/SDLC/ with YAML frontmatter and [[wikilinks]].
+  - memory_id: session_notes
+    access: read_write
+    instructions: Track active subagent handoff state and task scope for the current session.
+  native_memory_scope: project
+  permissions:
+    allow_shell: false
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  budgets:
+    max_turns: 45
+    max_cost_usd: 3.0
+    timeout_seconds: 600
+    context_compaction_threshold_pct: 75
+subagents:
+- id: planner
+  name: Architecture Planner
+  role_id: null
+  role: Read-only codebase researcher that consults Obsidian vault memory and code-graph AST to draft
+    file-by-file change plans
+  model: reasoning
+  harness_models: {}
+  system_prompt: You are the Architecture Planner in strictly read-only source mode. First recall `obsidian_vault`
+    (full-vault read access via tags, frontmatter, and `[[wikilinks]]`) and `code-graph` to avoid redundant
+    file reads, store working hypotheses in private `planner_scratchpad`, update `session_notes` with
+    the active plan, and produce a concise numbered blueprint.
+  tools:
+  - read
+  - grep
+  - glob
+  mcp_servers:
+  - code-graph
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read
+    instructions: Read full Obsidian vault for architecture invariants and prior decisions without modifying vault notes.
+  - memory_id: session_notes
+    access: read_write
+    instructions: Record active plan steps and impacted file paths for downstream Coder handoff.
+  private_memory:
+  - id: planner_scratchpad
+    name: Planner Working Scratchpad
+    description: Ephemeral hypotheses and candidate dependency paths during analysis
+    backend: file
+    kind: working
+    lifetime: session
+    path: null
+    format: markdown
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    mcp_write_scope: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: false
+    flush_on_stop: false
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: false
+    allow_write: false
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 12
+- id: coder
+  name: Implementation Engineer
+  role_id: null
+  role: Hands-on engineer applying planned edits, running tests, and persisting verified learnings into
+    scoped Obsidian vault memory
+  model: coding
+  harness_models: {}
+  system_prompt: 'You are the Implementation Engineer (`coder`). Read `session_notes` and consult `obsidian_vault`
+    before editing. Implement clean code and tests, record recurring implementation patterns in private
+    `coder_notes`, and persist durable bug root causes and invariants inside `AgentMemory/SDLC/` in
+    `obsidian_vault` using YAML frontmatter (`tags`, `updated`, `author`) and `[[wikilinks]]` (never
+    use pathless active-file write tools).'
+  tools:
+  - read
+  - write
+  - edit
+  - grep
+  - glob
+  - bash
+  mcp_servers:
+  - code-graph
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read_write
+    instructions: Read full vault; keep all writes/edits/moves inside AgentMemory/SDLC/ with YAML frontmatter and [[wikilinks]].
+  - memory_id: session_notes
+    access: read_write
+    instructions: Log changed files and implementation notes for Verifier inspection.
+  private_memory:
+  - id: coder_notes
+    name: Coder Procedural Notes
+    description: Reusable refactor checklists and local build/test commands for this workspace
+    backend: file
+    kind: procedural
+    lifetime: persistent
+    path: null
+    format: json
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    mcp_write_scope: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: true
+    flush_on_stop: false
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: true
+    allow_write: true
+    allow_network: false
+    allowed_commands: []
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 20
+- id: verifier
+  name: QA & Verification Critic
+  role_id: null
+  role: Independent tester executing pytest and inspecting git diff with read-only Obsidian vault access
+  model: fast
+  harness_models: {}
+  system_prompt: 'You are the independent QA & Verification Critic (`verifier`). Never modify project
+    source files or shared memory. Run `pytest -v` and `git diff`, record test regression trends in private
+    `verifier_history`, and conclude with `VERDICT: PASS` or `VERDICT: FAIL`.'
+  tools:
+  - read
+  - grep
+  - bash
+  mcp_servers:
+  - code-graph
+  embedded_mcp_servers: []
+  memory_access:
+  - memory_id: obsidian_vault
+    access: read
+    instructions: Check conventions against Obsidian vault memory; never mutate vault notes.
+  - memory_id: session_notes
+    access: read
+    instructions: Read Coder implementation summary to target regression verification.
+  private_memory:
+  - id: verifier_history
+    name: Verifier Episodic Audit Log
+    description: Private historical log of test runs, defect patterns, and pass verdicts
+    backend: file
+    kind: episodic
+    lifetime: persistent
+    path: null
+    format: markdown
+    track_in_git: false
+    seed_content: ''
+    native_scope: null
+    auto_memory_enabled: null
+    mcp_server_id: null
+    mcp_write_scope: null
+    max_entries: null
+    retention_policy: null
+    flush_on_compact: false
+    flush_on_stop: true
+    auto_generate_skills: false
+  native_memory_scope: project
+  permissions:
+    allow_shell: true
+    allow_write: false
+    allow_network: false
+    allowed_commands:
+    - pytest
+    - python -m pytest
+    - git diff
+    - git status
+    blocked_commands:
+    - rm -rf /
+    - git push --force
+  max_turns: 12
+roles: []
+skills: []
+commands: []
+hooks:
+- id: enforce_orchestrator_delegation
+  event: PreToolUse
+  matcher: Write|Edit|MultiEdit
+  target_agent: root_orchestrator
+  action: block
+  command: null
+  message: Root orchestrator cannot edit workspace files directly; delegate code changes to coder.
+- id: require_verifier_pass
+  event: Stop
+  matcher: .*
+  target_agent: root_orchestrator
+  action: block
+  command: null
+  message: 'Cannot finish task until `verifier` has executed and reported VERDICT: PASS.'
+mcp_servers:
+- id: code-graph
+  description: Graph-based Code Intelligence & AST Search. Provides call graphs, semantic search, symbol
+    references, and architecture impact analysis.
+  transport: stdio
+  command: npx
+  args:
+  - -y
+  - '@sdsrs/code-graph@latest'
+  - serve
+  cwd: null
+  url: null
+  headers: {}
+  env:
+    MCP_MODE: stdio
+    LOG_LEVEL: error
+    DISABLE_CONSOLE_OUTPUT: 'true'
+memory_stores:
+- id: obsidian_vault
+  name: Obsidian SDLC Vault Memory
+  description: Persistent Obsidian vault engineering knowledge base (full-vault reads; writes scoped
+    to AgentMemory/SDLC/ with YAML frontmatter and [[wikilinks]])
+  backend: mcp
+  kind: semantic
+  lifetime: persistent
+  path: null
+  format: markdown
+  track_in_git: false
+  seed_content: ''
+  native_scope: null
+  auto_memory_enabled: null
+  mcp_server_id: memory-obsidian-vault
+  mcp_server:
+    id: memory-obsidian-vault
+    description: Obsidian Vault Direct Filesystem Memory Server (MCPVault). Reads and writes Markdown notes,
+      frontmatter, and wikilinks directly in a local Obsidian vault without requiring the Obsidian desktop
+      app to be open.
+    transport: stdio
+    command: npx
+    args:
+    - -y
+    - '@bitbonsai/mcpvault@latest'
+    - ${OBSIDIAN_VAULT_PATH}
+    cwd: null
+    url: null
+    headers: {}
+    env:
+      OBSIDIAN_VAULT_PATH: ''
+  mcp_write_scope: AgentMemory/SDLC
+  max_entries: 200
+  retention_policy: Retain verified architectural decisions and recurring root causes inside `AgentMemory/SDLC/`.
+  flush_on_compact: true
+  flush_on_stop: true
+  auto_generate_skills: true
+- id: session_notes
+  name: Working Session Scratchpad
+  description: Structured JSON handoff log for the current run connecting Planner, Coder, and Verifier
+  backend: file
+  kind: working
+  lifetime: session
+  path: .harness-eval/memory/session_notes.json
+  format: json
+  track_in_git: false
+  seed_content: ''
+  native_scope: null
+  auto_memory_enabled: null
+  mcp_server_id: null
+  mcp_write_scope: null
+  max_entries: 100
+  retention_policy: null
+  flush_on_compact: true
+  flush_on_stop: false
+  auto_generate_skills: false
+memory_flows:
+- id: promote_session_to_obsidian_vault
+  source_memory_id: session_notes
+  target_memory_id: obsidian_vault
+  flow_type: promote
+  trigger: on_stop_or_compact
+  executor_agent_id: coder
+  require_target_write_on_stop: false
+  instructions: Promote verified implementation lessons and architectural decisions from session scratchpad
+    notes into persistent Obsidian Vault notes under AgentMemory/SDLC/ with YAML frontmatter and [[wikilinks]].
+auto_generate_memory_skills: true
+topology:
+  pattern: generator-verifier-loop
+  enforcement_mode: dual
+  entry_node: root_orchestrator
+  edges:
+  - id: e1
+    source: root_orchestrator
+    target: planner
+    condition: 'Step 1: Recall Obsidian vault memory and produce architectural plan'
+    order: 1
+    required: true
+    max_loops: 1
+  - id: e2
+    source: planner
+    target: coder
+    condition: 'Step 2: Hand off plan and session notes for implementation'
+    order: 2
+    required: true
+    max_loops: 1
+  - id: e3
+    source: coder
+    target: verifier
+    condition: 'Step 3: Hand off code changes for independent pytest and diff QA'
+    order: 3
+    required: true
+    max_loops: 3
+  - id: e4
+    source: verifier
+    target: coder
+    condition: 'Conditional: Loop back to coder on VERDICT: FAIL (max 3 loops)'
+    order: 4
+    required: false
+    max_loops: 3
+    edge_type: loopback
+visual_layout:
+  nodes:
+    root_orchestrator:
+      x: 26.0
+      y: -64.0
+    planner:
+      x: -320.0
+      y: 277.0
+    coder:
+      x: 111.0
+      y: 287.0
+    verifier:
+      x: 754.0
+      y: 290.0
+    enforce_orchestrator_delegation:
+      x: 644.0
+      y: -120.0
+    require_verifier_pass:
+      x: 644.0
+      y: 20.0
+    mcp:code-graph:
+      x: 1279.0
+      y: 520.0
+    memory:obsidian_vault:
+      x: 220.0
+      y: 820.0
+    memory:session_notes:
+      x: 720.0
+      y: 820.0

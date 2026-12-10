@@ -104,6 +104,22 @@ MCP_PRESETS: Dict[str, MCPServerSpec] = {
         args=["mem0-mcp-server"],
         env={"MEM0_API_KEY": ""},
     ),
+    "memory-obsidian-vault": MCPServerSpec(
+        id="memory-obsidian-vault",
+        description="Obsidian Vault Direct Filesystem Memory Server (MCPVault). Reads and writes Markdown notes, frontmatter, and wikilinks directly in a local Obsidian vault without requiring the Obsidian desktop app to be open.",
+        transport="stdio",
+        command="npx",
+        args=["-y", "@bitbonsai/mcpvault@latest", "${OBSIDIAN_VAULT_PATH}"],
+        env={"OBSIDIAN_VAULT_PATH": ""},
+    ),
+    "memory-obsidian-rest": MCPServerSpec(
+        id="memory-obsidian-rest",
+        description="Obsidian Local REST API Memory Server (mcp-obsidian). Connects to a running Obsidian desktop vault via the Local REST API community plugin for live search, notes, and frontmatter access.",
+        transport="stdio",
+        command="uvx",
+        args=["mcp-obsidian"],
+        env={"OBSIDIAN_API_KEY": "", "OBSIDIAN_HOST": "127.0.0.1", "OBSIDIAN_PORT": "27124"},
+    ),
 }
 
 

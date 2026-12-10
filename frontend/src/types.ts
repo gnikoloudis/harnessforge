@@ -22,6 +22,8 @@ export type MemoryLifetime = "persistent" | "session";
 export type MemoryAccessMode = "read" | "read_write";
 export type MemoryFileFormat = "markdown" | "json";
 export type NativeMemoryScope = "project" | "user" | "local";
+export type MemoryFlowType = "promote" | "summarize" | "sync" | "archive";
+export type MemoryFlowTrigger = "on_stop_or_compact" | "on_stop" | "on_compact" | "on_demand";
 
 export interface MemoryStoreSpec {
   id: string;
@@ -37,11 +39,24 @@ export interface MemoryStoreSpec {
   native_scope?: NativeMemoryScope | null;
   auto_memory_enabled?: boolean | null;
   mcp_server_id?: string | null;
+  mcp_server?: MCPServerSpec | null;
+  mcp_write_scope?: string | null;
   max_entries?: number | null;
   retention_policy?: string | null;
   flush_on_compact: boolean;
   flush_on_stop: boolean;
   auto_generate_skills: boolean;
+}
+
+export interface MemoryFlowSpec {
+  id: string;
+  source_memory_id: string;
+  target_memory_id: string;
+  flow_type: MemoryFlowType;
+  trigger: MemoryFlowTrigger;
+  executor_agent_id?: string | null;
+  require_target_write_on_stop: boolean;
+  instructions: string;
 }
 
 export interface AgentMemoryBinding {
@@ -275,6 +290,7 @@ export interface AgentArchitecture {
   hooks: HookSpec[];
   mcp_servers: MCPServerSpec[];
   memory_stores?: MemoryStoreSpec[];
+  memory_flows?: MemoryFlowSpec[];
   auto_generate_memory_skills?: boolean;
   topology: TopologySpec;
   visual_layout: {

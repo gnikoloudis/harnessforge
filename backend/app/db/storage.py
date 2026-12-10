@@ -57,8 +57,20 @@ def _atomic_write_text(target_path: Path, content: str) -> None:
 
 def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
     data = sanitize_unicode_data(blueprint.model_dump(mode="json"))
+
+    def _compact_memory_store_list(raw_list: Any) -> None:
+        if not isinstance(raw_list, list):
+            return
+        for item in raw_list:
+            if isinstance(item, dict) and item.get("mcp_server") is None:
+                item.pop("mcp_server", None)
+
     if not data.get("memory_stores"):
         data.pop("memory_stores", None)
+    else:
+        _compact_memory_store_list(data.get("memory_stores"))
+    if not data.get("memory_flows"):
+        data.pop("memory_flows", None)
     if not data.get("auto_generate_memory_skills"):
         data.pop("auto_generate_memory_skills", None)
 
@@ -69,6 +81,8 @@ def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
             agent_dict.pop("memory_access", None)
         if not agent_dict.get("private_memory"):
             agent_dict.pop("private_memory", None)
+        else:
+            _compact_memory_store_list(agent_dict.get("private_memory"))
         if agent_dict.get("native_memory_scope") is None:
             agent_dict.pop("native_memory_scope", None)
 

@@ -32,8 +32,8 @@ orchestrator:
   - glob
   - subagent
   - write
-  mcp_servers:
-  - memory-kg
+  - edit
+  mcp_servers: []
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -75,7 +75,6 @@ subagents:
   - glob
   mcp_servers:
   - code-graph
-  - memory-kg
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -134,7 +133,6 @@ subagents:
   - bash
   mcp_servers:
   - code-graph
-  - memory-kg
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -189,7 +187,6 @@ subagents:
   - bash
   mcp_servers:
   - code-graph
-  - memory-kg
   embedded_mcp_servers:
   - id: playwright
     description: Stdio MCP server (npx -y @playwright/mcp@latest)
@@ -648,17 +645,6 @@ mcp_servers:
     MCP_MODE: stdio
     LOG_LEVEL: error
     DISABLE_CONSOLE_OUTPUT: 'true'
-- id: memory-kg
-  description: Knowledge Graph Memory Server for entities, relations, and persistent observations
-  transport: stdio
-  command: npx
-  args:
-  - -y
-  - '@modelcontextprotocol/server-memory'
-  cwd: null
-  url: null
-  headers: {}
-  env: {}
 memory_stores:
 - id: project_memory
   name: Shared Project Memory
@@ -710,11 +696,33 @@ memory_stores:
   native_scope: null
   auto_memory_enabled: null
   mcp_server_id: memory-kg
+  mcp_server:
+    id: memory-kg
+    description: Knowledge Graph Memory Server for entities, relations, and persistent observations
+    transport: stdio
+    command: npx
+    args:
+    - -y
+    - '@modelcontextprotocol/server-memory'
+    cwd: null
+    url: null
+    headers: {}
+    env: {}
   max_entries: null
   retention_policy: null
   flush_on_compact: false
   flush_on_stop: false
   auto_generate_skills: false
+memory_flows:
+- id: promote_session_to_project_memory
+  source_memory_id: session_notes
+  target_memory_id: project_memory
+  flow_type: promote
+  trigger: on_stop_or_compact
+  executor_agent_id: coder
+  require_target_write_on_stop: false
+  instructions: Promote verified architectural conventions, invariants, and durable root-cause fixes from
+    session notes into persistent project_memory before compaction or completion.
 auto_generate_memory_skills: true
 topology:
   pattern: generator-verifier-loop
@@ -798,9 +806,6 @@ visual_layout:
     mcp:code-graph:
       x: 532.0
       y: 1364.0
-    mcp:memory-kg:
-      x: 69.0
-      y: 1311.0
     memory:project_memory:
       x: 136.0
       y: 866.0

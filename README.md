@@ -81,11 +81,11 @@ Every directed workflow arrow (`TopologyEdge`) carries an explicit `order` (`1..
 ### First-Class Blueprint Memory
 
 HarnessForge models persistent and ephemeral agent memory directly inside `AgentArchitecture` YAML and on the Studio canvas:
-- **3 Backends & 4 Memory Kinds:** Declare `file` (`.md`/`.json`), `native` (`project`/`user`/`local` harness memory), or `mcp` (Knowledge Graph, SQLite, or Mem0 server) stores across **`semantic`**, **`episodic`**, **`working`**, and **`procedural`** memory kinds (`persistent` or `session` lifetime).
-- **Shared + Agent-Private Scoping with Least-Privilege `R` / `RW` Enforcement:** Share stores via `memory_stores` + `memory_access` (`read` [`R`] or `read_write` [`RW`]) or scope private scratchpads inside an agent (`private_memory`). Runtime hooks (`.harness-eval/hook_runner.py` and OpenCode's TS plugin) intercept and block unauthorized writes to `read`-only stores.
-- **Auto-Generated `/remember` & `/recall` Skills + Compaction/Stop Flush Lifecycle:** Automatically synthesizes `/recall` and `/remember` skills when enabled, injects `SessionStart` recall reminders, and enforces `PreCompact` (`context_compaction_threshold_pct`) & `Stop` flush checkpoints (`flush_on_compact`, `flush_on_stop`).
+- **3 Backends, Single-Box Embedded MCPs & 4 Memory Kinds:** Declare `file` (`.md`/`.json`), `native` (`project`/`user`/`local` harness memory), or self-contained single-box `mcp` (`MemoryStoreSpec.mcp_server` inline for Obsidian Vault, Obsidian REST API, Knowledge Graph, SQLite, Mem0, or custom MCP — no duplicate Purple `MCP` canvas node required) across **`semantic`**, **`episodic`**, **`working`**, and **`procedural`** memory kinds (`persistent` or `session` lifetime).
+- **Shared + Agent-Private Scoping, Memory-to-Memory Flows (`memory_flows`) & Least-Privilege `R` / `RW` Enforcement:** Share stores via `memory_stores` + `memory_access` (`read` [`R`] or `read_write` [`RW`]) or scope private stores inside an agent (`private_memory`). Connect Memory → Memory edges (`MemoryFlowSpec`: `promote`, `summarize`, `sync`, `archive`) with triggers (`on_stop_or_compact`, `on_stop`, `on_compact`, `on_demand`), optional executor assignment, and hard Stop write gates (`require_target_write_on_stop`). Optional `mcp_write_scope` enforces full-store reads alongside fail-closed subfolder-scoped writes across `.harness-eval/hook_runner.py`, OpenCode's TS plugin, and `trajectory.py`.
+- **Auto-Generated `/remember` & `/recall` Skills + Compaction/Stop Flush Lifecycle:** Automatically synthesizes `/recall` and `/remember` skills (including active Memory-to-Memory Flow instructions) when enabled, injects `SessionStart` recall reminders, surfaces active flows in `PreCompact`, and tracks `written_memory_store_ids` at runtime for `Stop` flow verification.
 - **Safe Workspace Persistence vs. Clean Sandbox Seeding:** Re-deploying into an existing workspace preserves persistent memory files (`preserve_existing_memory=True`), whereas benchmark sandboxes always seed fresh initial state (`preserve_existing_memory=False`) and exclude `track_in_git: false` non-`.harness-eval` memory from task diff scoring.
-- **Studio Canvas & Inspector Integration:** Adds the **Rose/Pink 6th canvas node family (`Memory Store`)**, a right-hand **`Memory`** sub-tab with **4 one-click templates** (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*), and an **Agent Memory** configuration panel inside the Node Inspector.
+- **Studio Canvas & Inspector Integration:** Adds the **Rose/Pink 6th canvas node family (`Memory Store`)** with a unified **Storage / Memory Type** selector, a right-hand **`Memory`** sub-tab with **5 one-click self-contained templates** (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*, *Obsidian Vault MCP*), drag-to-connect **Memory → Memory Flows** edges (click any flow arrow to open the **Memory Flow Editor** in the right panel, or press `Delete`/`Backspace` to remove it), and an **Agent Memory** configuration panel inside the Node Inspector.
 
 ---
 
@@ -145,7 +145,7 @@ flowchart TD
 ### Directory-to-Architecture Reverse-Compiler (`Import Folder` / `harnessforge import-dir`)
 Already have agents configured in an existing repository? HarnessForge includes a deterministic + heuristic reverse-compiler (`backend/app/importers/directory_importer.py`):
 - **Auto-detects** Antigravity (`.agents/plugins/*`, `GEMINI.md`), Claude Code (`CLAUDE.md`, `.claude/`, `.mcp.json`), OpenCode (`AGENTS.md`, `opencode.json`, `.opencode/`), or generic `AGENTS.md` / `mcp.json` layouts.
-- **Lossless Round-Trip + Heuristic Memory Detection:** Restores exact topology patterns, `pattern_config`, edge semantics, and shared/private memory configs when `.harness-eval/topology_config.json` is present—or heuristically detects `MEMORY.md` / `CLAUDE.local.md` / `.claude/MEMORY.md`, subagent `memory:` frontmatter, `autoMemoryEnabled`, OpenCode extra `instructions`, and memory MCPs (`memory-kg`, `server-memory`, `mem0`).
+- **Lossless Round-Trip + Heuristic Memory Detection:** Restores exact topology patterns, `pattern_config`, edge semantics, and shared/private memory configs (including `mcp_write_scope`) when `.harness-eval/topology_config.json` is present—or heuristically detects `MEMORY.md` / `CLAUDE.local.md` / `.claude/MEMORY.md`, subagent `memory:` frontmatter, `autoMemoryEnabled`, OpenCode extra `instructions`, and memory MCPs (`memory-kg`, `server-memory`, `mem0`, `obsidian`, `mcpvault`).
 - **Automatic Secret Redaction**: Replaces literal tokens, API keys, passwords, and bearer headers in MCP `env`/`headers` with safe `${ENV_VAR}` placeholders (`--redact` enabled by default).
 - **Skill Bundle Linking**: Preserves multi-file skill folders (`SKILL.md` + `references/`, `scripts/`, `assets/`) via `SkillSpec.source_dir`.
 
@@ -238,15 +238,15 @@ You can deploy any blueprint directly into an external project directory, link a
 ## Reference Catalogs
 
 <details>
-<summary><strong>1. Architecture Blueprints Catalog (21 Git-Tracked)</strong></summary>
+<summary><strong>1. Architecture Blueprints Catalog (23 Git-Tracked)</strong></summary>
 
 Verified via `git ls-files blueprints/`:
 
 | Blueprint File (`blueprints/`) | ID | Pattern | Enforcement | Subagents | MCPs / Memory | Git Status |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- |
 | `planner-coder-verifier.yaml` | `planner-coder-verifier` | `sequential-pipeline` | `prompt` | 3 | `playwright`, `code-graph` | Tracked |
-| `memory-augmented-sdlc.yaml` | `memory-augmented-sdlc` | `generator-verifier-loop` | `dual` | 3 | `code-graph`, `memory-kg` *(+3 shared memory stores)* | Tracked |
-| `memory-augmented-sdlc-react-python.yaml` | `memory-augmented-sdlc-react-python` | `generator-verifier-loop` | `dual` | 3 | `code-graph`, `memory-kg`, `playwright` *(embedded; +3 shared + 3 private memory stores)* | Tracked |
+| `memory-augmented-sdlc.yaml` | `memory-augmented-sdlc` | `generator-verifier-loop` | `dual` | 3 | `code-graph` *(+single-box `kg_memory` [`memory-kg`], `project_memory`, `session_notes` + promote flow)* | Tracked |
+| `memory-augmented-sdlc-react-python.yaml` | `memory-augmented-sdlc-react-python` | `generator-verifier-loop` | `dual` | 3 | `code-graph`, `playwright` *(embedded; +single-box `kg_memory` [`memory-kg`], `project_memory`, `session_notes` + promote flow & 3 private stores)* | Tracked |
 | `planner-coder-verifier-custom.yaml` | `planner-coder-verifier-custom` | `generator-verifier-loop` | `dual` | 5 | `codegraph` | Tracked |
 | `custom-sdlc.yaml` | `custom-sdlc` | `generator-verifier-loop` | `dual` | 5 | `codegraph` | Tracked |
 | `solo-generalist.yaml` | `solo-generalist` | `solo` | `dual` | 0 | — | Tracked |
@@ -265,6 +265,8 @@ Verified via `git ls-files blueprints/`:
 | `ted-publication-analysus.yaml` | `ted-publication-analysus` | `solo` | `dual` | 0 | `harnessforge` | Tracked |
 | `gated-verification-system.yaml` | `gated-verification-system` | `gated-verification` | `dual` | 3 | — | Tracked |
 | `solo-baseline.yaml` | `solo-baseline` | `solo` | `dual` | 1 | — | Tracked |
+| `obsidian-knowledge-team.yaml` | `obsidian-knowledge-team` | `generator-verifier-loop` | `dual` | 3 | *(single-box `obsidian_vault` [`memory-obsidian-vault`, `mcp_write_scope: AgentMemory/KnowledgeTeam`] + `session_notes` + promote flow)* | Tracked |
+| `obsidian-memory-sdlc.yaml` | `obsidian-memory-sdlc` | `generator-verifier-loop` | `dual` | 3 | `code-graph` *(+single-box `obsidian_vault` [`memory-obsidian-vault`, `mcp_write_scope: AgentMemory/SDLC`] + `session_notes` + promote flow)* | Tracked |
 
 </details>
 
@@ -337,7 +339,7 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 </details>
 
 <details>
-<summary><strong>5. FastMCP Server (20 Tools, 11 Presets, Cross-Platform Config &amp; 3 Demos)</strong></summary>
+<summary><strong>5. FastMCP Server (20 Tools, 13 Presets, Cross-Platform Config &amp; 3 Demos)</strong></summary>
 
 #### All 20 Exposed FastMCP Tools (`app.mcp.server`)
 
@@ -350,8 +352,8 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 | **Deploy & Benchmark (3)** | `compile_and_deploy_system` *(supports `skip_global_mcp_duplicates=True`)*, `create_benchmark_task`, `run_benchmark_task` |
 | **Evaluate & Advise (2)** | `evaluate_workspace_deliverables`, `get_advisor_recommendations` |
 
-#### 11 Built-In MCP Catalog Presets (`backend/app/mcp/catalog.py`)
-`sqlite` &bull; `yahoofinance` &bull; `code-graph` (`npx -y @sdsrs/code-graph@latest serve`) &bull; `stitch` &bull; `postgres` &bull; `github` &bull; `playwright` (`npx -y @playwright/mcp@latest --headless`) &bull; `filesystem` &bull; `memory-kg` &bull; `memory-sqlite` &bull; `memory-mem0` *(plus automatic host detection from workspace `mcp.json`, `.agent/mcp.json`, `.agents/mcp.json`, `opencode.json`, `~/.codegraphcontext/mcp.json`, and global Antigravity `~/.gemini/config/mcp_config.json` + enabled `~/.gemini/config/plugins/*/{mcp_config.json,.mcp.json}`)*.
+#### 13 Built-In MCP Catalog Presets (`backend/app/mcp/catalog.py`)
+`sqlite` &bull; `yahoofinance` &bull; `code-graph` (`npx -y @sdsrs/code-graph@latest serve`) &bull; `stitch` &bull; `postgres` &bull; `github` &bull; `playwright` (`npx -y @playwright/mcp@latest --headless`) &bull; `filesystem` &bull; `memory-kg` &bull; `memory-sqlite` &bull; `memory-mem0` &bull; `memory-obsidian-vault` (`npx -y @bitbonsai/mcpvault@latest ${OBSIDIAN_VAULT_PATH}`) &bull; `memory-obsidian-rest` (`uvx mcp-obsidian`) *(plus automatic host detection from workspace `mcp.json`, `.agent/mcp.json`, `.agents/mcp.json`, `opencode.json`, `~/.codegraphcontext/mcp.json`, and global Antigravity `~/.gemini/config/mcp_config.json` + enabled `~/.gemini/config/plugins/*/{mcp_config.json,.mcp.json}`)*.
 
 #### Cross-Platform `mcp.json` Configuration
 Replace `/path/to/harnessforge` with your local clone path (on Windows, use `C:/path/to/harnessforge/backend/.venv/Scripts/python.exe` with forward slashes):
@@ -461,7 +463,7 @@ npm run build
 │   │   ├── db/             # SQLite run/telemetry DB & YAML storage
 │   │   ├── evaluator/      # 4-layer engine: deterministic, trajectory, judge, advisor + A/B matrix
 │   │   ├── importers/      # Directory-to-architecture reverse-compiler + secret redaction
-│   │   ├── mcp/            # FastMCP server (20 tools) & 11-preset catalog
+│   │   ├── mcp/            # FastMCP server (20 tools) & 13-preset catalog
 │   │   ├── patterns/       # 7 canonical + 6 legacy pattern registry & scaffolder
 │   │   ├── runner/         # Isolated Git sandbox runner & transcript parsers
 │   │   ├── schemas/        # Pydantic v2 models (blueprint, task, evaluation)

@@ -90,10 +90,11 @@ npm install
 Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to complete a full design-to-evaluation cycle:
 
 ### Step 1: Explore an Architecture in Tab 1 (`1. Architecture Studio`)
-1. Look at the **left sidebar** under **Architecture Blueprints**. You will see all **21 pre-built blueprints** from `blueprints/`—including:
+1. Look at the **left sidebar** under **Architecture Blueprints**. You will see all **23 pre-built blueprints** from `blueprints/`—including:
    - **Solo Generalist Agent (Baseline)** (`solo-generalist`): 1 root agent doing everything alone.
    - **Planner -> Coder <-> Verifier (Actor-Critic Loop)** (`planner-coder-verifier`): 1 root orchestrator coordinating 3 specialized subagents.
-   - **Memory-Augmented SDLC (React+Python)** (`memory-augmented-sdlc-react-python`): 3 specialized subagents with shared + private memory stores, Knowledge Graph + `code-graph` + embedded `playwright` MCPs, and `/recall` + `/remember` skills.
+   - **Memory-Augmented SDLC (React+Python)** (`memory-augmented-sdlc-react-python`): 3 specialized subagents with shared + private memory stores, self-contained single-box Knowledge Graph (`memory-kg` inline in `kg_memory`) + promote memory flow + `code-graph` + embedded `playwright` MCPs, and `/recall` + `/remember` skills.
+   - **Obsidian Knowledge & Research Team** (`obsidian-knowledge-team`) & **Obsidian Memory SDLC** (`obsidian-memory-sdlc`): Knowledge and engineering teams wired to a self-contained single-box `obsidian_vault` MCP store (`memory-obsidian-vault`, full-vault reads + `mcp_write_scope` subfolder protection) plus a `session_notes -> obsidian_vault` promote flow.
    - **Parallel Specialist Swarm** (`parallel-specialist-swarm`): A triage coordinator fanning out to backend, security, and test specialists.
 2. Click on **Planner -> Coder <-> Verifier**.
 3. On the **center canvas**, click any node card (for example, click **Architecture Planner (`planner`)** or **Implementation Engineer (`coder`)**).
@@ -151,8 +152,9 @@ Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to compl
 - **Roles Manager (`Roles` Right-Rail Button & `role_id`)**:
   - Click **`Roles`** on the right icon rail (`RolesManagerPanel`) to define reusable `RoleSpec` templates once (compiled into `## Role Definition` inside subagent prompts) with default model tiers, tools, and permissions, then link subagents via `role_id`.
   - If a subagent references a missing `role_id`, the amber **Unresolved role_id** banner offers one-click **`Create Role`** or **`Unlink`**.
-- **Memory Manager & Agent Memory (`Memory` Right-Rail Button & `AgentMemoryConfigPanel`)**:
-  - Click **`Memory`** on the right icon rail to manage shared `memory_stores` (with 4 one-click starter templates: *Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*) across `file`, `native`, and `mcp` backends and `semantic`, `episodic`, `working`, and `procedural` kinds.
+- **Memory Manager, Unified Single-Box MCPs & Memory-to-Memory Flows (`Memory` Right-Rail Button & `AgentMemoryConfigPanel`)**:
+  - Click **`Memory`** on the right icon rail to manage shared `memory_stores` (with **5 one-click self-contained templates**: *Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*, and *Obsidian Vault MCP*) using a unified **Storage / Memory Type** selector that embeds `mcp_server` inline directly inside the Rose store box (`memory-obsidian-vault`, `memory-obsidian-rest`, `memory-kg`, `memory-sqlite`, `memory-mem0`, or custom MCP — no separate Purple `Independent MCP` card required), alongside optional `mcp_write_scope` (allowing full-vault reads while fail-closed blocking writes outside that subfolder).
+  - Connect **Memory → Memory Flows** (`blueprint.memory_flows`) by dragging from one Rose Memory Store handle to another on the canvas (or via **Memory Flows** in the Memory tab / Inspector) to define `promote`, `summarize`, `sync`, or `archive` rules with triggers (`on_stop_or_compact`, `on_stop`, `on_compact`, `on_demand`), optional `executor_agent_id`, and strict `require_target_write_on_stop` Stop gating; click any flow arrow on the canvas to open its Memory Flow Editor in the right panel (`Delete`/`Backspace` removes it).
   - Inside any agent's **`Inspect`** panel (`AgentMemoryConfigPanel`), bind shared stores with least-privilege **`read` (`R`)** or **`read_write` (`RW`)** access, add agent-private `private_memory` stores, set `native_memory_scope`, and toggle auto-generated `/recall` + `/remember` skills and `PreCompact` / `Stop` flush checkpoints.
 - **MCP Scopes: Embedded (`embedded_mcp_servers`) vs. Independent (`mcp_servers`)**:
   - Attach **Embedded MCPs** privately inside an individual agent's Inspector (`embedded_mcp_servers`, auto-namespaced if identical raw IDs appear on multiple agents), or wire **Independent MCPs** as shared purple canvas nodes (`mcp_servers`).
@@ -294,7 +296,7 @@ Every completed run is graded on a 0–100 composite scale:
 - **Layer 2 — Topology Adherence (20%) & Efficiency (15%)**:
   - Did the orchestrator invoke all `required: true` subagent edges in the right order?
   - Were there blocked hook violations, failed tool retries, or redundant file reads? (Byte-paginated `read_file` slices are tracked by `(agent_id, path, StartLine, EndLine, ByteOffset)` so sequential chunks do not count as redundant reads.)
-  - Includes **Blueprint Memory Telemetry (Layer 2)** (`Memory Reads`, `Memory Writes`, `Blocked RO Writes`) and a **Per-Node Breakdown** showing exact tokens, cost, and time spent by each subagent (powered on Antigravity by discovery across root `.harness-eval/` + `.agents/plugins/<id>/.harness-eval/`, latest `root_conversation_id` scoping, and `PLANNER_RESPONSE` transcript usage accounting).
+  - Includes **Blueprint Memory Telemetry (Layer 2)** (`Memory Reads`, `Memory Writes`, `Blocked RO Writes`), runtime tracking of `written_memory_store_ids` with `PreCompact` / `Stop` memory-flow reminders or strict target-write Stop gates, and a **Per-Node Breakdown** showing exact tokens, cost, and time spent by each subagent (powered on Antigravity by discovery across root `.harness-eval/` + `.agents/plugins/<id>/.harness-eval/`, latest `root_conversation_id` scoping, and `PLANNER_RESPONSE` transcript usage accounting).
 - **Layer 3 — LLM-as-a-Judge & Human Rating (20%)**:
   - Grades the run from 1.0–5.0 across **Task Correctness**, **Code Quality**, and **Orchestration Fidelity**.
   - Lets you save your own 1–5 star human rating and review notes.
@@ -499,7 +501,7 @@ Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\ha
 | **Discovery** | `list_architecture_patterns` | Returns all 7 canonical patterns with trade-offs, capability pills, and `default_pattern_config`. |
 | **Discovery** | `list_blueprints_and_tasks` | Summarizes all saved blueprints (including MCP bindings) and benchmark tasks. |
 | **Discovery** | `inspect_blueprint` | Returns raw YAML, topology, roles, skills, commands, hooks, and MCP scope summary for `blueprint_id`. |
-| **Authoring** | `describe_and_build_system` | Scaffolds or constructs full custom `AgentArchitecture` blueprints from description, canonical/legacy pattern, custom orchestrator/subagents/roles/skills/commands/hooks/edges, `pattern_config_json`, and independent/embedded MCPs (`save=True`). |
+| **Authoring** | `describe_and_build_system` | Scaffolds or constructs full custom `AgentArchitecture` blueprints from description, canonical/legacy pattern, custom orchestrator/subagents/roles/skills/commands/hooks/edges, `pattern_config_json`, `memory_stores_json`, `memory_flows_json`, `auto_generate_memory_skills`, and independent/embedded MCPs (`save=True`). |
 | **Authoring** | `save_blueprint` | Creates or upserts a validated blueprint from `blueprint_yaml` or `blueprint_spec` (preserving/populating layout). |
 | **Authoring** | `update_blueprint` | Deep-merges partial `patch_spec` or `patch_yaml` onto an existing blueprint (`merge_lists_by_id` option). |
 | **Authoring** | `delete_blueprint` | Deletes a saved blueprint YAML file by `blueprint_id`. |
@@ -508,8 +510,8 @@ Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\ha
 | **MCP Scope** | `upsert_blueprint_mcp_server` | Adds or updates an `independent` (shared) or `embedded` (private `owner_agent_id`) MCP server on a blueprint. |
 | **MCP Scope** | `convert_blueprint_mcp_scope` | Converts an MCP server between `embedded` and `independent` scopes (`keep_shared_copy` option). |
 | **MCP Scope** | `remove_blueprint_mcp_server` | Removes or detaches (`detach_only=True`) an independent or embedded MCP server from a blueprint. |
-| **Memory** | `upsert_blueprint_memory` | Creates or updates a `shared` or `private` memory store (`file`, `native`, or `mcp`; `semantic`/`episodic`/`working`/`procedural`) with optional `agent_bindings_json` (`read` / `read_write`) and `/recall` + `/remember` auto-skills. |
-| **Memory** | `remove_blueprint_memory` | Removes a `shared` or `private` memory store or detaches an agent `memory_access` binding (`detach_only=True`). |
+| **Memory** | `upsert_blueprint_memory` | Creates or updates a `shared` or `private` memory store (`file`, `native`, or single-box inline `mcp` via `mcp_server_json` + optional `mcp_write_scope`; `semantic`/`episodic`/`working`/`procedural`) with least-privilege `agent_bindings_json` (`read` / `read_write`) and `/recall` + `/remember` auto-skills. |
+| **Memory** | `remove_blueprint_memory` | Removes a `shared` or `private` memory store (pruning orphaned `memory_flows`) or detaches an agent `memory_access` binding (`detach_only=True`). |
 | **Deploy** | `compile_and_deploy_system` | Compiles a persisted `blueprint_id` or inline YAML/spec for `claude_code`, `antigravity`, or `opencode`, deploys to `target_workspace_dir`, optionally links `external_docs_dir`, and supports `skip_global_mcp_duplicates=True` (default) for Antigravity. |
 | **Benchmark** | `create_benchmark_task` | Creates and saves a new `TaskSpec` YAML (`task_id`, `verifiers_json`, `workspace_source`, `rubric_dimensions_json`). |
 | **Benchmark** | `run_benchmark_task` | Executes a benchmark task (`simulated_benchmark`, `headless`, or `interactive`) in an isolated sandbox. |

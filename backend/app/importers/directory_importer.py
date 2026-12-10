@@ -30,6 +30,7 @@ from app.schemas.blueprint import (
     HookSpec,
     LEGACY_TOPOLOGY_PATTERNS,
     MCPServerSpec,
+    MemoryFlowSpec,
     MemoryStoreSpec,
     NodePosition,
     OrchestratorSpec,
@@ -42,6 +43,7 @@ from app.schemas.blueprint import (
     TopologySpec,
     VisualLayout,
     resolve_effective_memory_path,
+    resolve_memory_mcp_server_id,
     validate_safe_slug_id,
 )
 from app.utils.unicode import (
@@ -444,7 +446,7 @@ def _parse_mcp_badges_list(raw_text: str) -> tuple[List[str], List[tuple[str, st
         return shared, embedded
 
     pattern = re.compile(
-        r"`([^`]+)`\s*\((shared|embedded(?:,\s*raw ID:\s*`([^`]+)`)?)\)",
+        r"`([^`]+)`\s*\((shared|embedded(?:,\s*raw ID:\s*`([^`]+)`)?|memory:\s*`[^`]+`(?:,\s*raw ID:\s*`[^`]+`)?)\)",
         re.IGNORECASE,
     )
     matched_any = False
@@ -455,6 +457,9 @@ def _parse_mcp_badges_list(raw_text: str) -> tuple[List[str], List[tuple[str, st
         raw_id = (m.group(3) or cid).strip()
         if scope_text.startswith("embedded"):
             embedded.append((cid, raw_id))
+        elif scope_text.startswith("memory:"):
+            # Memory-bound inline MCPs belong to their MemoryStoreSpec, not agent.mcp_servers
+            continue
         else:
             if cid not in shared:
                 shared.append(cid)
@@ -614,6 +619,7 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
         "agy_define_subagents": agy_define_subagents,
         "claude_memory_imports": claude_memory_imports,
         "memory_stores": [],
+        "memory_flows": [],
         "agent_memory_bindings": {},
         "auto_generate_memory_skills": False,
         "raw_clean_markdown": cleaned_no_appendix.strip(),
@@ -913,11 +919,22 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
             desc_val = (m_m.group(6) or "").strip()
             assigned_raw = m_m.group(7).strip()
 
-            scope: Literal["shared", "embedded"] = "shared"
+            scope: Literal["shared", "embedded", "memory"] = "shared"
             owner_agent_id: Optional[str] = None
+            owner_memory_id: Optional[str] = None
             raw_id = compiled_id
             m_emb = re.match(
                 r"^embedded\s+on\s+`([^`]+)`(?:,\s*raw ID:\s*`([^`]+)`)?$",
+                scope_raw,
+                re.IGNORECASE,
+            )
+            m_mem_priv = re.match(
+                r"^private\s+memory\s+`([^`]+)`\s+on\s+`([^`]+)`(?:,\s*raw ID:\s*`([^`]+)`)?$",
+                scope_raw,
+                re.IGNORECASE,
+            )
+            m_mem_shared = re.match(
+                r"^memory\s+store\s+`([^`]+)`(?:,\s*raw ID:\s*`([^`]+)`)?$",
                 scope_raw,
                 re.IGNORECASE,
             )
@@ -926,6 +943,20 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
                 owner_agent_id = m_emb.group(1).strip()
                 raw_id = (m_emb.group(2) or compiled_id).strip()
                 assigned_agents = [owner_agent_id]
+            elif m_mem_priv:
+                scope = "memory"
+                owner_memory_id = m_mem_priv.group(1).strip()
+                owner_agent_id = m_mem_priv.group(2).strip()
+                raw_id = (m_mem_priv.group(3) or compiled_id).strip()
+                assigned_agents = [owner_agent_id]
+            elif m_mem_shared:
+                scope = "memory"
+                owner_memory_id = m_mem_shared.group(1).strip()
+                raw_id = (m_mem_shared.group(2) or compiled_id).strip()
+                if "Unbound" in assigned_raw or "Unassigned" in assigned_raw:
+                    assigned_agents = []
+                else:
+                    assigned_agents = re.findall(r"`([^`]+)`", assigned_raw)
             else:
                 if "Unassigned" in assigned_raw:
                     assigned_agents = []
@@ -937,6 +968,7 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
                 "raw_id": raw_id,
                 "scope": scope,
                 "owner_agent_id": owner_agent_id,
+                "owner_memory_id": owner_memory_id,
                 "assigned_agents": assigned_agents,
                 "transport": transport,
                 "endpoint": endpoint,
@@ -972,16 +1004,20 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
             path_val: Optional[str] = None
             native_scope: Optional[str] = None
             mcp_srv_id: Optional[str] = None
+            write_scope_val: Optional[str] = None
             if loc_raw:
-                m_p = re.search(r"path:\s*`([^`]+)`", loc_raw)
+                m_p = re.search(r"\bpath:\s*`([^`]+)`", loc_raw)
                 if m_p:
                     path_val = m_p.group(1).strip()
-                m_sc = re.search(r"scope:\s*`([^`]+)`", loc_raw)
+                m_sc = re.search(r"\bscope:\s*`([^`]+)`", loc_raw)
                 if m_sc:
                     native_scope = m_sc.group(1).strip()
-                m_mc = re.search(r"mcp:\s*`([^`]+)`", loc_raw)
+                m_mc = re.search(r"\bmcp:\s*`([^`]+)`", loc_raw)
                 if m_mc:
                     mcp_srv_id = m_mc.group(1).strip()
+                m_ws = re.search(r"\bwrite_scope:\s*`([^`]+)`", loc_raw)
+                if m_ws:
+                    write_scope_val = m_ws.group(1).strip().rstrip("/") or None
 
             flush_compact = "flush_on_compact=True" in flags_raw
             flush_stop = "flush_on_stop=True" in flags_raw
@@ -1000,6 +1036,7 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
                         track_in_git=track_git,
                         native_scope=native_scope,  # type: ignore[arg-type]
                         mcp_server_id=mcp_srv_id,
+                        mcp_write_scope=write_scope_val,
                         flush_on_compact=flush_compact,
                         flush_on_stop=flush_stop,
                     )
@@ -1010,6 +1047,44 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
                 result["agent_memory_bindings"].setdefault(ag_id, []).append(
                     AgentMemoryBinding(memory_id=mid, access=acc)  # type: ignore[arg-type]
                 )
+
+        flow_re = re.compile(
+            r"^-\s+\*\*`([^`]+)`\*\*\s*\(`([^`]+)`\s*->\s*`([^`]+)`\)\s*"
+            r"\[`([^`]+)`,\s*trigger=`([^`]+)`\](.*)$"
+        )
+        for line in sec6c.splitlines():
+            m_fl = flow_re.match(line.strip())
+            if not m_fl:
+                continue
+            fid, src_mid, tgt_mid, ftype, ftrig, rest = (g.strip() for g in m_fl.groups())
+            exec_ag: Optional[str] = None
+            req_stop = False
+            m_ex = re.search(r"\|\s*\*\*Executor\*\*:\s*`([^`]+)`", rest)
+            if m_ex:
+                exec_ag = m_ex.group(1).strip()
+            m_gt = re.search(r"\|\s*\*\*Require Target Write on Stop\*\*:\s*`(True|False)`", rest)
+            if m_gt:
+                req_stop = m_gt.group(1).strip() == "True"
+            tail = rest
+            if "—" in tail:
+                instr_val = tail.split("—", 1)[1].strip()
+            else:
+                instr_val = ""
+            try:
+                result["memory_flows"].append(
+                    MemoryFlowSpec(
+                        id=fid,
+                        source_memory_id=src_mid,
+                        target_memory_id=tgt_mid,
+                        flow_type=ftype if ftype in ("promote", "summarize", "sync", "archive") else "promote",  # type: ignore[arg-type]
+                        trigger=ftrig if ftrig in ("on_stop_or_compact", "on_stop", "on_compact", "on_demand") else "on_stop_or_compact",  # type: ignore[arg-type]
+                        executor_agent_id=exec_ag,
+                        require_target_write_on_stop=req_stop,
+                        instructions=instr_val,
+                    )
+                )
+            except Exception:
+                continue
 
     return result
 
@@ -1669,8 +1744,9 @@ def _resolve_mcp_scopes_into_blueprint(
     agent_shared_hints: Dict[str, List[str]],
     agent_embedded_hints: Dict[str, List[tuple[str, str]]],
     attach_unassigned_to_orchestrator: bool = False,
+    out_memory_mcp_specs: Optional[Dict[str, MCPServerSpec]] = None,
 ) -> tuple[List[MCPServerSpec], List[str]]:
-    """Separate independent shared MCPs from per-agent embedded MCPs."""
+    """Separate independent shared MCPs, per-agent embedded MCPs, and memory-store inline MCPs."""
     warnings: List[str] = []
     _merge_mcp_hints_from_section6b(raw_mcp_specs, contract_mcp_scopes)
 
@@ -1679,9 +1755,12 @@ def _resolve_mcp_scopes_into_blueprint(
 
     # Build compiled_id -> (owner_agent_id, raw_id) map for embedded MCPs
     embedded_map: Dict[str, tuple[str, str]] = {}
+    memory_scoped_ids: set[str] = set()
     for cid, info in contract_mcp_scopes.items():
         if info.get("scope") == "embedded" and info.get("owner_agent_id") in agent_by_id:
             embedded_map[cid] = (str(info["owner_agent_id"]), str(info.get("raw_id") or cid))
+        elif info.get("scope") == "memory":
+            memory_scoped_ids.add(cid)
 
     for ag_id, pairs in agent_embedded_hints.items():
         if ag_id not in agent_by_id:
@@ -1690,12 +1769,12 @@ def _resolve_mcp_scopes_into_blueprint(
             if cid not in embedded_map:
                 embedded_map[cid] = (ag_id, raw_id or cid)
 
-    # Heuristic fallback: `<agent_id>__<raw_id>` namespaced MCP in config JSON when not marked shared
+    # Heuristic fallback: `<agent_id>__<raw_id>` namespaced MCP in config JSON when not marked shared or memory
     for cid in raw_mcp_specs:
-        if cid in embedded_map:
+        if cid in embedded_map or cid in memory_scoped_ids:
             continue
         sc_info = contract_mcp_scopes.get(cid)
-        if sc_info and sc_info.get("scope") == "shared":
+        if sc_info and sc_info.get("scope") in ("shared", "memory"):
             continue
         if "__" in cid:
             prefix, raw_part = cid.split("__", 1)
@@ -1706,7 +1785,10 @@ def _resolve_mcp_scopes_into_blueprint(
     independent_ids: set[str] = set()
 
     for cid, srv in raw_mcp_specs.items():
-        if cid in embedded_map:
+        if cid in memory_scoped_ids:
+            if out_memory_mcp_specs is not None:
+                out_memory_mcp_specs[cid] = srv.model_copy(deep=True)
+        elif cid in embedded_map:
             owner_id, raw_id = embedded_map[cid]
             owner = agent_by_id[owner_id]
             existing_emb_ids = {s.id for s in owner.embedded_mcp_servers}
@@ -1721,7 +1803,7 @@ def _resolve_mcp_scopes_into_blueprint(
         ordered_shared: List[str] = []
         seen_shared: set[str] = set()
         for mid in [*ag.mcp_servers, *agent_shared_hints.get(ag.id, [])]:
-            if mid in embedded_map:
+            if mid in embedded_map or mid in memory_scoped_ids:
                 continue
             if mid not in independent_ids:
                 # Keep warning rather than silently breaking if referenced in agent prompt
@@ -3559,7 +3641,7 @@ def _apply_topology_config_fast_path(
     orchestrator: OrchestratorSpec,
     subagents: List[SubagentSpec],
     skill_edges: List[TopologyEdge],
-) -> tuple[TopologySpec, List[HookSpec], str, List[MemoryStoreSpec], bool]:
+) -> tuple[TopologySpec, List[HookSpec], str, List[MemoryStoreSpec], List[MemoryFlowSpec], bool]:
     """Restore exact topology, pattern_config, enforcement_mode, permissions, edges, hooks, and memory from topology_config.json."""
     tc_orch = tc.get("orchestrator") if isinstance(tc.get("orchestrator"), dict) else {}
     if tc_orch:
@@ -3638,6 +3720,13 @@ def _apply_topology_config_fast_path(
                 tc_memory_stores.append(MemoryStoreSpec.model_validate(raw_m))
             except Exception:
                 continue
+    tc_memory_flows: List[MemoryFlowSpec] = []
+    for raw_f in tc.get("memory_flows") or []:
+        if isinstance(raw_f, dict):
+            try:
+                tc_memory_flows.append(MemoryFlowSpec.model_validate(raw_f))
+            except Exception:
+                continue
     tc_auto_gen = bool(tc.get("auto_generate_memory_skills", False))
 
     tc_agent_mems = tc.get("agent_memories") if isinstance(tc.get("agent_memories"), dict) else {}
@@ -3675,7 +3764,7 @@ def _apply_topology_config_fast_path(
         pattern_config=pattern_cfg,
     )
     reason = f"Restored losslessly from `{tc_rel_path}` (pattern: `{pattern}`, enforcement: `{enforcement_mode}`)."
-    return topo, hooks, reason, tc_memory_stores, tc_auto_gen
+    return topo, hooks, reason, tc_memory_stores, tc_memory_flows, tc_auto_gen
 
 
 def preview_import_directory(
@@ -3811,7 +3900,8 @@ def preview_import_directory(
     agent_embedded_hints: Dict[str, List[tuple[str, str]]] = parsed["agent_embedded_hints"]
     has_hooks_or_runtime: bool = parsed["has_hooks_or_runtime"]
 
-    # Resolve embedded vs independent MCP servers
+    # Resolve embedded vs independent vs memory-store inline MCP servers
+    memory_mcp_specs: Dict[str, MCPServerSpec] = {}
     independent_mcps, mcp_warnings = _resolve_mcp_scopes_into_blueprint(
         orchestrator=orchestrator,
         subagents=subagents,
@@ -3820,6 +3910,7 @@ def preview_import_directory(
         agent_shared_hints=agent_shared_hints,
         agent_embedded_hints=agent_embedded_hints,
         attach_unassigned_to_orchestrator=bool(parsed.get("attach_unassigned_to_orchestrator", False)),
+        out_memory_mcp_specs=memory_mcp_specs,
     )
     warnings.extend(mcp_warnings)
 
@@ -3884,11 +3975,12 @@ def preview_import_directory(
 
     used_topology_config = False
     imported_memory_stores: List[MemoryStoreSpec] = []
+    imported_memory_flows: List[MemoryFlowSpec] = []
     imported_auto_memory_skills = False
     if tc_data is not None and tc_rel_path is not None:
         discovered_files.append(tc_rel_path)
         used_topology_config = True
-        topology, tc_hooks, inferred_reason, imported_memory_stores, imported_auto_memory_skills = (
+        topology, tc_hooks, inferred_reason, imported_memory_stores, imported_memory_flows, imported_auto_memory_skills = (
             _apply_topology_config_fast_path(
                 tc=tc_data,
                 tc_rel_path=tc_rel_path,
@@ -3899,6 +3991,27 @@ def preview_import_directory(
         )
         if tc_hooks:
             hooks = tc_hooks
+        # Strip inline memory MCPs from independent_mcps/agent.mcp_servers even if Section 6b was absent
+        inline_mem_ids: set[str] = set()
+        for ms in imported_memory_stores:
+            if ms.backend == "mcp" and ms.mcp_server is not None:
+                inline_mem_ids.add(ms.mcp_server.id)
+                inline_mem_ids.add(f"mem__{ms.id}__{ms.mcp_server.id}")
+        for ag in (orchestrator, *subagents):
+            for pm in ag.private_memory:
+                if pm.backend == "mcp" and pm.mcp_server is not None:
+                    inline_mem_ids.add(pm.mcp_server.id)
+                    inline_mem_ids.add(f"{ag.id}__mem__{pm.id}__{pm.mcp_server.id}")
+        shared_6b_ids = {
+            cid
+            for cid, info in (contract.get("mcp_scopes") or {}).items()
+            if info.get("scope") == "shared"
+        }
+        strip_ids = inline_mem_ids - shared_6b_ids
+        if strip_ids:
+            independent_mcps = [srv for srv in independent_mcps if srv.id not in strip_ids]
+            for ag in (orchestrator, *subagents):
+                ag.mcp_servers = [mid for mid in ag.mcp_servers if mid not in strip_ids]
     else:
         contract_topo = contract.get("topology", {})
         contract_edges: List[TopologyEdge] = contract.get("edges", [])
@@ -3928,12 +4041,14 @@ def preview_import_directory(
                 pattern_config=inf_cfg,
             )
 
-        imported_memory_stores = list(parsed.get("memory_stores") or [])
+        imported_memory_stores = list(parsed.get("memory_stores") or contract.get("memory_stores") or [])
+        imported_memory_flows = list(contract.get("memory_flows") or [])
         imported_auto_memory_skills = bool(
             contract.get("auto_generate_memory_skills") or stripped_auto_skill_ids
         )
         agent_by_id = {ag.id: ag for ag in (orchestrator, *subagents)}
-        for ag_id, b_list in (parsed.get("agent_memory_bindings") or {}).items():
+        raw_mem_bindings = parsed.get("agent_memory_bindings") or contract.get("agent_memory_bindings") or {}
+        for ag_id, b_list in raw_mem_bindings.items():
             target_ag = agent_by_id.get(ag_id)
             if target_ag is None:
                 continue
@@ -3943,15 +4058,68 @@ def preview_import_directory(
                     target_ag.memory_access.append(b)
                     existing_mids.add(b.memory_id)
 
-        # Heuristic MCP memory detection (e.g., server-memory, memory-kg, mem0)
-        linked_mcp_ids = {m.mcp_server_id for m in imported_memory_stores if m.mcp_server_id}
+        # Reattach inline MemoryStoreSpec.mcp_server specs recovered via Section 6b scope="memory"
+        if memory_mcp_specs:
+            mem_by_id = {m.id: m for m in imported_memory_stores}
+            for cid, info in (contract.get("mcp_scopes") or {}).items():
+                if info.get("scope") != "memory" or cid not in memory_mcp_specs:
+                    continue
+                srv_copy = memory_mcp_specs[cid].model_copy(
+                    deep=True, update={"id": str(info.get("raw_id") or cid)}
+                )
+                owner_mem_id = info.get("owner_memory_id")
+                owner_ag_id = info.get("owner_agent_id")
+                if owner_ag_id and owner_ag_id in agent_by_id:
+                    target_ag = agent_by_id[owner_ag_id]
+                    existing_pm = next((pm for pm in target_ag.private_memory if pm.id == owner_mem_id), None)
+                    if existing_pm is not None:
+                        existing_pm.mcp_server = srv_copy
+                        existing_pm.mcp_server_id = srv_copy.id
+                    elif owner_mem_id:
+                        target_ag.private_memory.append(
+                            MemoryStoreSpec(
+                                id=owner_mem_id,
+                                name=f"{srv_copy.id} Private Memory",
+                                description=srv_copy.description or f"Private MCP memory store `{srv_copy.id}`",
+                                backend="mcp",
+                                kind="semantic",
+                                lifetime="persistent",
+                                format="markdown",
+                                mcp_server_id=srv_copy.id,
+                                mcp_server=srv_copy,
+                            )
+                        )
+                elif owner_mem_id and owner_mem_id in mem_by_id:
+                    target_store = mem_by_id[owner_mem_id]
+                    target_store.mcp_server = srv_copy
+                    target_store.mcp_server_id = srv_copy.id
+
+        # Heuristic MCP memory detection (e.g., server-memory, memory-kg, mem0, obsidian, mcpvault)
+        def _is_memory_mcp_server(srv: MCPServerSpec) -> bool:
+            srv_id_lower = (srv.id or "").lower()
+            srv_cmd_lower = (srv.command or "").lower()
+            srv_args_lower = " ".join(str(a).lower() for a in (srv.args or []))
+            srv_desc_lower = (srv.description or "").lower()
+            env_keys_lower = [str(k).lower() for k in (srv.env or {}).keys()]
+            combined = f"{srv_id_lower} {srv_cmd_lower} {srv_args_lower} {srv_desc_lower}"
+            return (
+                "memory" in srv_id_lower
+                or "server-memory" in srv_args_lower
+                or "mem0" in combined
+                or "obsidian" in combined
+                or "mcpvault" in combined
+                or any(k.startswith("obsidian_") for k in env_keys_lower)
+            )
+
+        linked_mcp_ids = {
+            mid_val
+            for m in imported_memory_stores
+            for mid_val in (resolve_memory_mcp_server_id(m),)
+            if mid_val
+        }
         known_mem_ids = {m.id for m in imported_memory_stores}
         for srv in independent_mcps:
-            srv_args_lower = " ".join(str(a).lower() for a in (srv.args or []))
-            if (
-                srv.id not in linked_mcp_ids
-                and ("memory" in srv.id.lower() or "server-memory" in srv_args_lower or "mem0" in srv_args_lower)
-            ):
+            if srv.id not in linked_mcp_ids and _is_memory_mcp_server(srv):
                 base_mid = _slugify_skill_id(f"{srv.id}_memory")
                 cand_mid = base_mid
                 suffix = 2
@@ -3968,6 +4136,7 @@ def preview_import_directory(
                         backend="mcp",
                         kind="semantic",
                         lifetime="persistent",
+                        format="markdown",
                         mcp_server_id=srv.id,
                     )
                 )
@@ -3978,6 +4147,38 @@ def preview_import_directory(
                         assigned_any = True
                 if not assigned_any:
                     orchestrator.memory_access.append(AgentMemoryBinding(memory_id=cand_mid, access="read_write"))
+
+        for ag in (orchestrator, *subagents):
+            ag_linked_mcps = {
+                mid_val
+                for pm in ag.private_memory
+                for mid_val in (resolve_memory_mcp_server_id(pm),)
+                if mid_val
+            } | linked_mcp_ids
+            ag_known_mem_ids = {pm.id for pm in ag.private_memory} | known_mem_ids
+            for srv in ag.embedded_mcp_servers:
+                if srv.id not in ag_linked_mcps and _is_memory_mcp_server(srv):
+                    base_mid = _slugify_skill_id(f"{srv.id}_memory")
+                    cand_mid = base_mid
+                    suffix = 2
+                    while cand_mid in ag_known_mem_ids:
+                        cand_mid = f"{base_mid}_{suffix}"
+                        suffix += 1
+                    ag_known_mem_ids.add(cand_mid)
+                    ag_linked_mcps.add(srv.id)
+                    ag.private_memory.append(
+                        MemoryStoreSpec(
+                            id=cand_mid,
+                            name=f"{srv.id} Memory",
+                            description=srv.description or f"Private MCP-backed memory store via `{srv.id}`",
+                            backend="mcp",
+                            kind="semantic",
+                            lifetime="persistent",
+                            format="markdown",
+                            mcp_server_id=srv.id,
+                        )
+                    )
+                    ag.memory_access.append(AgentMemoryBinding(memory_id=cand_mid, access="read_write"))
 
     # Blueprint metadata
     meta_parsed = parsed.get("metadata", {})
@@ -4022,6 +4223,7 @@ def preview_import_directory(
         hooks=hooks,
         mcp_servers=independent_mcps,
         memory_stores=imported_memory_stores,
+        memory_flows=imported_memory_flows,
         auto_generate_memory_skills=imported_auto_memory_skills,
         topology=topology,
     )

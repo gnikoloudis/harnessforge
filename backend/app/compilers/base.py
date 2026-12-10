@@ -28,6 +28,7 @@ from app.schemas.blueprint import (
     TopologyEdge,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
+    resolve_memory_mcp_server_id,
 )
 from app.utils.unicode import (
     SanitizedBaseModel,
@@ -543,19 +544,20 @@ def normalize_single_line(text: str, escape_pipes: bool = False) -> str:
 
 
 class CompiledMcpEntry(SanitizedBaseModel):
-    """Resolved compiled MCP server entry (shared independent or per-agent embedded)."""
+    """Resolved compiled MCP server entry (shared independent, per-agent embedded, or memory-store inline)."""
 
     spec: MCPServerSpec
     raw_id: str
     compiled_id: str
-    scope: Literal["independent", "embedded"]
+    scope: Literal["independent", "embedded", "memory"]
     owner_agent_id: Optional[str] = None
+    owner_memory_id: Optional[str] = None
     assigned_agent_ids: List[str] = Field(default_factory=list)
     was_namespaced: bool = False
 
 
 class CompiledMcpRegistry(SanitizedBaseModel):
-    """Registry of all compiled MCP servers (independent + embedded) and per-agent bindings."""
+    """Registry of all compiled MCP servers (independent, embedded, and memory-inline) and per-agent bindings."""
 
     entries: List[CompiledMcpEntry] = Field(default_factory=list)
     agent_shared_ids: Dict[str, List[str]] = Field(default_factory=dict)
@@ -570,10 +572,11 @@ class CompiledMcpRegistry(SanitizedBaseModel):
             for entry in self.entries
             if (entry.scope == "independent" and agent_id in entry.assigned_agent_ids)
             or (entry.scope == "embedded" and entry.owner_agent_id == agent_id)
+            or (entry.scope == "memory" and agent_id in entry.assigned_agent_ids)
         ]
 
     def agent_compiled_ids(self, agent_id: str) -> List[str]:
-        """Return ordered deduplicated union of an agent's independent mcp_servers IDs + its embedded compiled_ids."""
+        """Return ordered deduplicated union of an agent's independent, embedded, and bound memory MCP compiled_ids."""
         ordered: List[str] = []
         seen: set[str] = set()
         shared_ids = (
@@ -595,11 +598,31 @@ class CompiledMcpRegistry(SanitizedBaseModel):
                 if entry.compiled_id not in seen:
                     seen.add(entry.compiled_id)
                     ordered.append(entry.compiled_id)
+        for entry in self.entries:
+            if entry.scope == "memory" and agent_id in entry.assigned_agent_ids:
+                if entry.compiled_id not in seen:
+                    seen.add(entry.compiled_id)
+                    ordered.append(entry.compiled_id)
         return ordered
+
+    def compiled_id_for_memory_store(
+        self,
+        store_id: str,
+        owner_agent_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Return the compiled MCP server ID for an inline memory-store MCP entry, if present."""
+        for entry in self.entries:
+            if (
+                entry.scope == "memory"
+                and entry.owner_memory_id == store_id
+                and entry.owner_agent_id == owner_agent_id
+            ):
+                return entry.compiled_id
+        return None
 
 
 def resolve_compiled_mcp_registry(blueprint: AgentArchitecture) -> CompiledMcpRegistry:
-    """Resolve independent and embedded MCP servers with deterministic collision auto-namespacing."""
+    """Resolve independent, embedded, and inline memory-store MCP servers with collision auto-namespacing."""
     all_agents: List[Union[OrchestratorSpec, SubagentSpec]] = [
         blueprint.orchestrator,
         *blueprint.subagents,
@@ -613,6 +636,13 @@ def resolve_compiled_mcp_registry(blueprint: AgentArchitecture) -> CompiledMcpRe
     for ag in all_agents:
         for srv in ag.embedded_mcp_servers:
             id_counts[srv.id] = id_counts.get(srv.id, 0) + 1
+    for store in blueprint.memory_stores:
+        if store.backend == "mcp" and store.mcp_server is not None:
+            id_counts[store.mcp_server.id] = id_counts.get(store.mcp_server.id, 0) + 1
+    for ag in all_agents:
+        for pm in ag.private_memory:
+            if pm.backend == "mcp" and pm.mcp_server is not None:
+                id_counts[pm.mcp_server.id] = id_counts.get(pm.mcp_server.id, 0) + 1
 
     entries: List[CompiledMcpEntry] = []
     for srv in blueprint.mcp_servers:
@@ -624,6 +654,7 @@ def resolve_compiled_mcp_registry(blueprint: AgentArchitecture) -> CompiledMcpRe
                 compiled_id=srv.id,
                 scope="independent",
                 owner_agent_id=None,
+                owner_memory_id=None,
                 assigned_agent_ids=assigned,
                 was_namespaced=False,
             )
@@ -651,6 +682,76 @@ def resolve_compiled_mcp_registry(blueprint: AgentArchitecture) -> CompiledMcpRe
                     compiled_id=compiled_id,
                     scope="embedded",
                     owner_agent_id=ag.id,
+                    owner_memory_id=None,
+                    assigned_agent_ids=[ag.id],
+                    was_namespaced=was_namespaced,
+                )
+            )
+
+    for store in blueprint.memory_stores:
+        if store.backend != "mcp" or store.mcp_server is None:
+            continue
+        srv = store.mcp_server
+        raw_id = srv.id
+        assigned = [
+            ag.id
+            for ag in all_agents
+            if any(
+                not b.is_private and b.store.id == store.id
+                for b in effective_memory_bindings_for_agent(blueprint, ag.id)
+            )
+        ]
+        if id_counts.get(raw_id, 0) == 1 and raw_id not in used_compiled_ids:
+            compiled_id = raw_id
+            was_namespaced = False
+        else:
+            base_id = f"mem__{store.id}__{raw_id}"
+            compiled_id = base_id
+            suffix = 2
+            while compiled_id in used_compiled_ids:
+                compiled_id = f"{base_id}_{suffix}"
+                suffix += 1
+            was_namespaced = True
+        used_compiled_ids.add(compiled_id)
+        entries.append(
+            CompiledMcpEntry(
+                spec=srv.model_copy(deep=True, update={"id": compiled_id}),
+                raw_id=raw_id,
+                compiled_id=compiled_id,
+                scope="memory",
+                owner_agent_id=None,
+                owner_memory_id=store.id,
+                assigned_agent_ids=assigned,
+                was_namespaced=was_namespaced,
+            )
+        )
+
+    for ag in all_agents:
+        for pm in ag.private_memory:
+            if pm.backend != "mcp" or pm.mcp_server is None:
+                continue
+            srv = pm.mcp_server
+            raw_id = srv.id
+            if id_counts.get(raw_id, 0) == 1 and raw_id not in used_compiled_ids:
+                compiled_id = raw_id
+                was_namespaced = False
+            else:
+                base_id = f"{ag.id}__mem__{pm.id}__{raw_id}"
+                compiled_id = base_id
+                suffix = 2
+                while compiled_id in used_compiled_ids:
+                    compiled_id = f"{base_id}_{suffix}"
+                    suffix += 1
+                was_namespaced = True
+            used_compiled_ids.add(compiled_id)
+            entries.append(
+                CompiledMcpEntry(
+                    spec=srv.model_copy(deep=True, update={"id": compiled_id}),
+                    raw_id=raw_id,
+                    compiled_id=compiled_id,
+                    scope="memory",
+                    owner_agent_id=ag.id,
+                    owner_memory_id=pm.id,
                     assigned_agent_ids=[ag.id],
                     was_namespaced=was_namespaced,
                 )
@@ -664,7 +765,7 @@ def _format_agent_mcp_badges(
     agent_spec: Union[OrchestratorSpec, SubagentSpec],
     compiled_registry: Optional[CompiledMcpRegistry] = None,
 ) -> List[str]:
-    """Format an agent's shared and embedded MCP servers with explicit scope annotations."""
+    """Format an agent's shared, embedded, and memory-bound MCP servers with explicit scope annotations."""
     badges: List[str] = []
     seen_shared: set[str] = set()
     for m in agent_spec.mcp_servers:
@@ -680,6 +781,13 @@ def _format_agent_mcp_badges(
                     badges.append(f"`{entry.compiled_id}` (embedded, raw ID: `{entry.raw_id}`)")
                 else:
                     badges.append(f"`{entry.compiled_id}` (embedded)")
+            elif entry.scope == "memory" and agent_spec.id in entry.assigned_agent_ids:
+                if entry.was_namespaced:
+                    badges.append(
+                        f"`{entry.compiled_id}` (memory: `{entry.owner_memory_id}`, raw ID: `{entry.raw_id}`)"
+                    )
+                else:
+                    badges.append(f"`{entry.compiled_id}` (memory: `{entry.owner_memory_id}`)")
     else:
         for srv in getattr(agent_spec, "embedded_mcp_servers", []) or []:
             badges.append(f"`{srv.id}` (embedded)")
@@ -707,6 +815,53 @@ def render_role_definition_markdown(role: Optional[RoleSpec]) -> str:
 AUTO_MEMORY_SKILL_MARKER = "<!-- harnessforge:auto-memory-skill -->"
 
 
+def _is_obsidian_mcp_store(
+    store: Any,
+    bp: Optional[AgentArchitecture] = None,
+) -> bool:
+    """Return True if a memory store points to an Obsidian MCP server."""
+    if getattr(store, "backend", None) != "mcp":
+        return False
+
+    def _srv_matches_obsidian(srv: MCPServerSpec) -> bool:
+        combined = " ".join(
+            [
+                srv.id or "",
+                srv.command or "",
+                *(srv.args or []),
+                srv.description or "",
+            ]
+        ).lower()
+        return (
+            "obsidian" in combined
+            or "mcpvault" in combined
+            or any(str(k).lower().startswith("obsidian_") for k in (srv.env or {}))
+        )
+
+    inline_srv = getattr(store, "mcp_server", None)
+    if isinstance(inline_srv, MCPServerSpec):
+        if _srv_matches_obsidian(inline_srv):
+            return True
+        srv_id = (inline_srv.id or "").strip()
+    else:
+        srv_id = (getattr(store, "mcp_server_id", None) or "").strip()
+
+    if not srv_id:
+        return False
+    srv_low = srv_id.lower()
+    if "obsidian" in srv_low or "mcpvault" in srv_low:
+        return True
+    if bp is None:
+        return False
+    candidates: List[MCPServerSpec] = list(bp.mcp_servers)
+    for ag in (bp.orchestrator, *bp.subagents):
+        candidates.extend(ag.embedded_mcp_servers)
+    for srv in candidates:
+        if srv.id == srv_id and _srv_matches_obsidian(srv):
+            return True
+    return False
+
+
 def resolve_effective_skills_with_memory(
     bp: AgentArchitecture,
 ) -> tuple[List[SkillSpec], List[TopologyEdge]]:
@@ -732,6 +887,11 @@ def resolve_effective_skills_with_memory(
     remember_store_lines: List[str] = []
     seen_recall_ids: set[str] = set()
     seen_remember_ids: set[str] = set()
+    has_obsidian_mcp = False
+    scoped_recall_notes: List[str] = []
+    scoped_remember_notes: List[str] = []
+    seen_scoped_recall: set[str] = set()
+    seen_scoped_remember: set[str] = set()
 
     for ag in all_agents:
         bindings = effective_memory_bindings_for_agent(bp, ag.id)
@@ -743,17 +903,36 @@ def resolve_effective_skills_with_memory(
         if qualifying:
             read_agents.append(ag.id)
             for b in qualifying:
-                target_desc = (
-                    f"`{b.resolved_path}`"
-                    if b.resolved_path
-                    else (f"MCP `{b.store.mcp_server_id}`" if b.store.mcp_server_id else "native memory")
-                )
+                if _is_obsidian_mcp_store(b.store, bp):
+                    has_obsidian_mcp = True
+                eff_mcp_id = resolve_memory_mcp_server_id(b.store)
+                if b.resolved_path:
+                    target_desc = f"`{b.resolved_path}`"
+                elif b.store.backend == "mcp" and eff_mcp_id:
+                    scope_note = (
+                        f" (writes scoped to `{b.store.mcp_write_scope}/`)"
+                        if b.store.mcp_write_scope
+                        else ""
+                    )
+                    target_desc = f"MCP server `{eff_mcp_id}`{scope_note}"
+                elif b.store.backend == "mcp":
+                    target_desc = "MCP server (unassigned)"
+                else:
+                    target_desc = "native memory"
+
                 if b.store.id not in seen_recall_ids:
                     seen_recall_ids.add(b.store.id)
                     recall_store_lines.append(f"- `{b.store.id}` ({b.store.backend}, {b.store.kind}): {target_desc}")
-                if b.access == "read_write" and b.store.id not in seen_remember_ids:
-                    seen_remember_ids.add(b.store.id)
-                    remember_store_lines.append(f"- `{b.store.id}` ({b.store.backend}, {b.store.kind}): {target_desc}")
+                if b.store.backend == "mcp" and b.store.mcp_write_scope and b.store.id not in seen_scoped_recall:
+                    seen_scoped_recall.add(b.store.id)
+                    scoped_recall_notes.append(f"`{b.store.id}` -> `{b.store.mcp_write_scope}/`")
+                if b.access == "read_write":
+                    if b.store.id not in seen_remember_ids:
+                        seen_remember_ids.add(b.store.id)
+                        remember_store_lines.append(f"- `{b.store.id}` ({b.store.backend}, {b.store.kind}): {target_desc}")
+                    if b.store.backend == "mcp" and b.store.mcp_write_scope and b.store.id not in seen_scoped_remember:
+                        seen_scoped_remember.add(b.store.id)
+                        scoped_remember_notes.append(f"`{b.store.id}` -> `{b.store.mcp_write_scope}/`")
             if any(b.access == "read_write" for b in qualifying):
                 write_agents.append(ag.id)
         elif bp.auto_generate_memory_skills and ag.native_memory_scope:
@@ -768,6 +947,19 @@ def resolve_effective_skills_with_memory(
 
     if "recall" not in existing_slugs and read_agents:
         stores_block = "\n".join(recall_store_lines) if recall_store_lines else "- Configured project/native memory stores"
+        recall_steps: List[str] = [
+            "1. Check both shared team/project memory and your agent-private memory (if configured).",
+            "2. Respect `read` vs `read_write` bounds; when an MCP write scope is configured, full-store reads remain allowed while all writes must stay inside the scoped folder.",
+            "3. Apply recalled conventions, prior decisions, and linked context consistently throughout execution.",
+        ]
+        if scoped_recall_notes:
+            recall_steps.append(
+                f"4. **Scoped MCP Reads**: Full-store reads and searches are allowed across scoped stores ({', '.join(scoped_recall_notes)})."
+            )
+        if has_obsidian_mcp:
+            recall_steps.append(
+                f"{len(recall_steps) + 1}. **Obsidian Vault Recall**: Search notes by tags, YAML frontmatter properties, and `[[wikilinks]]` across the vault."
+            )
         recall_skill = SkillSpec(
             id="recall",
             name="Recall Memory",
@@ -775,11 +967,10 @@ def resolve_effective_skills_with_memory(
             instructions=(
                 f"{AUTO_MEMORY_SKILL_MARKER}\n\n"
                 "# /recall — Memory Recall Procedure\n\n"
-                "Before exploring source files or proposing edits, read relevant entries from your authorized memory stores:\n"
+                "Before starting discovery, drafting deliverables, or making changes, consult relevant entries from your authorized memory stores:\n"
                 f"{stores_block}\n\n"
-                "1. Check both shared project memory and your agent-private memory (if configured).\n"
-                "2. Respect `read` vs `read_write` bounds.\n"
-                "3. Apply recalled conventions and decisions consistently throughout execution.\n"
+                + "\n".join(recall_steps)
+                + "\n"
             ),
         )
         skills.append(recall_skill)
@@ -800,6 +991,30 @@ def resolve_effective_skills_with_memory(
 
     if "remember" not in existing_slugs and write_agents:
         stores_block = "\n".join(remember_store_lines) if remember_store_lines else "- Authorized read_write memory stores"
+        remember_steps: List[str] = [
+            "1. Never write secrets or noisy raw logs.",
+            "2. Keep entries concise, factual, and deduplicated against existing entries.",
+            "3. Before context compaction or task completion, flush unsaved durable learnings to stores marked `flush_on_compact` or `flush_on_stop`.",
+        ]
+        if scoped_remember_notes:
+            remember_steps.append(
+                f"4. **Scoped MCP Writes**: Keep all writes, edits, appends, deletions, and moves/renames strictly inside the configured `mcp_write_scope` folder ({', '.join(scoped_remember_notes)}); never use pathless active-file write tools."
+            )
+        if has_obsidian_mcp:
+            remember_steps.append(
+                f"{len(remember_steps) + 1}. **Obsidian Vault Notes**: Structure notes cleanly with YAML frontmatter (e.g., `tags`, `updated`, `author`) and `[[wikilinks]]` to connect related concepts and decisions, honoring `mcp_write_scope`."
+            )
+        flow_lines: List[str] = []
+        if bp.memory_flows:
+            flow_lines.extend(["", "## Memory-to-Memory Flows", "Execute configured promotion, summarization, sync, and archival flows between stores:"])
+            for fl in bp.memory_flows:
+                exec_note = f", executor: `{fl.executor_agent_id}`" if fl.executor_agent_id else ""
+                gate_note = ", target write required before Stop" if fl.require_target_write_on_stop else ""
+                instr_note = f": {fl.instructions.strip()}" if fl.instructions.strip() else ""
+                flow_lines.append(
+                    f"- **`{fl.id}`** (`{fl.source_memory_id}` -> `{fl.target_memory_id}`, `{fl.flow_type}`, `{fl.trigger}`{exec_note}{gate_note}){instr_note}"
+                )
+        flows_block = ("\n" + "\n".join(flow_lines)) if flow_lines else ""
         remember_skill = SkillSpec(
             id="remember",
             name="Remember Insight",
@@ -807,11 +1022,11 @@ def resolve_effective_skills_with_memory(
             instructions=(
                 f"{AUTO_MEMORY_SKILL_MARKER}\n\n"
                 "# /remember — Memory Persistence Procedure\n\n"
-                "When you establish verified conventions, resolve non-obvious root causes, or finish key milestones, persist concise structured notes into authorized writable stores:\n"
+                "When you establish verified conventions, synthesize key findings, resolve root causes, or finish key milestones, persist concise structured notes into authorized writable stores:\n"
                 f"{stores_block}\n\n"
-                "1. Never write secrets or noisy raw logs.\n"
-                "2. Keep entries concise, factual, and deduplicated against existing entries.\n"
-                "3. Before context compaction or task completion, flush unsaved durable learnings to stores marked `flush_on_compact` or `flush_on_stop`.\n"
+                + "\n".join(remember_steps)
+                + flows_block
+                + "\n"
             ),
         )
         skills.append(remember_skill)
@@ -848,13 +1063,23 @@ def render_agent_memory_access_markdown(
         return ""
     bindings = effective_memory_bindings_for_agent(bp, agent_id)
     native_scope = agent_spec.native_memory_scope
-    if not bindings and not native_scope:
+    bound_store_ids = {b.store.id for b in bindings}
+    relevant_flows = [
+        fl
+        for fl in bp.memory_flows
+        if fl.executor_agent_id == agent_id
+        or fl.source_memory_id in bound_store_ids
+        or fl.target_memory_id in bound_store_ids
+    ]
+    if not bindings and not native_scope and not relevant_flows:
         return ""
 
     lines: List[str] = ["", "## Memory Access"]
     if native_scope:
         lines.append(f"- **Native Memory Scope**: `{native_scope}`")
     has_readonly = False
+    scoped_rw_rules: List[str] = []
+    has_obsidian_binding = False
     for b in bindings:
         mode_badge = "READ-WRITE" if b.access == "read_write" else "READ-ONLY (writes blocked)"
         if b.access == "read":
@@ -863,7 +1088,16 @@ def render_agent_memory_access_markdown(
         if b.store.backend == "file" and b.resolved_path:
             target_part = f"path `{b.resolved_path}` (`{b.store.format}`)"
         elif b.store.backend == "mcp":
-            target_part = f"MCP server `{b.store.mcp_server_id or 'unassigned'}`"
+            eff_mcp_id = resolve_memory_mcp_server_id(b.store)
+            target_part = f"MCP server `{eff_mcp_id or 'unassigned'}`"
+            if b.store.mcp_write_scope:
+                target_part += f" (writes scoped to `{b.store.mcp_write_scope}/`)"
+                if b.access == "read_write":
+                    scoped_rw_rules.append(
+                        f"Full-store reads are allowed on `{b.store.id}`, while all writes/edits/moves MUST stay inside `{b.store.mcp_write_scope}/` (never use pathless active-file write tools)."
+                    )
+            if _is_obsidian_mcp_store(b.store, bp):
+                has_obsidian_binding = True
         else:
             eff_native = b.store.native_scope or native_scope or "project"
             target_part = f"native scope `{eff_native}`"
@@ -878,8 +1112,23 @@ def render_agent_memory_access_markdown(
         )
         if b.instructions.strip():
             lines.append(f"  - *Guidance*: {b.instructions.strip()}")
+    if relevant_flows:
+        lines.append("- **Memory Flows**:")
+        for fl in relevant_flows:
+            exec_txt = f", executor: `{fl.executor_agent_id}`" if fl.executor_agent_id else ""
+            gate_txt = ", GATE: target write required on Stop" if fl.require_target_write_on_stop else ""
+            instr_txt = f": {fl.instructions.strip()}" if fl.instructions.strip() else ""
+            lines.append(
+                f"  - **`{fl.id}`** (`{fl.source_memory_id}` -> `{fl.target_memory_id}`, `{fl.flow_type}`, `{fl.trigger}`{exec_txt}{gate_txt}){instr_txt}"
+            )
     if has_readonly:
         lines.append("- **Constraint**: Do NOT modify or overwrite read-only memory stores; writes to them are blocked.")
+    for rule_txt in scoped_rw_rules:
+        lines.append(f"- **Scoped MCP Write Constraint**: {rule_txt}")
+    if has_obsidian_binding:
+        lines.append(
+            "- **Obsidian Vault Guidance**: Use YAML frontmatter (`tags`, `updated`, `author`) and `[[wikilinks]]` when navigating or writing notes, and honor any configured `mcp_write_scope/` folder bounds."
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -1355,6 +1604,19 @@ class HarnessAdapter(ABC):
                         else f"embedded on `{entry.owner_agent_id}`"
                     )
                     assigned_str = f"`{entry.owner_agent_id}` (embedded)"
+                elif entry.scope == "memory":
+                    mem_label = (
+                        f"private memory `{entry.owner_memory_id}` on `{entry.owner_agent_id}`"
+                        if entry.owner_agent_id
+                        else f"memory store `{entry.owner_memory_id}`"
+                    )
+                    scope_note = (
+                        f"{mem_label}, raw ID: `{entry.raw_id}`"
+                        if entry.was_namespaced
+                        else mem_label
+                    )
+                    assigned_agents = [f"`{aid}`" for aid in entry.assigned_agent_ids]
+                    assigned_str = ", ".join(assigned_agents) if assigned_agents else "*Unbound*"
                 else:
                     scope_note = "shared"
                     assigned_agents = [f"`{aid}`" for aid in entry.assigned_agent_ids]
@@ -1368,18 +1630,26 @@ class HarnessAdapter(ABC):
             lines.append("## 6c. Memory Architecture")
             if bp.auto_generate_memory_skills:
                 lines.append("- **Auto-Generated Memory Skills**: Enabled (`/recall` and `/remember`)")
+            has_obsidian_any = any(_is_obsidian_mcp_store(m, bp) for m in bp.memory_stores) or any(
+                _is_obsidian_mcp_store(pm, bp)
+                for ag in (bp.orchestrator, *bp.subagents)
+                for pm in ag.private_memory
+            )
             if bp.memory_stores:
                 lines.append("### Shared Memory Stores")
                 all_agents = [bp.orchestrator, *bp.subagents]
                 for store in bp.memory_stores:
                     eff_path = resolve_effective_memory_path(store)
+                    eff_mcp_id = resolve_memory_mcp_server_id(store)
                     loc_parts: List[str] = []
                     if eff_path:
                         loc_parts.append(f"path: `{eff_path}`")
                     if store.backend == "native" and store.native_scope:
                         loc_parts.append(f"scope: `{store.native_scope}`")
-                    if store.backend == "mcp" and store.mcp_server_id:
-                        loc_parts.append(f"mcp: `{store.mcp_server_id}`")
+                    if store.backend == "mcp" and eff_mcp_id:
+                        loc_parts.append(f"mcp: `{eff_mcp_id}`")
+                    if store.backend == "mcp" and store.mcp_write_scope:
+                        loc_parts.append(f"write_scope: `{store.mcp_write_scope}/`")
                     loc_str = f" ({', '.join(loc_parts)})" if loc_parts else ""
                     flags: List[str] = [f"flush_on_compact={store.flush_on_compact}", f"flush_on_stop={store.flush_on_stop}", f"track_in_git={store.track_in_git}"]
                     if store.max_entries is not None:
@@ -1397,6 +1667,12 @@ class HarnessAdapter(ABC):
                         f"- **`{store.id}`** (`{store.backend}`, `{store.kind}`, `{store.lifetime}`){loc_str} "
                         f"[{', '.join(flags)}]{desc_txt} | **Assigned to**: {access_summary}"
                     )
+                    if store.backend == "mcp" and store.mcp_write_scope:
+                        lines.append(
+                            f"  - MCP server `{eff_mcp_id or 'unassigned'}` (writes scoped to `{store.mcp_write_scope}/`): "
+                            f"full-store reads are allowed across the store, while all writes/edits/moves must stay inside `{store.mcp_write_scope}/` "
+                            "(never use pathless active-file write tools)."
+                        )
 
             agent_mem_rows: List[str] = []
             for ag in (bp.orchestrator, *bp.subagents):
@@ -1408,12 +1684,40 @@ class HarnessAdapter(ABC):
                     parts.append(f"native_scope=`{ag.native_memory_scope}`")
                 for b in bindings:
                     scope_tag = "private" if b.is_private else "shared"
-                    path_note = f" -> `{b.resolved_path}`" if b.resolved_path else ""
+                    if b.resolved_path:
+                        path_note = f" -> `{b.resolved_path}`"
+                    elif b.store.backend == "mcp" and b.store.mcp_write_scope:
+                        b_mcp_id = resolve_memory_mcp_server_id(b.store)
+                        path_note = f" -> MCP server `{b_mcp_id or 'unassigned'}` / writes scoped to `{b.store.mcp_write_scope}/`"
+                    else:
+                        path_note = ""
                     parts.append(f"`{b.store.id}` (`{b.access}`, {scope_tag}{path_note})")
                 agent_mem_rows.append(f"- **`{ag.id}`**: {'; '.join(parts)}")
             if agent_mem_rows:
                 lines.append("### Agent Memory Bindings & Private Stores")
                 lines.extend(agent_mem_rows)
+            if bp.memory_flows:
+                lines.append("### Memory-to-Memory Flows")
+                for fl in bp.memory_flows:
+                    exec_part = f" | **Executor**: `{fl.executor_agent_id}`" if fl.executor_agent_id else ""
+                    gate_part = (
+                        " | **Require Target Write on Stop**: `True`"
+                        if fl.require_target_write_on_stop
+                        else ""
+                    )
+                    instr_part = (
+                        f" — {normalize_single_line(fl.instructions)}"
+                        if fl.instructions.strip()
+                        else ""
+                    )
+                    lines.append(
+                        f"- **`{fl.id}`** (`{fl.source_memory_id}` -> `{fl.target_memory_id}`) "
+                        f"[`{fl.flow_type}`, trigger=`{fl.trigger}`]{exec_part}{gate_part}{instr_part}"
+                    )
+            if has_obsidian_any:
+                lines.append(
+                    "- **Obsidian Vault Conventions**: Structure vault notes with YAML frontmatter (`tags`, `updated`, `author`) and `[[wikilinks]]`; honor any configured `mcp_write_scope/` folder bounds on all writes, edits, deletions, and moves/renames."
+                )
             lines.append("")
 
         return "\n".join(lines)

@@ -64,6 +64,8 @@ MemoryLifetime = Literal["persistent", "session"]
 MemoryAccessMode = Literal["read", "read_write"]
 MemoryFileFormat = Literal["markdown", "json"]
 NativeMemoryScope = Literal["project", "user", "local"]
+MemoryFlowType = Literal["promote", "summarize", "sync", "archive"]
+MemoryFlowTrigger = Literal["on_stop_or_compact", "on_stop", "on_compact", "on_demand"]
 
 CANONICAL_TOPOLOGY_PATTERNS: tuple[str, ...] = (
     "orchestrator-workers",
@@ -223,9 +225,17 @@ class MemoryStoreSpec(SanitizedBaseModel):
     auto_memory_enabled: Optional[bool] = Field(default=None)
 
     # MCP-backed options
+    mcp_server: Optional[MCPServerSpec] = Field(
+        default=None,
+        description="Inline MCP server configuration embedded directly inside this memory store (no standalone MCP node required)",
+    )
     mcp_server_id: Optional[str] = Field(
         default=None,
         description="MCP server ID implementing memory tools when backend == 'mcp'",
+    )
+    mcp_write_scope: Optional[str] = Field(
+        default=None,
+        description="Optional relative folder prefix inside an MCP memory backend (e.g. Obsidian vault subfolder) restricting write operations while allowing full-store reads",
     )
 
     # Retention & lifecycle options
@@ -245,10 +255,11 @@ class MemoryStoreSpec(SanitizedBaseModel):
     def _coerce_none_text(cls, v: Any) -> Any:
         return "" if v is None else v
 
-    @field_validator("path", mode="before")
+    @field_validator("path", "mcp_write_scope", mode="before")
     @classmethod
     def _validate_path(cls, v: Any) -> Optional[str]:
-        return _validate_safe_relative_memory_path(v)
+        normalized = _validate_safe_relative_memory_path(v)
+        return normalized.rstrip("/") if normalized else None
 
     @field_validator("native_scope", "mcp_server_id", "retention_policy", mode="before")
     @classmethod
@@ -262,6 +273,73 @@ class MemoryStoreSpec(SanitizedBaseModel):
     def _default_name_to_id(self) -> "MemoryStoreSpec":
         if not self.name.strip():
             self.name = self.id
+        if self.mcp_server is not None and not self.mcp_server_id:
+            cleaned_srv_id = (self.mcp_server.id or "").strip()
+            if cleaned_srv_id:
+                self.mcp_server_id = cleaned_srv_id
+        return self
+
+
+def resolve_memory_mcp_server_id(store: MemoryStoreSpec) -> Optional[str]:
+    """Return the effective MCP server ID for a memory store (inline mcp_server.id or legacy mcp_server_id)."""
+    if store.mcp_server is not None:
+        cleaned = (store.mcp_server.id or "").strip()
+        if cleaned:
+            return cleaned
+    cleaned_legacy = (store.mcp_server_id or "").strip()
+    return cleaned_legacy or None
+
+
+class MemoryFlowSpec(SanitizedBaseModel):
+    """Directed memory-to-memory flow (promote, summarize, sync, or archive)."""
+
+    id: str = Field(..., description="Unique slug identifier for the memory-to-memory flow")
+    source_memory_id: str = Field(..., description="Source MemoryStoreSpec.id")
+    target_memory_id: str = Field(..., description="Target MemoryStoreSpec.id")
+    flow_type: MemoryFlowType = Field(default="promote")
+    trigger: MemoryFlowTrigger = Field(default="on_stop_or_compact")
+    executor_agent_id: Optional[str] = Field(
+        default=None,
+        description="Optional agent ID responsible for executing this memory flow",
+    )
+    require_target_write_on_stop: bool = Field(
+        default=False,
+        description="When True and trigger fires on Stop, block Stop until target_memory_id has been written",
+    )
+    instructions: str = Field(
+        default="",
+        description="Guidance on what to promote, summarize, sync, or archive from source to target",
+    )
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, v: str) -> str:
+        return validate_safe_slug_id(v, kind="memory_flow")
+
+    @field_validator("source_memory_id", "target_memory_id")
+    @classmethod
+    def _validate_memory_ref_id(cls, v: str) -> str:
+        return validate_safe_slug_id(v, kind="memory_store")
+
+    @field_validator("executor_agent_id", mode="before")
+    @classmethod
+    def _normalize_executor_agent_id(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = str(v).strip()
+        return cleaned if cleaned else None
+
+    @field_validator("instructions", mode="before")
+    @classmethod
+    def _coerce_none_instructions(cls, v: Any) -> Any:
+        return "" if v is None else v
+
+    @model_validator(mode="after")
+    def _reject_self_loop(self) -> "MemoryFlowSpec":
+        if self.source_memory_id == self.target_memory_id:
+            raise ValueError(
+                f"Memory flow '{self.id}' cannot target itself (source_memory_id == target_memory_id == '{self.source_memory_id}')."
+            )
         return self
 
 
@@ -761,6 +839,7 @@ class AgentArchitecture(SanitizedBaseModel):
     hooks: List[HookSpec] = Field(default_factory=list)
     mcp_servers: List[MCPServerSpec] = Field(default_factory=list)
     memory_stores: List[MemoryStoreSpec] = Field(default_factory=list)
+    memory_flows: List[MemoryFlowSpec] = Field(default_factory=list)
     auto_generate_memory_skills: bool = Field(
         default=False,
         description="Automatically synthesize /recall and /remember skills from memory store bindings",
@@ -771,7 +850,7 @@ class AgentArchitecture(SanitizedBaseModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_inline_agent_mcp_blocks(cls, data: Any) -> Any:
-        """Hoist inline MCP dicts from legacy agent `mcp_servers`, and normalize `embedded_mcp_servers` in-place without hoisting."""
+        """Hoist inline MCP dicts from legacy agent `mcp_servers`, and normalize `embedded_mcp_servers` and inline memory `mcp_server` blocks in-place without hoisting."""
         data = sanitize_unicode_data(data)
         if not isinstance(data, dict):
             return data
@@ -781,6 +860,8 @@ class AgentArchitecture(SanitizedBaseModel):
             data["roles"] = []
         if "memory_stores" in data and data["memory_stores"] is None:
             data["memory_stores"] = []
+        if "memory_flows" in data and data["memory_flows"] is None:
+            data["memory_flows"] = []
         raw_top_mcps = list(data.get("mcp_servers") or [])
         existing_top_ids: set[str] = set()
         for item in raw_top_mcps:
@@ -870,10 +951,37 @@ class AgentArchitecture(SanitizedBaseModel):
                 if str(k).strip() and isinstance(v, dict)
             ]
 
+        def _normalize_memory_store_list(raw_list: Any) -> Any:
+            if raw_list is None:
+                return []
+            if not isinstance(raw_list, list):
+                return raw_list
+            norm_stores: List[Any] = []
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    norm_stores.append(item)
+                    continue
+                item_copy = dict(item)
+                raw_ms = item_copy.get("mcp_server")
+                if isinstance(raw_ms, dict):
+                    if isinstance(raw_ms.get("mcpServers"), dict) or isinstance(raw_ms.get("mcp"), dict):
+                        extracted = _extract_inline_entries(raw_ms)
+                        if extracted:
+                            item_copy["mcp_server"] = extracted[0]
+                    else:
+                        raw_sid = str(raw_ms.get("id") or item_copy.get("mcp_server_id") or "").strip()
+                        if raw_sid:
+                            item_copy["mcp_server"] = _normalize_entry(raw_sid, raw_ms)
+                norm_stores.append(item_copy)
+            return norm_stores
+
         def _normalize_agent(agent: Any) -> Any:
             if not isinstance(agent, dict):
                 return agent
             agent = dict(agent)
+
+            if "private_memory" in agent:
+                agent["private_memory"] = _normalize_memory_store_list(agent.get("private_memory"))
 
             if "mcp_servers" in agent:
                 raw_list = agent.get("mcp_servers")
@@ -934,6 +1042,8 @@ class AgentArchitecture(SanitizedBaseModel):
 
             return agent
 
+        if "memory_stores" in data:
+            data["memory_stores"] = _normalize_memory_store_list(data.get("memory_stores"))
         if "orchestrator" in data:
             data["orchestrator"] = _normalize_agent(data["orchestrator"])
         if isinstance(data.get("subagents"), list):
@@ -994,6 +1104,16 @@ class AgentArchitecture(SanitizedBaseModel):
                 raise ValueError(f"Duplicate memory store id '{mem_id}' in blueprint memory_stores.")
             seen_memories.add(mem_id)
             mem.id = mem_id
+
+        seen_flows: set[str] = set()
+        for fl in self.memory_flows:
+            fl_id = (fl.id or "").strip()
+            if not fl_id:
+                raise ValueError("Memory flow id must be non-empty.")
+            if fl_id in seen_flows:
+                raise ValueError(f"Duplicate memory flow id '{fl_id}' in blueprint memory_flows.")
+            seen_flows.add(fl_id)
+            fl.id = fl_id
 
         return self
 
@@ -1125,8 +1245,8 @@ class AgentArchitecture(SanitizedBaseModel):
         return sa.role or ""
 
     def has_memory_configuration(self) -> bool:
-        """Return True if the blueprint declares any shared, private, or native memory settings."""
-        if self.memory_stores or self.auto_generate_memory_skills:
+        """Return True if the blueprint declares any shared, private, native memory settings, or memory flows."""
+        if self.memory_stores or self.memory_flows or self.auto_generate_memory_skills:
             return True
         if (
             self.orchestrator.memory_access

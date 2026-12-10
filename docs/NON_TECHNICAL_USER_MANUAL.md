@@ -92,7 +92,7 @@ Each box on the visual canvas represents one building block of your AI team:
 | **Emerald** | **Skill / Playbook** | *User Story Template (3Cs + INVEST)*, *Delivery & RTM Checklist* |
 | **Amber** | **Guardrail Hook** | *Prevent Lead from writing specs directly without specialists* |
 | **Purple** | **MCP Server (External Tool)** | *GitHub*, *Figma*, *Postgres*, *Atlassian* |
-| **Rose / Pink** | **Memory Store** | *Shared Project Memory*, *Working Session Scratchpad*, *Knowledge Graph Memory* |
+| **Rose / Pink** | **Memory Store** | Self-contained notebook or knowledge store (*Obsidian Vault*, *Knowledge Graph*, *Project Memory*, or *Working Session Scratchpad*) in one card |
 
 > **Tip:** Drag cards anywhere on the canvas to arrange your diagram neatly. Your layout positions save automatically.
 
@@ -114,7 +114,7 @@ Click any card on the canvas to open its settings in **`Inspect`** (**Node Inspe
 
 ### 3.3a Reusable Roles (`Roles`), Memory (`Memory`), and `Compile` (`Preview Files` & `Deploy & Evaluate`)
 - **Roles Manager (`Roles` on the right rail)**: Instead of repeating the same job expectations on three different agents, define a reusable **Role** once (for example, *QA Gatekeeper* or *Requirements Analyst*) with standard instructions and recommended model/tool defaults, then link any specialist to it. If a specialist ever points to a missing role ID, an amber quick-fix banner lets you click **`Create Role`** or **`Unlink`** immediately.
-- **Memory Manager (`Memory` on the right rail)**: Create shared **Memory Stores** in one click from 4 built-in templates (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*) or add private per-agent scratchpads inside **`Inspect`**. You control which specialists can only read (`R`) versus update (`RW`) each notebook, and HarnessForge automatically generates `/recall` and `/remember` playbooks.
+- **Memory Manager (`Memory` on the right rail)**: Create self-contained shared **Memory Stores** in one click from **5 built-in templates** (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*, and *Obsidian Vault MCP* with folder-scoped writes), or pick any backend (*Workspace Markdown/JSON*, *Obsidian Vault*, *Obsidian Local REST*, *Knowledge Graph*, *SQLite*, *Mem0*) from one unified **Storage / Memory Type** menu inside a single Rose card. Connect specialists directly to the Rose card with `Read` (`R`) or `Read/Write` (`RW`) permissions without needing a second Purple MCP card, and add **Memory → Memory Flows** to move temporary session notes into permanent stores automatically.
 - **Private Embedded vs. Shared Independent MCP Servers**:
   - **Independent MCP (Purple Canvas Card)**: Best when multiple specialists share the same integration (like GitHub or a codebase index). Connect it with purple lines or checkboxes.
   - **Embedded MCP (Private to One Agent)**: Lives directly inside a single specialist's Inspector settings so your diagram stays clutter-free when only that specialist needs a private connector. You can promote a private MCP to a shared canvas card (or move/clone a shared one onto an agent) anytime.
@@ -135,7 +135,12 @@ To connect two cards, **drag from the small dot at the bottom of one card to the
    - In the **Inspector → Skill Assignments** section, all assigned skills are **grouped and sorted alphabetically by `@agent_id`** so you can see at a glance which playbooks each specialist uses.
 3. **Hook → Agent = Guardrail Binding** (Dashed amber arrows):
    - Drag from a Guardrail Hook to an Agent to enforce that rule on that agent (or select `All Agents (*)` in the Hook Inspector).
-4. **Deleting a Card or Arrow**:
+4. **Agent ↔ Memory Store = Read / Read-Write Access** (Rose arrows):
+   - Drag between any Agent/Subagent and a Rose **Memory Store** card to grant access directly (no second Purple MCP box needed). Click the arrow anytime to toggle **`R` (Read-Only) ↔ `RW` (Read/Write)**.
+5. **Memory → Memory = Memory Flow** (Dashed amber/rose arrows):
+   - Drag from one Rose Memory Store (e.g. *Temporary Session Scratchpad*) to another (e.g. *Permanent Obsidian Vault* or *Project Memory*) to create a **`Promote`**, **`Summarize`**, **`Sync`**, or **`Archive`** rule (running **On Stop & Compact**, **On Stop**, **PreCompact**, or **On Demand**).
+   - Click any Memory Flow arrow on the canvas to open and customize it in the right-hand **Memory Flow Editor** (or press **`Delete` / `Backspace`** to remove it).
+6. **Deleting a Card or Arrow**:
    - Click any card or arrow and press **`Delete` / `Backspace`** on your keyboard, or click the **Trash** icon in the Inspector.
 
 ---
@@ -493,7 +498,9 @@ You can design, simulate, and grade architectures completely on your own. When y
 | **Harness** | The AI application that actually runs your team: **Claude Code**, **Antigravity (AGY)**, or **OpenCode**. |
 | **INVEST** | Agile checklist ensuring every User Story is **I**ndependent, **N**egotiable, **V**aluable, **E**stimable, **S**mall, and **T**estable. |
 | **MCP Server** | *Model Context Protocol* server — a secure plug-in that lets selected AI agents read/write external tools like Jira, GitHub, Figma, or databases. |
-| **Memory Store** | A shared or private notebook (Markdown, JSON, native harness memory, or Knowledge Graph MCP) where specialists recall project conventions and save learnings with Read-Only (`R`) or Read-Write (`RW`) permissions. |
+| **Memory Store** | A self-contained shared or private notebook/knowledge base (Markdown, JSON, native harness memory, Obsidian Vault, Knowledge Graph, SQLite, or Mem0 in one Rose card) where specialists recall project conventions and save learnings with Read-Only (`R`) or Read-Write (`RW`) permissions. |
+| **Memory-to-Memory Flow** | A visual arrow connecting two Memory Stores (such as *Session Scratchpad → Obsidian Vault*) that tells specialists when to **Promote**, **Summarize**, **Sync**, or **Archive** temporary notes into permanent memory before pausing or finishing. |
+| **Obsidian Vault / Write Scope** | Connects your AI team to an Obsidian Markdown vault (`memory-obsidian-vault` or `memory-obsidian-rest`) so specialists can search all notes while restricting writes to one designated vault subfolder (for example, `AgentMemory/`). |
 | **Model Tier** | A simple label (`reasoning`, `coding`, `fast`, `default`) that automatically picks the best AI model for each specialist's job without you needing to memorize model names. |
 | **Orchestrator** | The lead manager AI that receives the user's request and delegates work to specialist subagents. |
 | **Pre-Flight Check** | An automatic readiness scan run before starting an evaluation to catch missing folders, invalid designs, or busy runs up front. |

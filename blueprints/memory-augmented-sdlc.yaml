@@ -31,8 +31,7 @@ orchestrator:
   - grep
   - glob
   - subagent
-  mcp_servers:
-  - memory-kg
+  mcp_servers: []
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -74,7 +73,6 @@ subagents:
   - glob
   mcp_servers:
   - code-graph
-  - memory-kg
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -133,7 +131,6 @@ subagents:
   - bash
   mcp_servers:
   - code-graph
-  - memory-kg
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -188,7 +185,6 @@ subagents:
   - bash
   mcp_servers:
   - code-graph
-  - memory-kg
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -258,17 +254,6 @@ mcp_servers:
   env:
     DEFAULT_DATABASE: falkordb
     INDEX_SOURCE: 'true'
-- id: memory-kg
-  description: Knowledge Graph Memory Server for entities, relations, and persistent observations
-  transport: stdio
-  command: npx
-  args:
-  - -y
-  - '@modelcontextprotocol/server-memory'
-  cwd: null
-  url: null
-  headers: {}
-  env: {}
 memory_stores:
 - id: project_memory
   name: Shared Project Memory
@@ -320,11 +305,33 @@ memory_stores:
   native_scope: null
   auto_memory_enabled: null
   mcp_server_id: memory-kg
+  mcp_server:
+    id: memory-kg
+    description: Knowledge Graph Memory Server for entities, relations, and persistent observations
+    transport: stdio
+    command: npx
+    args:
+    - -y
+    - '@modelcontextprotocol/server-memory'
+    cwd: null
+    url: null
+    headers: {}
+    env: {}
   max_entries: null
   retention_policy: null
   flush_on_compact: false
   flush_on_stop: false
   auto_generate_skills: false
+memory_flows:
+- id: promote_session_to_project_memory
+  source_memory_id: session_notes
+  target_memory_id: project_memory
+  flow_type: promote
+  trigger: on_stop_or_compact
+  executor_agent_id: coder
+  require_target_write_on_stop: false
+  instructions: Promote verified architectural conventions, invariants, and durable root-cause fixes from
+    session notes into persistent project_memory before compaction or completion.
 auto_generate_memory_skills: true
 topology:
   pattern: generator-verifier-loop
@@ -380,9 +387,6 @@ visual_layout:
     mcp:code-graph:
       x: 1314.0
       y: 202.0
-    mcp:memory-kg:
-      x: 1279.0
-      y: 594.0
     memory:project_memory:
       x: 136.0
       y: 866.0

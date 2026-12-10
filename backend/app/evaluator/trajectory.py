@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from app.schemas.blueprint import AgentArchitecture, resolve_effective_memory_path
+from app.schemas.blueprint import (
+    AgentArchitecture,
+    resolve_effective_memory_path,
+    resolve_memory_mcp_server_id,
+)
 from app.schemas.evaluation import NodeMetricsBreakdown, TelemetryEvent, TrajectoryMetrics
 
 _WRITE_TOOLS = frozenset(
@@ -33,20 +38,64 @@ _READ_TOOLS = frozenset(
         "glob",
     }
 )
-_MCP_WRITE_HINTS = (
-    "save",
-    "write",
-    "add",
-    "create",
-    "upsert",
-    "update",
-    "delete",
-    "remove",
-    "store",
-    "remember",
-    "append",
-    "set",
+_MCP_WRITE_VERBS = frozenset(
+    {
+        "save",
+        "write",
+        "add",
+        "create",
+        "upsert",
+        "update",
+        "delete",
+        "remove",
+        "store",
+        "remember",
+        "append",
+        "set",
+        "patch",
+        "put",
+        "edit",
+        "replace",
+        "move",
+        "rename",
+        "modify",
+        "insert",
+        "overwrite",
+    }
 )
+_MCP_READ_PREFIX_VERBS = frozenset(
+    {
+        "get",
+        "read",
+        "list",
+        "search",
+        "find",
+        "fetch",
+        "show",
+        "view",
+        "query",
+        "lookup",
+        "check",
+        "inspect",
+    }
+)
+
+
+def is_mcp_write_action(raw_action: str) -> bool:
+    """Classify an MCP action name as write vs read using camelCase and delimiter tokenization."""
+    if not raw_action:
+        return False
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(raw_action))
+    tokens = re.findall(r"[a-z0-9]+", spaced.lower())
+    if not tokens:
+        return False
+    if tokens[0] in _MCP_READ_PREFIX_VERBS or (
+        len(tokens) >= 2
+        and tokens[0] in ("obsidian", "vault", "note", "notes", "file", "files", "memory", "kg")
+        and tokens[1] in _MCP_READ_PREFIX_VERBS
+    ):
+        return False
+    return any(tok in _MCP_WRITE_VERBS for tok in tokens)
 
 
 _TOOL_PATH_KEYS = (
@@ -110,15 +159,31 @@ def _infer_memory_op(
     if not mcp_memory_server_ids:
         return None
 
+    raw_tool = (ev.tool_name or "").strip()
     srv_lower = ""
-    act_lower = ""
+    raw_act = ""
     if t_lower == "call_mcp_tool":
         srv_lower = str(ti.get("ServerName") or ti.get("server_name") or "").strip().lower()
-        act_lower = str(ti.get("ToolName") or ti.get("tool_name") or "").strip().lower()
+        raw_act = str(ti.get("ToolName") or ti.get("tool_name") or "").strip()
     elif t_lower.startswith("mcp__"):
-        rest = t_lower[5:]
+        rest = raw_tool[5:]
         if "__" in rest:
-            srv_lower, act_lower = rest.rsplit("__", 1)
+            raw_srv, raw_act = rest.rsplit("__", 1)
+            srv_lower = raw_srv.lower()
+    else:
+        for srv in sorted(mcp_memory_server_ids, key=len, reverse=True):
+            prefixes = [f"{srv}{sep}" for sep in ("_", "-", ":")]
+            if arch_id_lower:
+                for sep in ("_", "-", ":"):
+                    prefixes.append(f"{arch_id_lower}_{srv}{sep}")
+                    prefixes.append(f"{arch_id_lower}-{srv}{sep}")
+            for pref in prefixes:
+                if t_lower.startswith(pref) and len(raw_tool) > len(pref):
+                    srv_lower = srv
+                    raw_act = raw_tool[len(pref):]
+                    break
+            if srv_lower:
+                break
 
     if not srv_lower:
         return None
@@ -130,7 +195,7 @@ def _infer_memory_op(
             or srv_lower.endswith(f"_{srv}")
             or srv_lower.endswith(f"-{srv}")
         ):
-            return "write" if any(h in act_lower for h in _MCP_WRITE_HINTS) else "read"
+            return "write" if is_mcp_write_action(raw_act) else "read"
     return None
 
 
@@ -176,7 +241,14 @@ def analyze_trajectory_and_topology(
     has_post_tool_events = any(ev.event_type == "PostToolUse" for ev in events)
     arch_id_lower = (blueprint.metadata.id or "").strip().lower()
     norm_memory_paths: List[str] = []
+    from app.compilers.base import resolve_compiled_mcp_registry
+
     mcp_memory_server_ids: Set[str] = set()
+    compiled_mcp_registry = resolve_compiled_mcp_registry(blueprint)
+    for entry in compiled_mcp_registry.entries:
+        if entry.scope == "memory":
+            mcp_memory_server_ids.add(entry.compiled_id.lower())
+            mcp_memory_server_ids.add(entry.raw_id.lower())
     for store in blueprint.memory_stores:
         if store.backend == "file":
             eff = resolve_effective_memory_path(store, owner_agent_id=None)
@@ -184,8 +256,10 @@ def analyze_trajectory_and_topology(
                 norm_p = _strip_dot_slash(eff).lower()
                 if norm_p not in norm_memory_paths:
                     norm_memory_paths.append(norm_p)
-        elif store.backend == "mcp" and store.mcp_server_id:
-            mcp_memory_server_ids.add(store.mcp_server_id.lower())
+        elif store.backend == "mcp":
+            mcp_id = resolve_memory_mcp_server_id(store)
+            if mcp_id:
+                mcp_memory_server_ids.add(mcp_id.lower())
     for ag in (blueprint.orchestrator, *blueprint.subagents):
         for pm in ag.private_memory:
             if pm.backend == "file":
@@ -194,8 +268,10 @@ def analyze_trajectory_and_topology(
                     norm_p = _strip_dot_slash(eff).lower()
                     if norm_p not in norm_memory_paths:
                         norm_memory_paths.append(norm_p)
-            elif pm.backend == "mcp" and pm.mcp_server_id:
-                mcp_memory_server_ids.add(pm.mcp_server_id.lower())
+            elif pm.backend == "mcp":
+                pm_mcp_id = resolve_memory_mcp_server_id(pm)
+                if pm_mcp_id:
+                    mcp_memory_server_ids.add(pm_mcp_id.lower())
 
     from datetime import datetime
     prev_event_dt = None
