@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import type {
   AgentArchitecture,
+  BuiltinCommandSpec,
   EdgeType,
   HarnessModelsConfig,
   HarnessType,
@@ -45,6 +46,11 @@ import type {
   MemoryLifetime,
   NativeMemoryScope,
 } from "../types";
+import {
+  DEFAULT_BUILTIN_COMMANDS,
+  getAgentAssignedCommands,
+  removeAgentFromCommands,
+} from "../utils/commandScope";
 import { getAgentsConnectedToIndependentMcp } from "../utils/mcpScope";
 import {
   createDefaultMemoryFlow,
@@ -123,6 +129,7 @@ interface CustomNodeData extends Record<string, unknown> {
   allowNetwork?: boolean;
   toolsCount?: number;
   connectedAgentsCount?: number;
+  assignedCommands?: string[];
   mcpBindings?: AgentMcpBindingItem[];
   privateMemoryCount?: number;
   nativeMemoryScope?: NativeMemoryScope | null;
@@ -172,6 +179,17 @@ function areMcpBindingsEqual(
   return true;
 }
 
+function areStringArraysEqual(a?: string[], b?: string[]): boolean {
+  if (a === b) return true;
+  const listA = a || [];
+  const listB = b || [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    if (listA[i] !== listB[i]) return false;
+  }
+  return true;
+}
+
 function areNodeDataEqual(a: CustomNodeData, b: CustomNodeData): boolean {
   return (
     a.label === b.label &&
@@ -203,6 +221,7 @@ function areNodeDataEqual(a: CustomNodeData, b: CustomNodeData): boolean {
     Boolean(a.isActive) === Boolean(b.isActive) &&
     Boolean(a.isSelected) === Boolean(b.isSelected) &&
     a.onSelectAgentMcp === b.onSelectAgentMcp &&
+    areStringArraysEqual(a.assignedCommands, b.assignedCommands) &&
     areMcpBindingsEqual(a.mcpBindings, b.mcpBindings)
   );
 }
@@ -457,6 +476,23 @@ function ArchitectureNodeCard({ data }: { data: CustomNodeData }) {
                 Native: {data.nativeMemoryScope}
               </span>
             )}
+            {(data.assignedCommands || []).slice(0, 3).map((cmdSlug) => (
+              <span
+                key={cmdSlug}
+                title={`Assigned slash command /${cmdSlug}`}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-700/55 font-mono"
+              >
+                <Sparkles className="w-2.5 h-2.5" />/{cmdSlug}
+              </span>
+            ))}
+            {(data.assignedCommands || []).length > 3 && (
+              <span
+                title={(data.assignedCommands || []).map((c) => `/${c}`).join(", ")}
+                className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-200 border border-amber-700/50 font-mono"
+              >
+                +{(data.assignedCommands || []).length - 3} cmds
+              </span>
+            )}
           </div>
 
           {hasMcps && (
@@ -608,6 +644,7 @@ interface Props {
   blueprint: AgentArchitecture;
   targetHarness: HarnessType;
   harnessModels?: HarnessModelsConfig | null;
+  builtinCommands?: BuiltinCommandSpec[];
   activeAgentId?: string | null;
   selectedNodeId: string | null;
   selectedMemoryFlowId?: string | null;
@@ -621,6 +658,7 @@ export const ArchitectureCanvas: React.FC<Props> = ({
   blueprint,
   targetHarness,
   harnessModels,
+  builtinCommands = DEFAULT_BUILTIN_COMMANDS,
   activeAgentId,
   selectedNodeId,
   selectedMemoryFlowId,
@@ -759,6 +797,11 @@ export const ArchitectureCanvas: React.FC<Props> = ({
         allowShell: blueprint.orchestrator.permissions.allow_shell,
         allowNetwork: blueprint.orchestrator.permissions.allow_network,
         toolsCount: (blueprint.orchestrator.tools || []).length,
+        assignedCommands: getAgentAssignedCommands(
+          blueprint,
+          blueprint.orchestrator.id,
+          builtinCommands
+        ).map((c) => c.id),
         privateMemoryCount: (blueprint.orchestrator.private_memory || []).length,
         nativeMemoryScope: blueprint.orchestrator.native_memory_scope ?? null,
         mcpBindings: buildEmbeddedMcpBindings(
@@ -797,6 +840,11 @@ export const ArchitectureCanvas: React.FC<Props> = ({
           allowShell: sa.permissions.allow_shell,
           allowNetwork: sa.permissions.allow_network,
           toolsCount: (sa.tools || []).length,
+          assignedCommands: getAgentAssignedCommands(
+            blueprint,
+            sa.id,
+            builtinCommands
+          ).map((c) => c.id),
           privateMemoryCount: (sa.private_memory || []).length,
           nativeMemoryScope: sa.native_memory_scope ?? null,
           mcpBindings: buildEmbeddedMcpBindings(sa.embedded_mcp_servers || []),
@@ -1223,6 +1271,7 @@ export const ArchitectureCanvas: React.FC<Props> = ({
     return { flowNodes, flowEdges };
   }, [
     blueprint,
+    builtinCommands,
     activeAgentId,
     selectedNodeId,
     selectedMemoryFlowId,
@@ -1669,9 +1718,7 @@ export const ArchitectureCanvas: React.FC<Props> = ({
         hooks: remainingHooks.map((h) =>
           deletedSubagents.has(h.target_agent) ? { ...h, target_agent: "*" } : h
         ),
-        commands: (workingBp.commands || []).map((c) =>
-          c.agent && deletedSubagents.has(c.agent) ? { ...c, agent: null } : c
-        ),
+        commands: removeAgentFromCommands(workingBp.commands, deletedSubagents),
         topology: {
           ...workingBp.topology,
           edges: workingBp.topology.edges.filter(

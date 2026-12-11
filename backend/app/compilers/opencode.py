@@ -44,10 +44,15 @@ class OpenCodeAdapter(HarnessAdapter):
     ) -> CompilationResult:
         files: List[CompiledFile] = []
 
+        from app.commands.catalog import (
+            render_command_template,
+            resolve_effective_commands,
+            resolve_primary_entry_agent,
+            sanitize_command_slug,
+        )
         from app.compilers.base import (
             build_opencode_local_command,
             get_harness_models_config,
-            is_tba_architecture,
             load_skill_bundle_files,
             render_subagent_system_prompt_body,
             resolve_compiled_mcp_registry,
@@ -55,6 +60,7 @@ class OpenCodeAdapter(HarnessAdapter):
             resolve_effective_skills_with_memory,
             resolve_mcp_args,
             resolve_mcp_cwd,
+            upsert_compiled_file,
         )
 
         blueprint.normalize_topology_edges()
@@ -135,7 +141,7 @@ class OpenCodeAdapter(HarnessAdapter):
             sa_mcp_tools = _build_agent_mcp_tools(sa.id, sa.mcp_servers)
             sa_mcp_yaml = "".join(f"  {k}: {str(v).lower()}\n" for k, v in sa_mcp_tools.items())
             sa_prompt_body = render_subagent_system_prompt_body(
-                blueprint, sa, model_id, compiled_registry=registry
+                blueprint, sa, model_id, compiled_registry=registry, harness="opencode"
             )
             sa_prompt_doc = f"# {sa.name} (`{sa.id}`)\n\n{sa_prompt_body}"
             sa_tools_lower = {t.lower() for t in sa.tools}
@@ -209,90 +215,46 @@ class OpenCodeAdapter(HarnessAdapter):
                 )
             )
 
-        # 3b. Explicit Custom User Commands -> .opencode/command/<cmd.id>.md
-        for cmd in blueprint.commands:
-            c_slug = re.sub(r"[^a-z0-9_-]+", "-", cmd.id.strip().lstrip("/").lower()).strip("-") or "custom-cmd"
-            fm_lines = ["---", f"description: {json.dumps(cmd.description)}"]
-            if cmd.agent and cmd.agent.strip():
-                fm_lines.append(f"agent: {cmd.agent.strip()}")
+        # 3b. Unified Built-In & Custom Slash Commands -> .opencode/command/<c_slug>.md
+        effective_commands = resolve_effective_commands(blueprint, include_disabled=False)
+        for cmd in effective_commands:
+            c_slug = sanitize_command_slug(cmd.id)
+            rendered_desc = render_command_template(
+                cmd.description,
+                blueprint,
+                "opencode",
+                effective_commands=effective_commands,
+                effective_skills=effective_skills,
+            )
+            rendered_prompt = render_command_template(
+                cmd.prompt,
+                blueprint,
+                "opencode",
+                effective_commands=effective_commands,
+                effective_skills=effective_skills,
+            )
+            fm_lines = ["---", f"description: {json.dumps(rendered_desc)}"]
+            primary_agent = resolve_primary_entry_agent(cmd)
+            if primary_agent:
+                fm_lines.append(f"agent: {primary_agent}")
             fm_lines.append("---")
-            cmd_md = "\n".join(fm_lines) + "\n\n" + cmd.prompt.strip() + "\n"
-            files.append(
+
+            callout_block = ""
+            if len(cmd.assigned_agents) > 1 or (
+                cmd.assigned_agents and cmd.assigned_agents != ([primary_agent] if primary_agent else [])
+            ):
+                assigned_fmt = ", ".join(f"`{a}`" for a in cmd.assigned_agents)
+                callout_block = f"> Assigned Agents: {assigned_fmt}\n\n"
+
+            cmd_md = "\n".join(fm_lines) + "\n\n" + callout_block + rendered_prompt.strip() + "\n"
+            cmd_label = "built-in" if cmd.is_builtin else "user-defined"
+            upsert_compiled_file(
+                files,
                 CompiledFile(
                     relative_path=f".opencode/command/{c_slug}.md",
                     content=cmd_md,
-                    description=f"OpenCode user-defined command `/{c_slug}`",
-                )
-            )
-
-        subagent_list_str = (
-            ", ".join(f"`@{sa.id}`" for sa in blueprint.subagents) if blueprint.subagents else "*none (solo orchestrator)*"
-        )
-        skill_list_str = (
-            ", ".join(f"`/{resolve_effective_skill_slug(sk)}`" for sk in effective_skills)
-            if effective_skills
-            else "*none*"
-        )
-
-        eval_cmd_md = (
-            "---\n"
-            f'description: "Summarize completed deliverables for {blueprint.metadata.name} so the user can click Evaluate Project in HarnessForge Studio"\n'
-            "---\n\n"
-            f"1. Summarize all deliverables and code/document changes produced by `@{orch_id}` and subagents ({subagent_list_str}) in this workspace.\n"
-            "2. Confirm that all expected outputs and tests for the active benchmark task are present on disk.\n"
-            "3. Tell the user: **'Deliverables are ready on disk! Switch to HarnessForge Studio and click `2. Evaluate Project` to view your 4-Layer Evaluation Scorecard and AI Architecture Advisor recommendations.'**\n"
-        )
-        files.append(
-            CompiledFile(
-                relative_path=".opencode/command/evaluate-project.md",
-                content=eval_cmd_md,
-                description="OpenCode `/evaluate-project` command",
-            )
-        )
-
-        verify_cmd_md = (
-            "---\n"
-            f'description: "Verify installed agents and configuration for {blueprint.metadata.name}"\n'
-            "---\n\n"
-            "Perform a 3-step installation health check using file read tools:\n"
-            f"1. Confirm the active architecture `{blueprint.metadata.name}` (`{blueprint.metadata.id}`) in `AGENTS.md`.\n"
-            f"2. Confirm the configured orchestrator (`@{orch_id}`), subagents ({subagent_list_str}), and skills ({skill_list_str}).\n"
-            "3. If an **External Reference Documentation Directory** section exists in `AGENTS.md`, verify its files are readable, then print a concise `SETUP VERIFIED: READY` checklist.\n"
-        )
-        files.append(
-            CompiledFile(
-                relative_path=".opencode/command/verify-setup.md",
-                content=verify_cmd_md,
-                description="OpenCode `/verify-setup` command to confirm agent installation",
-            )
-        )
-
-        if is_tba_architecture(blueprint):
-            gen_tba_cmd_md = (
-                "---\n"
-                'description: "Execute the full TBA pipeline: read external workshops & customer requirements and produce Workflows and User Stories"\n'
-                "---\n\n"
-                "IMPORTANT: Work strictly with file read/write tools only. Do NOT run python, pytest, bash commands, or web browsers.\n\n"
-                "Execute the complete multi-agent pipeline using the files listed in **Section 7 (External Reference Documentation Directory)** of `AGENTS.md`:\n"
-                "1. Delegate to `@requirements_elicitor` to read all files in `initial_customer_requirements/`, `workshops/`, and `bor_dor_and_dod/` from the external documentation directory and catalog `BR-001`..`BR-020` and `NFR-001`..`NFR-006`.\n"
-                "2. Delegate to `@workflow_architect` to author `WORKFLOWS_AND_DELIVERY_DOCS.md` in the current workspace containing:\n"
-                "   - End-to-End Process Workflow (`flowchart TD` Mermaid diagram)\n"
-                "   - Actor & System Sequence Diagram (`sequenceDiagram` Mermaid diagram)\n"
-                "   - 5-State Task Lifecycle State Diagram (`stateDiagram-v2` Mermaid diagram)\n"
-                "   - Data Dictionary & RBAC/API Error Contract.\n"
-                "3. Delegate to `@user_story_author` to author `EPICS_AND_USER_STORIES.md` in the current workspace containing:\n"
-                "   - Epics Catalog (`EPIC-01`..`EPIC-05`)\n"
-                "   - User Stories (`US-101`..`US-106`) with Connextra statements (`As a <role>, I want <goal>, so that <benefit>`), Ron Jeffries' 3 Cs (**Card**, **Conversation** for the Development Team, **Confirmation** with BDD `Given / When / Then` scenarios & `TC-xxx` IDs for the Testing Team), and Bill Wake's **INVEST** checklist\n"
-                "   - Definition of Ready (DoR) & Definition of Done (DoD)\n"
-                "   - Requirements Traceability Matrix (RTM) mapping `BR-xxx` -> `EPIC-xx` -> `US-xxx` -> `TC-xxx`.\n"
-                "4. Delegate to `@ba_qa_gatekeeper` to review both markdown files using `read` and confirm `VERDICT: PASS`.\n"
-            )
-            files.append(
-                CompiledFile(
-                    relative_path=".opencode/command/generate-tba-pack.md",
-                    content=gen_tba_cmd_md,
-                    description="OpenCode `/generate-tba-pack` command to run the end-to-end TBA deliverable generation task",
-                )
+                    description=f"OpenCode {cmd_label} command `/{c_slug}`",
+                ),
             )
 
         # 4. opencode.json (Root config, custom enterprise providers, agent roster, permissions, MCP servers)

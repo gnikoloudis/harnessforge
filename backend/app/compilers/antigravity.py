@@ -55,14 +55,19 @@ class AntigravityAdapter(HarnessAdapter):
     ) -> CompilationResult:
         files: List[CompiledFile] = []
 
+        from app.commands.catalog import (
+            render_command_template,
+            resolve_effective_commands,
+            sanitize_command_slug,
+        )
         from app.compilers.base import (
             build_standard_mcp_servers_map,
-            is_tba_architecture,
             load_skill_bundle_files,
             render_subagent_system_prompt_body,
             resolve_compiled_mcp_registry,
             resolve_effective_skill_slug,
             resolve_effective_skills_with_memory,
+            upsert_compiled_file,
         )
 
         blueprint.normalize_topology_edges()
@@ -111,7 +116,7 @@ class AntigravityAdapter(HarnessAdapter):
             agy_enum = self._to_agy_subagent_model_enum(resolved_m, sa.model)
             eff_role = blueprint.effective_role_description(sa)
             sa_prompt_body = render_subagent_system_prompt_body(
-                blueprint, sa, resolved_m, compiled_registry=registry
+                blueprint, sa, resolved_m, compiled_registry=registry, harness="antigravity"
             ).strip()
             enable_write_or_shell = sa.permissions.allow_write or sa.permissions.allow_shell
             sa_mcp_ids = registry.agent_compiled_ids(sa.id)
@@ -285,7 +290,7 @@ class AntigravityAdapter(HarnessAdapter):
             sa_mcp_ids = registry.agent_compiled_ids(sa.id)
             enable_mcp = len(sa_mcp_ids) > 0
             sa_prompt_body = render_subagent_system_prompt_body(
-                blueprint, sa, model_tier, compiled_registry=registry
+                blueprint, sa, model_tier, compiled_registry=registry, harness="antigravity"
             )
             tools_str = ", ".join(sa.tools)
             subagent_md = (
@@ -317,101 +322,50 @@ class AntigravityAdapter(HarnessAdapter):
             bundle_files, _ = load_skill_bundle_files(sk, f"{plugin_prefix}/skills/{slug}")
             files.extend(bundle_files)
 
-        # 5b. Explicit Custom User Commands -> .agents/plugins/<arch_id>/skills/<cmd.id>/SKILL.md
-        import re as _re
+        # 5b. Unified Built-In & Custom Slash Commands -> .agents/plugins/<arch_id>/skills/<c_slug>/SKILL.md
+        effective_commands = resolve_effective_commands(blueprint, include_disabled=False)
+        for cmd in effective_commands:
+            c_slug = sanitize_command_slug(cmd.id)
+            rendered_desc = render_command_template(
+                cmd.description,
+                blueprint,
+                "antigravity",
+                effective_commands=effective_commands,
+                effective_skills=effective_skills,
+            )
+            rendered_prompt = render_command_template(
+                cmd.prompt,
+                blueprint,
+                "antigravity",
+                effective_commands=effective_commands,
+                effective_skills=effective_skills,
+            )
+            callout_lines: List[str] = []
+            primary_agent = (cmd.agent or "").strip()
+            if primary_agent:
+                callout_lines.append(f"> Target Agent: `{primary_agent}`")
+            if cmd.assigned_agents:
+                assigned_fmt = ", ".join(f"`{a}`" for a in cmd.assigned_agents)
+                callout_lines.append(f"> Assigned Agents: {assigned_fmt}")
+            callout_block = "\n".join(callout_lines) + "\n\n" if callout_lines else ""
 
-        for cmd in blueprint.commands:
-            c_slug = _re.sub(r"[^a-z0-9_-]+", "-", cmd.id.strip().lstrip("/").lower()).strip("-") or "custom-cmd"
-            agent_note = f"\n> Target Agent: `{cmd.agent}`\n" if cmd.agent else ""
             cmd_skill_md = (
                 "---\n"
                 f"name: {c_slug}\n"
-                f"description: {json.dumps(cmd.description)}\n"
+                f"description: {json.dumps(rendered_desc)}\n"
                 "---\n\n"
-                f"# Command: /{c_slug}\n{agent_note}\n"
-                f"{cmd.prompt.strip()}\n"
+                f"# Command: /{c_slug}\n\n"
+                f"{callout_block}"
+                f"{rendered_prompt.strip()}\n"
             )
-            files.append(
+            cmd_label = "built-in" if cmd.is_builtin else "custom"
+            upsert_compiled_file(
+                files,
                 CompiledFile(
                     relative_path=f"{plugin_prefix}/skills/{c_slug}/SKILL.md",
                     content=cmd_skill_md,
-                    description=f"Antigravity plugin command skill `/{c_slug}`",
-                )
-            )
-
-        subagent_list_str = (
-            ", ".join(f"`{sa.id}`" for sa in blueprint.subagents) if blueprint.subagents else "*none (solo orchestrator)*"
-        )
-        skill_list_str = (
-            ", ".join(f"`/{resolve_effective_skill_slug(sk)}`" for sk in effective_skills)
-            if effective_skills
-            else "*none*"
-        )
-
-        builtin_skills: List[Dict[str, str]] = [
-            {
-                "id": "verify-setup",
-                "name": f"Verify Antigravity Setup — {blueprint.metadata.name}",
-                "description": "Use this skill when the user asks to verify setup, check installed subagents, or confirm workspace configuration.",
-                "instructions": (
-                    "Perform a 3-step installation health check using file read tools:\n"
-                    f"1. Confirm the active architecture `{blueprint.metadata.name}` (`{blueprint.metadata.id}`) in `GEMINI.md` and plugin manifest in `{plugin_prefix}/plugin.json`.\n"
-                    f"2. Confirm the configured orchestrator (`{blueprint.orchestrator.id}`), subagents ({subagent_list_str}), and skills ({skill_list_str}).\n"
-                    "3. If an **External Reference Documentation Directory** section exists in `GEMINI.md`, verify its files are readable, then print a `SETUP VERIFIED: READY (Antigravity Mode)` checklist."
+                    description=f"Antigravity {cmd_label} command skill `/{c_slug}`",
                 ),
-            },
-            {
-                "id": "evaluate-project",
-                "name": f"Prepare Workspace Deliverables for Evaluation — {blueprint.metadata.name}",
-                "description": "Use this skill when the user asks to evaluate the project or run /evaluate-project.",
-                "instructions": (
-                    f"1. Summarize all deliverables and code/document changes produced by `{blueprint.orchestrator.id}` and subagents ({subagent_list_str}) in this workspace.\n"
-                    "2. Confirm that all expected outputs and tests for the active benchmark task are present on disk.\n"
-                    "3. Inform the user: **'Deliverables are ready on disk! Switch to HarnessForge Studio and click `2. Evaluate Project` to view your 4-Layer Evaluation Scorecard and AI Architecture Advisor recommendations.'**"
-                ),
-            },
-        ]
-
-        if is_tba_architecture(blueprint):
-            builtin_skills.insert(
-                1,
-                {
-                    "id": "generate-tba-pack",
-                    "name": "Generate Full TBA Delivery Pack (Workflows + Epics & User Stories)",
-                    "description": "Use this skill when the user asks to run the TBA pipeline, /generate-tba-pack, or produce WORKFLOWS_AND_DELIVERY_DOCS.md and EPICS_AND_USER_STORIES.md.",
-                    "instructions": (
-                        "Execute the complete multi-agent Technical Business Analyst pipeline using `GEMINI.md` and the external documentation directory:\n"
-                        "1. Define and invoke `requirements_elicitor` to read all files in `initial_customer_requirements/`, `workshops/`, and `bor_dor_and_dod/` from the external documentation directory and catalog `BR-001`..`BR-020` and `NFR-001`..`NFR-006`.\n"
-                        "2. Define and invoke `workflow_architect` to author `WORKFLOWS_AND_DELIVERY_DOCS.md` in the workspace root containing:\n"
-                        "   - End-to-End Process Workflow (`flowchart TD` Mermaid diagram)\n"
-                        "   - Actor & System Sequence Diagram (`sequenceDiagram` Mermaid diagram)\n"
-                        "   - 5-State Task Lifecycle State Diagram (`stateDiagram-v2` Mermaid diagram)\n"
-                        "   - Data Dictionary & RBAC/API Error Contract.\n"
-                        "3. Define and invoke `user_story_author` to author `EPICS_AND_USER_STORIES.md` in the workspace root containing:\n"
-                        "   - Epics Catalog (`EPIC-01`..`EPIC-05`)\n"
-                        "   - User Stories (`US-101`..`US-106`) with Connextra statements (`As a <role>, I want <goal>, so that <benefit>`), Ron Jeffries' 3 Cs (**Card**, **Conversation** for the Development Team, **Confirmation** with BDD `Given / When / Then` scenarios & `TC-xxx` IDs for the Testing Team), and Bill Wake's **INVEST** checklist\n"
-                        "   - Definition of Ready (DoR) & Definition of Done (DoD)\n"
-                        "   - Requirements Traceability Matrix (RTM) mapping `BR-xxx` -> `EPIC-xx` -> `US-xxx` -> `TC-xxx`.\n"
-                        "4. Define and invoke `ba_qa_gatekeeper` to review both markdown files and confirm `VERDICT: PASS`."
-                    ),
-                },
-            )
-
-        for sk_dict in builtin_skills:
-            skill_md = (
-                "---\n"
-                f"name: {sk_dict['id']}\n"
-                f"description: {json.dumps(sk_dict['description'])}\n"
-                "---\n\n"
-                f"# {sk_dict['name']}\n\n"
-                f"{sk_dict['instructions'].strip()}\n"
-            )
-            files.append(
-                CompiledFile(
-                    relative_path=f"{plugin_prefix}/skills/{sk_dict['id']}/SKILL.md",
-                    content=skill_md,
-                    description=f"Antigravity plugin skill `{sk_dict['id']}`",
-                )
             )
 
         # 6. Lifecycle Hooks -> .agents/plugins/<arch_id>/hooks.json

@@ -612,6 +612,11 @@ def _collect_blueprint_warnings(
     for cmd in bp.commands:
         if cmd.agent and cmd.agent.strip() and cmd.agent.strip() not in agent_ids:
             warnings.append(f"Command '/{cmd.id}' targets unknown agent '{cmd.agent}'.")
+        for assigned_id in cmd.assigned_agents:
+            if assigned_id and assigned_id.strip() and assigned_id.strip() not in agent_ids:
+                warnings.append(
+                    f"Command '/{cmd.id}' assigned_agents references unknown agent '{assigned_id}'."
+                )
 
     for hk in bp.hooks:
         tgt = (hk.target_agent or "").strip()

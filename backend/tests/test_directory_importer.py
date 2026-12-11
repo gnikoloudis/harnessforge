@@ -1026,3 +1026,71 @@ def test_markdown_contract_fallback_without_topology_config_and_canonical_patter
             assert [m.id for m in bp.subagents[0].embedded_mcp_servers] == ["priv_db"]
         assert len(bp.workflow_handoff_edges()) == len(orig.workflow_handoff_edges())
 
+
+def test_unified_commands_roundtrip_topology_and_heuristic_across_harnesses(tmp_path: Path):
+    """Unified built-in overrides, disabled built-ins, assigned_agents, bypass_stop_gates, and custom commands
+    roundtrip accurately both with topology_config.json and in markdown-only heuristic fallback across all 3 harnesses."""
+    import shutil
+    from app.schemas.blueprint import CommandSpec
+
+    orig = _build_rich_blueprint(tmp_path, "cmd-roundtrip")
+    orig.commands = [
+        CommandSpec(id="verify-setup", enabled=False),
+        CommandSpec(
+            id="evaluate-project",
+            assigned_agents=["builder"],
+            bypass_stop_gates=False,
+        ),
+        CommandSpec(
+            id="multi-audit",
+            description="Run security and contract checks across {{architecture_name}}",
+            prompt="Audit security rules with focus: $ARGUMENTS",
+            agent="gatekeeper",
+            assigned_agents=["lead_orchestrator", "gatekeeper"],
+            bypass_stop_gates=True,
+        ),
+    ]
+
+    for harness in ("claude_code", "opencode", "antigravity"):
+        ws = tmp_path / f"ws_cmd_{harness}"
+        compiled = compile_architecture(orig, harness=harness, workspace_dir=str(ws))
+        deploy_compiled_files(compiled, ws)
+
+        # 1. Lossless fast-path roundtrip via topology_config.json
+        prev_tc = preview_import_directory(str(ws), harness=harness)  # type: ignore[arg-type]
+        assert prev_tc.diagnostics.used_topology_config is True
+        tc_cmds = {c.id: c for c in prev_tc.blueprint.commands}
+        assert set(tc_cmds.keys()) == {"verify-setup", "evaluate-project", "multi-audit"}
+        assert tc_cmds["verify-setup"].enabled is False
+        assert tc_cmds["evaluate-project"].assigned_agents == ["builder"]
+        assert tc_cmds["evaluate-project"].bypass_stop_gates is False
+        assert tc_cmds["multi-audit"].agent == "gatekeeper"
+        assert tc_cmds["multi-audit"].assigned_agents == ["lead_orchestrator", "gatekeeper"]
+        assert tc_cmds["multi-audit"].bypass_stop_gates is True
+        assert "{{architecture_name}}" in tc_cmds["multi-audit"].description
+
+        # 2. Markdown heuristic fallback after removing .harness-eval/
+        shutil.rmtree(ws / ".harness-eval", ignore_errors=True)
+        shutil.rmtree(ws / ".agents" / "plugins" / orig.metadata.id / ".harness-eval", ignore_errors=True)
+        prev_heur = preview_import_directory(str(ws), harness=harness)  # type: ignore[arg-type]
+        assert prev_heur.diagnostics.used_topology_config is False
+        h_cmds = {c.id: c for c in prev_heur.blueprint.commands}
+
+        assert set(h_cmds.keys()) == {"verify-setup", "evaluate-project", "multi-audit"}
+        assert h_cmds["verify-setup"].enabled is False
+        assert h_cmds["evaluate-project"].enabled is True
+        assert h_cmds["evaluate-project"].assigned_agents == ["builder"]
+        assert h_cmds["evaluate-project"].bypass_stop_gates is False
+        # Sparse built-in override keeps description/prompt empty when rendered defaults match disk
+        assert h_cmds["evaluate-project"].description == ""
+        assert h_cmds["evaluate-project"].prompt == ""
+
+        assert h_cmds["multi-audit"].agent == "gatekeeper"
+        assert h_cmds["multi-audit"].assigned_agents == ["lead_orchestrator", "gatekeeper"]
+        assert h_cmds["multi-audit"].bypass_stop_gates is True
+        assert "Audit security rules with focus: $ARGUMENTS" in h_cmds["multi-audit"].prompt
+        assert "> Primary Agent:" not in h_cmds["multi-audit"].prompt
+        assert "> Target Agent:" not in h_cmds["multi-audit"].prompt
+        assert "> Assigned Agents:" not in h_cmds["multi-audit"].prompt
+
+

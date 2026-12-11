@@ -34,6 +34,7 @@ Instead of giving one giant prompt to a single AI chatbot and hoping for the bes
 | **Subagent** | Specialist Team Member | A focused role (e.g., *Requirements Analyst*, *Workflow Architect*, *QA Reviewer*). |
 | **Workflow Handoff Edge** | Project Process Step (`#1 → #2 → #3`) | Defines who hands off work to whom, in what order, and whether retries are allowed. |
 | **Skill** | Reusable Playbook / Template | A domain guide or checklist (e.g., *User Story Standard*, *API Design*) assigned to specific specialists. |
+| **Slash Command** | One-Click Team Shortcut (`/verify-setup`, `/generate-tba-pack`) | A ready-to-run shortcut you type (including universal built-ins `/verify-setup` & `/evaluate-project` shipped with every blueprint, plus custom `/...` commands) that routes straight to the team or chosen specialists. |
 | **Guardrail Hook** | Compliance / Safety Rule | An automatic rule (e.g., *"The Manager cannot bypass QA sign-off"*). |
 | **MCP Server** | External App Connection | A connector giving selected specialists access to external tools (Jira, GitHub, Figma, Databases). |
 | **Memory Store** | Shared Notebook / Team Knowledge Base | Saves important decisions, scratchpads, or lessons across sessions—with Read-Only (`R`) or Read-Write (`RW`) access per specialist. |
@@ -111,10 +112,12 @@ Click any card on the canvas to open its settings in **`Inspect`** (**Node Inspe
   - **Write: ON / Read-Only** — Decide whether this specialist is allowed to create/edit files or only read and review.
   - **Shell: ON / No Shell** — Decide whether this specialist can run terminal commands (for pure document/BA teams, you can leave Shell **OFF**).
 - **Assigned MCP Servers & Memory Access**: Check the boxes for any external tools or shared **Memory Stores** (`Read` vs. `Read/Write`) this specialist is allowed to use (least-privilege access).
+- **Assigned Slash Commands**: Toggle which built-in or custom slash commands (e.g., `/verify-setup`, `/evaluate-project`, or custom commands) this specialist is explicitly assigned to; assigned commands appear as **Amber `/<command>` badges** right on the specialist's canvas card.
 
-### 3.3a Reusable Roles (`Roles`), Memory (`Memory`), and `Compile` (`Preview Files` & `Deploy & Evaluate`)
+### 3.3a Reusable Roles (`Roles`), Memory (`Memory`), Slash Commands (`Cmds`), and `Compile` (`Preview Files` & `Deploy & Evaluate`)
 - **Roles Manager (`Roles` on the right rail)**: Instead of repeating the same job expectations on three different agents, define a reusable **Role** once (for example, *QA Gatekeeper* or *Requirements Analyst*) with standard instructions and recommended model/tool defaults, then link any specialist to it. If a specialist ever points to a missing role ID, an amber quick-fix banner lets you click **`Create Role`** or **`Unlink`** immediately.
 - **Memory Manager (`Memory` on the right rail)**: Create self-contained shared **Memory Stores** in one click from **5 built-in templates** (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*, and *Obsidian Vault MCP* with folder-scoped writes), or pick any backend (*Workspace Markdown/JSON*, *Obsidian Vault*, *Obsidian Local REST*, *Knowledge Graph*, *SQLite*, *Mem0*) from one unified **Storage / Memory Type** menu inside a single Rose card. Connect specialists directly to the Rose card with `Read` (`R`) or `Read/Write` (`RW`) permissions without needing a second Purple MCP card, and add **Memory → Memory Flows** to move temporary session notes into permanent stores automatically.
+- **Slash Commands (`Cmds` on the right rail)**: Every blueprint starts with two **Built-In Commands** (`/verify-setup` to inspect installation health and `/evaluate-project` to summarize deliverables), both pre-configured with **Bypass Stop Workflow Gates** so read-only checks finish cleanly without workflow alerts. Customize, disable, clone, or reset those built-ins, add **Custom Commands** (like `/generate-tba-pack` in the TBA blueprint), insert dynamic placeholder chips (`{{architecture_name}}`, `$ARGUMENTS`, etc.), choose which agents handle them, and inspect the **Live Compiled Preview** across Claude Code, Antigravity, and OpenCode.
 - **Private Embedded vs. Shared Independent MCP Servers**:
   - **Independent MCP (Purple Canvas Card)**: Best when multiple specialists share the same integration (like GitHub or a codebase index). Connect it with purple lines or checkboxes.
   - **Embedded MCP (Private to One Agent)**: Lives directly inside a single specialist's Inspector settings so your diagram stays clutter-free when only that specialist needs a private connector. You can promote a private MCP to a shared canvas card (or move/clone a shared one onto an agent) anytime.
@@ -284,13 +287,13 @@ Because each harness uses slightly different shorthand for **Workflows**, **Skil
 
 | What You Want to Do | Claude Code (`claude`) | Antigravity (`agy` / IDE) | OpenCode (`opencode`) |
 | :--- | :--- | :--- | :--- |
-| **Verify setup & docs** | `/verify-setup` | *"Run the `verify-setup` skill."* | `/verify-setup` |
-| **Run full multi-agent workflow** | Ask the Lead Orchestrator in plain English (follows `CLAUDE.md`) | *"Follow `GEMINI.md` and run the full multi-agent workflow..."* | Ask primary orchestrator (follows `AGENTS.md`) or run `/generate-tba-pack` |
+| **Verify setup & docs *(built-in)*** | `/verify-setup` | *"Run the `verify-setup` skill."* | `/verify-setup` |
+| **Run full multi-agent workflow** | Ask the Lead Orchestrator in plain English (follows `CLAUDE.md`) or run `/generate-tba-pack` *(on TBA blueprints)* | *"Follow `GEMINI.md` and run the full multi-agent workflow..."* (or *"Run `generate-tba-pack`"* on TBA blueprints) | Ask primary orchestrator (follows `AGENTS.md`) or run `/generate-tba-pack` *(on TBA blueprints)* |
 | **Call one specific specialist** | *"Delegate to the `<subagent_id>` subagent to..."* | *"Invoke the `<subagent_id>` subagent to..."* | `@<subagent_id> ...` (or press `Tab` to switch agents) |
 | **Apply a Skill / Playbook** | `/<skill-slug>` or *"Use the `<skill-slug>` skill..."* | *"Use the `<skill-slug>` skill to..."* | `/<skill-slug>` or *"Apply `/<skill-slug>`..."* |
 | **Use an MCP Server tool** | *"Use the `<mcp_server>` MCP server to..."* | *"Using the `<mcp_server>` MCP server, ..."* | *"`@<subagent_id>` use `<mcp_server>` MCP to..."* |
-| **Run a Custom Command** | `/<command-id>` | *"Run the `<command-id>` skill."* | `/<command-id>` |
-| **Prepare for Studio scoring** | `/evaluate-project` | *"Run the `evaluate-project` skill."* | `/evaluate-project` |
+| **Run a Built-In or Custom Command** | `/<command-id>` | *"Run the `<command-id>` skill."* | `/<command-id>` |
+| **Prepare for Studio scoring *(built-in)*** | `/evaluate-project` | *"Run the `evaluate-project` skill."* | `/evaluate-project` |
 
 ---
 
@@ -316,11 +319,15 @@ Swap `<subagent_id>`, `<skill-slug>`, `<mcp_server>`, and `<command-id>` with th
 Open a terminal inside your deployed project folder and launch `claude`.
 
 #### Business Analysis (TBA) Team Prompts
-- **Check setup:**
+- **Check setup *(universal built-in)*:**
   ```text
   /verify-setup
   ```
-- **Run full TBA workflow (Requirements → Workflows → User Stories → QA Gate):**
+- **Run full TBA workflow *(TBA custom slash command)*:**
+  ```text
+  /generate-tba-pack
+  ```
+- **Or run full TBA workflow in plain English (Requirements → Workflows → User Stories → QA Gate):**
   ```text
   Follow CLAUDE.md and run the full Technical Business Analyst workflow on the linked documentation folder. Delegate in strict order: requirements_elicitor -> workflow_architect -> user_story_author -> ba_qa_gatekeeper until VERDICT: PASS.
   ```
@@ -359,14 +366,14 @@ Open a terminal inside your deployed project folder and launch `claude`.
 
 ### 10.4 Antigravity (`agy` CLI / Antigravity IDE) Prompt Playbook
 
-Open your deployed project folder in **Antigravity IDE** (or run `agy` in that folder). Antigravity automatically reads `GEMINI.md` and `.agents/skills/`.
+Open your deployed project folder in **Antigravity IDE** (or run `agy` in that folder). Antigravity automatically reads `GEMINI.md` and `.agents/plugins/<blueprint-id>/skills/`.
 
 #### Business Analysis (TBA) Team Prompts
-- **Check setup:**
+- **Check setup *(universal built-in plugin skill)*:**
   ```text
   Run the verify-setup skill to confirm all agents and external reference documents are ready.
   ```
-- **Run full TBA workflow:**
+- **Run full TBA workflow *(TBA blueprint custom command compiled into `.agents/plugins/technical-business-analyst/skills/generate-tba-pack/SKILL.md`)*:**
   ```text
   Run the generate-tba-pack skill following GEMINI.md. Register and invoke requirements_elicitor, workflow_architect, user_story_author, and ba_qa_gatekeeper in strict order until VERDICT: PASS.
   ```
@@ -396,7 +403,7 @@ Open your deployed project folder in **Antigravity IDE** (or run `agy` in that f
   ```text
   Invoke the planner subagent and use the codegraph MCP server to analyze symbol references and module boundaries before proposing edits.
   ```
-- **Run a Custom Command (compiled as a skill in `.agents/skills/`):**
+- **Run a Custom Command (compiled as a plugin skill in `.agents/plugins/<blueprint-id>/skills/`):**
   ```text
   Run the <your-custom-command> skill.
   ```
@@ -408,11 +415,11 @@ Open your deployed project folder in **Antigravity IDE** (or run `agy` in that f
 Open a terminal inside your deployed project folder and launch `opencode`. Press **`Tab`** anytime to switch between the primary orchestrator and individual agents, or mention them with **`@<agent_id>`**.
 
 #### Business Analysis (TBA) Team Prompts
-- **Check setup:**
+- **Check setup *(universal built-in)*:**
   ```text
   /verify-setup
   ```
-- **Run full TBA workflow (one-shot slash command):**
+- **Run full TBA workflow *(TBA blueprint custom slash command, editable in `Cmds`)*:**
   ```text
   /generate-tba-pack
   ```
@@ -482,6 +489,7 @@ You can design, simulate, and grade architectures completely on your own. When y
 | **A specialist ignored one of my Skills** | The Skill card exists on the canvas, but isn't connected to that specialist. | Drag an arrow between the Specialist card and the Skill card, and verify it appears under **Skill Assignments → `@specialist_id`** in the Inspector. |
 | **My workflow steps executed in the wrong order** | The step numbers (`#1`, `#2`, `#3`) in **Workflow Handoff Edges** don't match your intended sequence. | Open the Inspector → **Workflow Handoff Edges** and use the **`↑` / `↓`** arrows to set the exact order. |
 | **The `Compile` (`Preview Files`) preview didn't update after editing** | Auto-save/compile waits ~0.3–0.7 seconds after your last keystroke. | Pause for 1 second and confirm the green **`Saved`** badge in the top toolbar; the preview refreshes automatically. |
+| **A slash command was blocked at Stop or didn't appear in my harness** | The command may be disabled in **`Cmds`**, have **Bypass Stop Workflow Gates** unchecked, or target a different specialist. | Open **`Cmds`** on the right rail, verify **Enabled in Compilation** and **Bypass Stop Workflow Gates** (on by default for `/verify-setup` and `/evaluate-project`), or click **Reset to Default** on a customized built-in. |
 | **I accidentally edited a starter blueprint** | Changes auto-save to the currently selected blueprint. | Use **`Clone`** before experimenting so your original starter template stays untouched. |
 
 ---
@@ -507,5 +515,6 @@ You can design, simulate, and grade architectures completely on your own. When y
 | **RTM** | *Requirements Traceability Matrix* — a table linking every Business Requirement (`BR-xxx`) to Epics, User Stories, and QA Test Cases (`TC-xxx`). |
 | **Sandbox** | A safe, isolated copy of your project folder where HarnessForge tests your AI team without touching your real files. |
 | **Skill** | A reusable playbook, template, or checklist (like `/wikipedia-user-story`) that guides how a specialist performs its work. |
+| **Slash Command** | A ready-to-run shortcut you type (universal built-ins `/verify-setup` and `/evaluate-project` shipped in every blueprint, or custom `/...` commands configured in **`Cmds`**) that can target specific agents and optionally bypass workflow Stop gates. |
 | **Topology** | The map of who hands off work to whom (sequential pipeline, retry loop, parallel team, etc.). |
 | **YAML** | The structured text file format HarnessForge uses behind the scenes to save your visual blueprints (you never have to edit it by hand). |

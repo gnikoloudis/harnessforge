@@ -552,21 +552,23 @@ npm run dev`,
       },
       {
         id: "arch-roles-skills-commands",
-        title: "Roles Manager, Skills & Custom Commands",
+        title: "Roles Manager, Skills & Slash Commands",
         practicalSummary:
-          "Define reusable job descriptions in the Roles tab so multiple specialists can share standard responsibilities without copy-pasting prompts. Attach Skills (checklists) and Slash Commands for repeatable workflows.",
+          "Define reusable job descriptions in the Roles tab so multiple specialists can share standard responsibilities without copy-pasting prompts. Attach Skills (checklists) and manage Built-In & Custom Slash Commands in the Cmds panel.",
         practicalBullets: [
           "Roles (RolesManagerPanel): Create a Role once (e.g. 'QA Critic'), set recommended model tier, default tools, and permissions, then link subagents to it via role_id.",
           "Unresolved Role Quick-Fix: If a subagent references a missing role_id, an amber banner offers one-click 'Create Role' or 'Unlink'.",
           "Skills: Author inline instructions or point source_dir to a local skill folder containing SKILL.md and helper scripts/references.",
-          "Commands: Create one-click slash commands (e.g. /verify-setup, /generate-tba-pack) compiled natively per harness.",
+          "Cmds Panel (CommandsManagerPanel): Customize, scope, clone, or disable shipped built-in commands (/verify-setup, /evaluate-project) and author custom blueprint slash commands (such as /generate-tba-pack in TBA presets) with clickable {{var}} / $ARGUMENTS chips, Bypass Stop Workflow Gates, and Live Compiled Preview.",
+          "Inspector & Canvas Badges: Toggle per-agent assignments under Assigned Slash Commands in the Node Inspector (AgentCommandsConfigPanel) and see Amber /<slug> badges directly on Orchestrator and Subagent cards.",
         ],
         technicalSummary:
-          "RoleSpec entries compile into a '## Role Definition' block inside subagent system prompts while preserving per-subagent specialization overrides.",
+          "RoleSpec entries compile into '## Role Definition', while built-in & custom commands resolve via resolve_effective_commands and single-pass render_command_template across all 3 harnesses.",
         technicalBullets: [
           "SubagentSpec.role_id links to Blueprint.roles[].id; compilers inject '## Role Definition' automatically.",
-          "SkillSpec supports inline instructions plus source_dir directory bundles (copied into .claude/skills/, .agents/skills/, or .opencode/skills/).",
-          "CommandSpec compiles to .claude/commands/<id>.md, .opencode/commands/<id>.md, or Antigravity skill wrappers (.agents/skills/<id>/SKILL.md).",
+          "SkillSpec supports inline instructions plus source_dir directory bundles (copied into .claude/skills/, .agents/plugins/<arch_id>/skills/, or .opencode/skills/).",
+          "Sparse built-in overrides compact cleanly in blueprint_to_yaml; 10 {{var}} tokens + $ARGUMENTS render single-pass into .claude/commands/<id>.md, .opencode/command/<id>.md (with agent: frontmatter), and .agents/plugins/<arch_id>/skills/<id>/SKILL.md via upsert_compiled_file (overriding colliding skill mirrors cleanly).",
+          "Compilers emit Section 5b (Executable Slash Commands) and agent ## Assigned Commands while preserving Section 1 & Section 3 parsing; topology_config.json persists bypass_stop_gate_commands for boundary-safe hook_runner.py Stop-gate bypass.",
         ],
       },
       {
@@ -721,8 +723,8 @@ memory_flows:
           "CompilationResult generates harness-specific file trees plus .harness-eval/ scripts; '1. Deploy & Link Docs' runs discover_and_inject_external_docs manifests, and '2. Evaluate Project' invokes POST /api/runs/evaluate-directory.",
         technicalBullets: [
           "Claude Code targets: CLAUDE.md, .claude/agents/*.md, .claude/skills/*/SKILL.md, .claude/commands/*.md, .claude/settings.local.json, .mcp.json.",
-          "Antigravity (AGY) targets: GEMINI.md, .agents/agents/*.md, .agents/skills/*/SKILL.md, .agents/rules/*.md, .gemini/settings.json.",
-          "OpenCode targets: AGENTS.md, opencode.json, .opencode/agents/*.md, .opencode/skills/*/SKILL.md, .opencode/commands/*.md.",
+          "Antigravity (AGY) targets: GEMINI.md, .agents/plugins/<arch_id>/plugin.json, rules/AGENTS.md, rules/MEMORY.md, agents/*.md, skills/*/SKILL.md (incl. /commands), hooks.json, mcp_config.json, and .harness-eval/.",
+          "OpenCode targets: AGENTS.md, opencode.json, .opencode/agent/*.md, .opencode/skills/*/SKILL.md, .opencode/command/*.md, .opencode/plugin/harness_eval_telemetry.ts.",
         ],
       },
       {
@@ -738,7 +740,7 @@ memory_flows:
           "Reverse-compiler (`app.importers.directory_importer`) invokes POST /api/blueprints/import-directory/preview & /api/blueprints/import-directory with lossless `.harness-eval/topology_config.json` restoration when present or heuristic graph/pattern inference otherwise.",
         technicalBullets: [
           "Separates private embedded MCP servers (`<agent_id>__<mcp>` or Section 6b scope) from shared `blueprint.mcp_servers[]` and redacts literal `env`/`headers` secrets into `${ENV_VAR}` placeholders.",
-          "Reconstructs Antigravity `# Command: /<slug>` skills into `CommandSpec`, unwraps OpenCode `cwd` shell wrappers, and skips built-in HarnessForge skills (`verify-setup`, `evaluate-project`, `generate-tba-pack`).",
+          "Restores `commands` losslessly from `.harness-eval/topology_config.json`, and in markdown heuristic fallback reconstructs Antigravity `# Command: /<slug>` skills, Section 5b / `## Assigned Commands` scoping, `bypass_stop_gates`, OpenCode `cwd` wrappers, and customized/disabled built-in overrides (`verify-setup`, `evaluate-project`) while omitting unmodified built-ins.",
         ],
       },
     ],
@@ -1103,11 +1105,11 @@ verifiers:
           "2. `list_architecture_patterns()` — Returns all 7 canonical patterns, trade-offs, and default_pattern_config.",
           "3. `list_blueprints_and_tasks()` — Summarizes saved blueprints (with MCP bindings) and benchmark tasks.",
           "4. `inspect_blueprint(blueprint_id)` — Returns full YAML, topology, roles, skills, commands, hooks, memory, and MCP summaries.",
-          "5. `describe_and_build_system(...)` — Scaffolds or builds full custom AgentArchitecture blueprints (patterns, custom agents/roles/skills/hooks/edges, `memory_stores_json`, `memory_flows_json`, `auto_generate_memory_skills`, independent & embedded MCPs, `save=True`).",
+          "5. `describe_and_build_system(...)` — Scaffolds or builds full custom AgentArchitecture blueprints (patterns, custom agents/roles/skills/`commands_json`/hooks/edges, `memory_stores_json`, `memory_flows_json`, `auto_generate_memory_skills`, independent & embedded MCPs, `save=True`, emitting command agent validation warnings).",
           "6. `save_blueprint(blueprint_yaml, blueprint_spec, ...)` — Creates or upserts a validated blueprint from YAML or JSON.",
           "7. `update_blueprint(blueprint_id, patch_spec, patch_yaml, merge_lists_by_id, ...)` — Deep-merges partial patches onto an existing blueprint.",
           "8. `delete_blueprint(blueprint_id)` — Deletes a saved blueprint YAML file.",
-          "9. `validate_and_save_blueprint(...)` — Schema-validates YAML/spec, preserves/populates visual layout, returns authoring warnings, and saves.",
+          "9. `validate_and_save_blueprint(...)` — Schema-validates YAML/spec, preserves/populates visual layout, returns authoring warnings (including unknown command `agent` and `assigned_agents` references), and saves.",
           "10. `upsert_blueprint_mcp_server(blueprint_id, mcp_id, scope, owner_agent_id, ...)` — Adds/updates an independent or embedded MCP server.",
           "11. `convert_blueprint_mcp_scope(blueprint_id, mcp_id, target_scope, agent_id, keep_shared_copy)` — Converts MCPs between embedded and independent scopes.",
           "12. `remove_blueprint_mcp_server(blueprint_id, mcp_id, scope, agent_id, detach_only)` — Removes or detaches an MCP server.",
@@ -1127,9 +1129,9 @@ verifiers:
         practicalSummary:
           "Use the `harnessforge` CLI for headless automation, and use the right invocation style inside Claude Code, Antigravity, or OpenCode once deployed.",
         practicalBullets: [
-          "Claude Code (`claude`): `/verify-setup`, `/<command>`, or ask the Lead Orchestrator in plain English (follows CLAUDE.md).",
-          "Antigravity (`agy` / IDE): Ask `Run the verify-setup skill` or `Follow GEMINI.md and invoke <subagent>`.",
-          "OpenCode (`opencode`): Press Tab to switch agents, mention `@<agent_id>`, or invoke `/verify-setup` and `/evaluate-project`.",
+          "Claude Code (`claude`): `/verify-setup`, `/evaluate-project`, `/<custom_command>`, or ask the Lead Orchestrator in plain English (follows CLAUDE.md).",
+          "Antigravity (`agy` / IDE): Ask `Run the verify-setup skill`, `Run the evaluate-project skill`, or invoke custom plugin command skills (e.g. `generate-tba-pack` in TBA blueprints, under `.agents/plugins/<arch_id>/skills/<slug>/SKILL.md`), or `Follow GEMINI.md and invoke <subagent>`.",
+          "OpenCode (`opencode`): Press Tab to switch agents, mention `@<agent_id>`, or invoke `/verify-setup`, `/evaluate-project`, and custom commands.",
         ],
         technicalSummary:
           "All Typer commands implemented in `backend/app/cli.py`:",
@@ -1222,7 +1224,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "A specialist AI team member with its own job description, tools, model tier, and write/shell permissions.",
     technicalDefinition:
-      "SubagentSpec compiled to native subagent manifests (.claude/agents, .agents/agents, .opencode/agents) with role_id, tools, permissions, and max_turns.",
+      "SubagentSpec compiled to native subagent manifests (.claude/agents, .agents/plugins/<arch_id>/agents, .opencode/agent) with role_id, tools, permissions, and max_turns.",
   },
   {
     term: "Artifact-Only Pipeline",
@@ -1455,6 +1457,14 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
       "A reusable playbook, checklist, or folder of templates assigned to specific specialists.",
     technicalDefinition:
       "`SkillSpec` (inline instructions or `source_dir` folder bundle) attached via Agent -> Skill canvas edges.",
+  },
+  {
+    term: "Slash Command (Built-In & Custom)",
+    category: "Core",
+    practicalDefinition:
+      "One-click /command shortcuts managed in the Cmds panel: every blueprint includes built-in /verify-setup and /evaluate-project (customizable, scopeable, or disableable), plus custom blueprint commands like /generate-tba-pack shown as Amber badges on assigned agent cards.",
+    technicalDefinition:
+      "`CommandSpec` merged with shipped `BUILTIN_COMMANDS` via `resolve_effective_commands` and single-pass `render_command_template` (10 `{{var}}` tokens + `$ARGUMENTS`); compiled via `upsert_compiled_file` to `.claude/commands/<slug>.md`, `.opencode/command/<slug>.md`, or `.agents/plugins/<arch_id>/skills/<slug>/SKILL.md`, with `bypass_stop_gate_commands` enforced in `hook_runner.py`.",
   },
   {
     term: "Swarm P2P",

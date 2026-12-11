@@ -122,8 +122,8 @@ export const StudioRightRail: React.FC<StudioRightRailProps> = ({
         {
           id: "commands",
           shortLabel: "Cmds",
-          headerTitle: `Custom Commands (${commandsCount})`,
-          tooltip: `Custom Commands (${commandsCount})`,
+          headerTitle: `Slash Commands (${commandsCount})`,
+          tooltip: `Slash Commands (${commandsCount})`,
           icon: Sparkles,
           iconColorClass: "text-amber-400",
           count: commandsCount,

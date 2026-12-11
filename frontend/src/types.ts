@@ -142,6 +142,44 @@ export interface CommandSpec {
   description: string;
   prompt: string;
   agent?: string | null;
+  assigned_agents?: string[];
+  enabled?: boolean;
+  bypass_stop_gates?: boolean | null;
+}
+
+export interface BuiltinCommandSpec {
+  id: string;
+  description: string;
+  prompt: string;
+  default_agent?: string | null;
+  default_assigned_agents: string[];
+  default_enabled: boolean;
+  default_bypass_stop_gates: boolean;
+}
+
+export interface CommandTemplateVariable {
+  token: string;
+  name: string;
+  description: string;
+  example: string;
+}
+
+export interface BuiltinCommandsCatalogResponse {
+  commands: BuiltinCommandSpec[];
+  template_variables: CommandTemplateVariable[];
+}
+
+export interface ResolvedCommand {
+  id: string;
+  description: string;
+  prompt: string;
+  agent: string | null;
+  assigned_agents: string[];
+  enabled: boolean;
+  bypass_stop_gates: boolean;
+  source: "builtin" | "custom";
+  is_builtin: boolean;
+  is_customized: boolean;
 }
 
 export interface HookSpec {

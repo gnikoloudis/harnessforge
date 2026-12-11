@@ -39,10 +39,12 @@ import {
   makeCanvasNodeKey,
   parseCanvasNodeKey,
 } from "./components/ArchitectureCanvas";
+import { AgentCommandsConfigPanel } from "./components/AgentCommandsConfigPanel";
 import { AgentMcpConfigPanel } from "./components/AgentMcpConfigPanel";
 import { AgentMemoryConfigPanel } from "./components/AgentMemoryConfigPanel";
 import { AgentRoleConfigPanel } from "./components/AgentRoleConfigPanel";
 import { ArchitecturePatternModal } from "./components/ArchitecturePatternModal";
+import { CommandsManagerPanel } from "./components/CommandsManagerPanel";
 import { CreateAgentModal } from "./components/CreateAgentModal";
 import { ImportDirectoryModal } from "./components/ImportDirectoryModal";
 import { MemoryManagerPanel, MemoryStoreEditorCard } from "./components/MemoryManagerPanel";
@@ -67,6 +69,13 @@ import {
   LEGACY_PATTERNS,
   PATTERN_META,
 } from "./utils/patterns";
+import {
+  DEFAULT_BUILTIN_COMMANDS,
+  DEFAULT_TEMPLATE_VARIABLES,
+  removeAgentFromCommands,
+  renameAgentInCommands,
+  resolveEffectiveCommands,
+} from "./utils/commandScope";
 import { AVAILABLE_AGENT_TOOLS } from "./utils/roles";
 import {
   type ParsedMcpServerSpec,
@@ -91,6 +100,8 @@ import type {
   AdvisorSuggestion,
   AgentArchitecture,
   AppUserConfig,
+  BuiltinCommandSpec,
+  CommandTemplateVariable,
   CompilationResult,
   EdgeType,
   HarnessModelsConfig,
@@ -181,12 +192,13 @@ export default function App() {
     latestBlueprintRef.current = selectedBlueprint;
   }, [selectedBlueprint]);
 
-  // Custom Commands form state
-  const [newCmdId, setNewCmdId] = useState<string>("");
-  const [newCmdDesc, setNewCmdDesc] = useState<string>("");
-  const [newCmdPrompt, setNewCmdPrompt] = useState<string>("");
-  const [newCmdAgent, setNewCmdAgent] = useState<string>("");
-  const [editingCmdId, setEditingCmdId] = useState<string | null>(null);
+  // Built-in Commands Catalog & Template Variables
+  const [builtinCommands, setBuiltinCommands] = useState<BuiltinCommandSpec[]>(
+    DEFAULT_BUILTIN_COMMANDS
+  );
+  const [commandTemplateVariables, setCommandTemplateVariables] = useState<
+    CommandTemplateVariable[]
+  >(DEFAULT_TEMPLATE_VARIABLES);
 
   // MCP JSON Importer modal & Inspector inline JSON state
   const [showMcpJsonModal, setShowMcpJsonModal] = useState<boolean>(false);
@@ -489,8 +501,17 @@ export default function App() {
 
   const loadInitialData = useCallback(async () => {
     try {
-      const [bps, tks, rns, hStatus, hModels, activeStatus, fetchedAppCfg, fetchedMcpCatalog] =
-        await Promise.all([
+      const [
+        bps,
+        tks,
+        rns,
+        hStatus,
+        hModels,
+        activeStatus,
+        fetchedAppCfg,
+        fetchedMcpCatalog,
+        fetchedBuiltinCommands,
+      ] = await Promise.all([
           api.listBlueprints(),
           api.listTasks(),
           api.listRuns(),
@@ -501,6 +522,7 @@ export default function App() {
           api
             .getMcpCatalog()
             .catch(() => ({ mcp_servers: [], presets_count: 0, host_detected_count: 0 })),
+          api.getBuiltinCommands().catch(() => null),
         ]);
       setBlueprints(bps);
       setTasks(tks);
@@ -508,6 +530,14 @@ export default function App() {
       setHarnessStatus(hStatus);
       setHarnessModels(hModels);
       setMcpCatalog(fetchedMcpCatalog.mcp_servers || []);
+      if (fetchedBuiltinCommands) {
+        if (fetchedBuiltinCommands.commands?.length) {
+          setBuiltinCommands(fetchedBuiltinCommands.commands);
+        }
+        if (fetchedBuiltinCommands.template_variables?.length) {
+          setCommandTemplateVariables(fetchedBuiltinCommands.template_variables);
+        }
+      }
       if (fetchedAppCfg) {
         setAppConfig(fetchedAppCfg);
         setRunHarness(fetchedAppCfg.target_harness);
@@ -1102,9 +1132,7 @@ export default function App() {
       hooks: selectedBlueprint.hooks.map((h) =>
         h.target_agent === oldId ? { ...h, target_agent: candidate } : h
       ),
-      commands: (selectedBlueprint.commands || []).map((c) =>
-        c.agent === oldId ? { ...c, agent: candidate } : c
-      ),
+      commands: renameAgentInCommands(selectedBlueprint.commands, oldId, candidate),
       topology: {
         ...selectedBlueprint.topology,
         entry_node:
@@ -2728,6 +2756,7 @@ export default function App() {
                   blueprint={selectedBlueprint}
                   targetHarness={runHarness}
                   harnessModels={harnessModels}
+                  builtinCommands={builtinCommands}
                   activeAgentId={activeAgentNode}
                   selectedNodeId={selectedNodeId}
                   selectedMemoryFlowId={selectedMemoryFlowId}
@@ -2746,7 +2775,11 @@ export default function App() {
               width={studioRightPanelWidth}
               rolesCount={(selectedBlueprint.roles || []).length}
               memoryCount={(selectedBlueprint.memory_stores || []).length}
-              commandsCount={(selectedBlueprint.commands || []).length}
+              commandsCount={
+                resolveEffectiveCommands(selectedBlueprint, builtinCommands, {
+                  includeDisabled: false,
+                }).length + selectedBlueprint.skills.length
+              }
               onSelectPanel={(panel) => openStudioRightPanel(panel)}
               onToggleCollapse={() => setStudioRightPanelCollapsed((prev) => !prev)}
               onWidthChange={setStudioRightPanelWidth}
@@ -3072,6 +3105,15 @@ export default function App() {
                         onOpenMemoryTab={() => openStudioRightPanel("memory")}
                         onNotify={notify}
                       />
+
+                      <AgentCommandsConfigPanel
+                        blueprint={selectedBlueprint}
+                        agentId={selectedBlueprint.orchestrator.id}
+                        builtinCommands={builtinCommands}
+                        onUpdateBlueprint={handleCanvasBlueprintChange}
+                        onOpenCommandsTab={() => openStudioRightPanel("commands")}
+                        onNotify={notify}
+                      />
                     </div>
                   )}
 
@@ -3104,8 +3146,9 @@ export default function App() {
                                   ? { ...h, target_agent: "*" }
                                   : h
                               ),
-                              commands: (selectedBlueprint.commands || []).map((c) =>
-                                c.agent === selectedSubagent.id ? { ...c, agent: null } : c
+                              commands: removeAgentFromCommands(
+                                selectedBlueprint.commands,
+                                new Set([selectedSubagent.id])
                               ),
                               topology: {
                                 ...selectedBlueprint.topology,
@@ -3450,6 +3493,15 @@ export default function App() {
                           setSelectedNodeId(makeCanvasNodeKey("memory", memId));
                         }}
                         onOpenMemoryTab={() => openStudioRightPanel("memory")}
+                        onNotify={notify}
+                      />
+
+                      <AgentCommandsConfigPanel
+                        blueprint={selectedBlueprint}
+                        agentId={selectedSubagent.id}
+                        builtinCommands={builtinCommands}
+                        onUpdateBlueprint={handleCanvasBlueprintChange}
+                        onOpenCommandsTab={() => openStudioRightPanel("commands")}
                         onNotify={notify}
                       />
                     </div>
@@ -4734,268 +4786,16 @@ export default function App() {
                 />
               )}
 
-              {/* Panel 1.25: Custom & Executable Slash Commands Manager */}
+              {/* Panel 1.25: Unified Built-In & Custom Slash Commands Manager */}
               {studioRightPanel === "commands" && (
-                <div className="flex-1 flex flex-col p-4 overflow-y-auto space-y-4 text-xs">
-                  <div>
-                    <div className="font-bold text-white text-sm">
-                      Executable Custom Commands ({(selectedBlueprint.commands || []).length + selectedBlueprint.skills.length + 3})
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Configure reusable slash commands that compile into{" "}
-                      <code className="text-cyan-300">.opencode/command/</code>,{" "}
-                      <code className="text-cyan-300">.claude/commands/</code>, and{" "}
-                      <code className="text-cyan-300">.agents/skills/</code>.
-                    </div>
-                  </div>
-
-                  {/* Add / Edit Custom Command Form */}
-                  <div className="p-3 rounded-xl bg-slate-950 border border-indigo-800/60 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
-                        {editingCmdId ? `Edit Custom Command: /${editingCmdId}` : "+ Add Custom Command"}
-                      </div>
-                      {editingCmdId && (
-                        <button
-                          onClick={() => {
-                            setEditingCmdId(null);
-                            setNewCmdId("");
-                            setNewCmdDesc("");
-                            setNewCmdPrompt("");
-                            setNewCmdAgent("");
-                          }}
-                          className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
-                        >
-                          Cancel Edit
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] text-slate-400 mb-0.5">Command Slug</label>
-                        <input
-                          placeholder="e.g. build-ui-epic"
-                          value={newCmdId}
-                          onChange={(e) => setNewCmdId(e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 font-mono text-[11px] text-emerald-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-slate-400 mb-0.5">Target Agent (Optional)</label>
-                        <select
-                          value={newCmdAgent}
-                          onChange={(e) => setNewCmdAgent(e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] text-slate-200"
-                        >
-                          <option value="">Default (Orchestrator)</option>
-                          <option value={selectedBlueprint.orchestrator.id}>
-                            {selectedBlueprint.orchestrator.name} ({selectedBlueprint.orchestrator.id})
-                          </option>
-                          {selectedBlueprint.subagents.map((sa) => (
-                            <option key={sa.id} value={sa.id}>
-                              {sa.name} ({sa.id})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Short Description</label>
-                      <input
-                        placeholder="e.g. Implement the next UI Epic from external specs using planner -> coder -> verifier"
-                        value={newCmdDesc}
-                        onChange={(e) => setNewCmdDesc(e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">
-                        Command Prompt / Execution Instructions
-                      </label>
-                      <textarea
-                        rows={4}
-                        placeholder="Write the exact instructions the agent should execute when the user invokes this command..."
-                        value={newCmdPrompt}
-                        onChange={(e) => setNewCmdPrompt(e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 font-mono text-[11px] leading-relaxed"
-                      />
-                    </div>
-                    <button
-                      onClick={() => {
-                        const slug = sanitizeSlug(newCmdId.replace(/^\/+/, ""));
-                        if (!slug || !newCmdPrompt.trim()) {
-                          notify("Please enter both a Command Slug and Prompt instructions.", "err");
-                          return;
-                        }
-                        const existing = selectedBlueprint.commands || [];
-                        const nextCmd = {
-                          id: slug,
-                          description: newCmdDesc.trim() || `Run custom command /${slug}`,
-                          prompt: newCmdPrompt.trim(),
-                          agent: newCmdAgent.trim() || null,
-                        };
-                        const filtered = existing.filter(
-                          (c) => c.id !== slug && c.id !== editingCmdId
-                        );
-                        handleCanvasBlueprintChange({
-                          ...selectedBlueprint,
-                          commands: [...filtered, nextCmd],
-                        });
-                        setEditingCmdId(null);
-                        setNewCmdId("");
-                        setNewCmdDesc("");
-                        setNewCmdPrompt("");
-                        setNewCmdAgent("");
-                        notify(`Saved custom command '/${slug}' (auto-saving to blueprint)!`);
-                      }}
-                      className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer"
-                    >
-                      {editingCmdId ? "Update Custom Command" : "+ Add Custom Command"}
-                    </button>
-                  </div>
-
-                  {/* List of Custom Commands */}
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                      Your Custom Commands ({(selectedBlueprint.commands || []).length})
-                    </div>
-                    {(selectedBlueprint.commands || []).length === 0 ? (
-                      <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-slate-400 text-[11px]">
-                        No custom commands yet. Add one above (e.g. <code className="text-emerald-300">/build-ui-epic</code> or <code className="text-emerald-300">/review-pr</code>) and it will automatically compile for {HARNESS_LABELS[previewHarness].name}.
-                      </div>
-                    ) : (
-                      (selectedBlueprint.commands || []).map((cmd) => {
-                        const invokeText =
-                          previewHarness === "antigravity"
-                            ? `Run the ${cmd.id} skill`
-                            : `/${cmd.id}`;
-                        return (
-                          <div
-                            key={cmd.id}
-                            className="p-2.5 rounded-xl bg-slate-950 border border-emerald-800/50 space-y-1.5"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="font-mono font-bold text-emerald-300">/{cmd.id}</span>
-                                <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/60">
-                                  Custom
-                                </span>
-                                {cmd.agent && (
-                                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-cyan-300">
-                                    @{cmd.agent}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(invokeText);
-                                    notify(`Copied '${invokeText}' to clipboard!`);
-                                  }}
-                                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] cursor-pointer"
-                                  title="Copy command invocation"
-                                >
-                                  Copy
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setEditingCmdId(cmd.id);
-                                    setNewCmdId(cmd.id);
-                                    setNewCmdDesc(cmd.description);
-                                    setNewCmdPrompt(cmd.prompt);
-                                    setNewCmdAgent(cmd.agent || "");
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-indigo-300 cursor-pointer"
-                                  title="Edit command"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    handleCanvasBlueprintChange({
-                                      ...selectedBlueprint,
-                                      commands: (selectedBlueprint.commands || []).filter(
-                                        (c) => c.id !== cmd.id
-                                      ),
-                                    });
-                                    notify(`Removed custom command '/${cmd.id}'`);
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer"
-                                  title="Delete command"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              </div>
-                            </div>
-                            <div className="text-[11px] text-slate-300">{cmd.description}</div>
-                            <div className="text-[10px] text-slate-500 font-mono">
-                              Run in {HARNESS_LABELS[previewHarness].name}: <span className="text-cyan-300">{invokeText}</span>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  {/* Skill & Built-in Executable Commands Reference */}
-                  <div className="space-y-2 pt-2 border-t border-slate-800">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Skill &amp; Built-In Executable Commands
-                    </div>
-                    {[
-                      ...selectedBlueprint.skills.map((sk) => ({
-                        id: sk.id,
-                        desc: sk.description,
-                        badge: "Skill",
-                      })),
-                      {
-                        id: "verify-setup",
-                        desc: "Verify installed agents, skills, and external documentation readability",
-                        badge: "Built-in",
-                      },
-                      {
-                        id: "generate-tba-pack",
-                        desc: "Run the full TBA workflow to produce Workflows and Epics/User Stories",
-                        badge: "Built-in",
-                      },
-                      {
-                        id: "evaluate-project",
-                        desc: "Verify deliverables on disk and prepare for HarnessForge evaluation",
-                        badge: "Built-in",
-                      },
-                    ].map((item) => {
-                      const invokeText =
-                        previewHarness === "antigravity"
-                          ? `Run the ${item.id} skill`
-                          : `/${item.id}`;
-                      return (
-                        <div
-                          key={`${item.badge}-${item.id}`}
-                          className="p-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-cyan-300 font-semibold">/{item.id}</span>
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 uppercase">
-                                {item.badge}
-                              </span>
-                            </div>
-                            <div className="text-[10px] text-slate-400 truncate">{item.desc}</div>
-                          </div>
-                          <button
-                            onClick={() => {
-                              navigator.clipboard.writeText(invokeText);
-                              notify(`Copied '${invokeText}' to clipboard!`);
-                            }}
-                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] cursor-pointer shrink-0"
-                          >
-                            Copy
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                <CommandsManagerPanel
+                  blueprint={selectedBlueprint}
+                  builtinCommands={builtinCommands}
+                  templateVariables={commandTemplateVariables}
+                  activeHarness={previewHarness}
+                  onUpdateBlueprint={handleCanvasBlueprintChange}
+                  onNotify={notify}
+                />
               )}
 
               {/* Panel 1.5: Global Harness Models & Tier Configurator */}
@@ -5738,34 +5538,91 @@ export default function App() {
                             </div>
                           )}
                           <div className="text-[10px] text-slate-400 pt-1 border-t border-emerald-800/40">
-                            {previewHarness === "antigravity" ? (
-                              <>
-                                Next: Open <code className="text-cyan-300">Antigravity (agy)</code> in{" "}
-                                <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and ask:{" "}
-                                <code className="text-emerald-300">
-                                  &ldquo;Run the verify-setup skill&rdquo;
-                                </code>{" "}
-                                then{" "}
-                                <code className="text-emerald-300">
-                                  &ldquo;Run the generate-tba-pack skill&rdquo;
-                                </code>.
-                              </>
-                            ) : previewHarness === "opencode" ? (
-                              <>
-                                Next: Run <code className="text-cyan-300">opencode agent list</code> or open{" "}
-                                <code className="text-cyan-300">opencode</code> in{" "}
-                                <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and run{" "}
-                                <code className="text-emerald-300">/verify-setup</code> then{" "}
-                                <code className="text-emerald-300">/generate-tba-pack</code>.
-                              </>
-                            ) : (
-                              <>
-                                Next: Open <code className="text-cyan-300">claude</code> in{" "}
-                                <code className="text-slate-200">{exportDir.trim() || deploymentReceipt.target_directory}</code> and run{" "}
-                                <code className="text-emerald-300">/verify-setup</code> then{" "}
-                                <code className="text-emerald-300">/generate-tba-pack</code>.
-                              </>
-                            )}
+                            {(() => {
+                              const installedList = deploymentReceipt.installed_commands || [];
+                              const primaryCmd = installedList[0];
+                              const secondaryCmd =
+                                installedList.find(
+                                  (c) => c !== primaryCmd && c !== "/evaluate-project"
+                                ) || installedList[1];
+                              const fmtAction = (rawCmd: string) => {
+                                const slug = rawCmd.replace(/^\/+/, "");
+                                return previewHarness === "antigravity"
+                                  ? `"Run the ${slug} skill"`
+                                  : rawCmd;
+                              };
+                              const targetDirText =
+                                exportDir.trim() || deploymentReceipt.target_directory;
+
+                              return previewHarness === "antigravity" ? (
+                                <>
+                                  Next: Open <code className="text-cyan-300">Antigravity (agy)</code> in{" "}
+                                  <code className="text-slate-200">{targetDirText}</code>
+                                  {primaryCmd && (
+                                    <>
+                                      {" "}
+                                      and ask:{" "}
+                                      <code className="text-emerald-300">{fmtAction(primaryCmd)}</code>
+                                      {secondaryCmd && (
+                                        <>
+                                          {" "}
+                                          then{" "}
+                                          <code className="text-emerald-300">
+                                            {fmtAction(secondaryCmd)}
+                                          </code>
+                                        </>
+                                      )}
+                                    </>
+                                  )}
+                                  .
+                                </>
+                              ) : previewHarness === "opencode" ? (
+                                <>
+                                  Next: Run <code className="text-cyan-300">opencode agent list</code>{" "}
+                                  or open <code className="text-cyan-300">opencode</code> in{" "}
+                                  <code className="text-slate-200">{targetDirText}</code>
+                                  {primaryCmd && (
+                                    <>
+                                      {" "}
+                                      and run{" "}
+                                      <code className="text-emerald-300">{fmtAction(primaryCmd)}</code>
+                                      {secondaryCmd && (
+                                        <>
+                                          {" "}
+                                          then{" "}
+                                          <code className="text-emerald-300">
+                                            {fmtAction(secondaryCmd)}
+                                          </code>
+                                        </>
+                                      )}
+                                    </>
+                                  )}
+                                  .
+                                </>
+                              ) : (
+                                <>
+                                  Next: Open <code className="text-cyan-300">claude</code> in{" "}
+                                  <code className="text-slate-200">{targetDirText}</code>
+                                  {primaryCmd && (
+                                    <>
+                                      {" "}
+                                      and run{" "}
+                                      <code className="text-emerald-300">{fmtAction(primaryCmd)}</code>
+                                      {secondaryCmd && (
+                                        <>
+                                          {" "}
+                                          then{" "}
+                                          <code className="text-emerald-300">
+                                            {fmtAction(secondaryCmd)}
+                                          </code>
+                                        </>
+                                      )}
+                                    </>
+                                  )}
+                                  .
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
                       )}

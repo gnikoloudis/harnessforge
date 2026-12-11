@@ -65,6 +65,37 @@ def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
             if isinstance(item, dict) and item.get("mcp_server") is None:
                 item.pop("mcp_server", None)
 
+    def _compact_command_list(raw_list: Any) -> None:
+        if not isinstance(raw_list, list):
+            return
+        from app.commands.catalog import BUILTIN_COMMAND_IDS, normalize_command_id
+
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            cid = normalize_command_id(str(item.get("id") or ""))
+            is_builtin = cid in BUILTIN_COMMAND_IDS
+            if item.get("agent") is None:
+                item.pop("agent", None)
+            if not item.get("assigned_agents"):
+                item.pop("assigned_agents", None)
+            if item.get("enabled", True) is True:
+                item.pop("enabled", None)
+            if item.get("bypass_stop_gates") is None:
+                item.pop("bypass_stop_gates", None)
+            if is_builtin:
+                if not str(item.get("description") or "").strip():
+                    item.pop("description", None)
+                if not str(item.get("prompt") or "").strip():
+                    item.pop("prompt", None)
+            else:
+                if item.get("description") == "":
+                    item.pop("description", None)
+                if item.get("prompt") == "":
+                    item.pop("prompt", None)
+
+    _compact_command_list(data.get("commands"))
+
     if not data.get("memory_stores"):
         data.pop("memory_stores", None)
     else:

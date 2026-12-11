@@ -605,12 +605,81 @@ class SkillSpec(SanitizedBaseModel):
 
 class CommandSpec(SanitizedBaseModel):
     id: str = Field(..., description="Slash command slug without leading slash (e.g. 'build-ui-epic')")
-    description: str = Field(..., description="Short description displayed in the command list")
-    prompt: str = Field(..., description="Prompt or instructions executed when the user invokes /<id>")
+    description: str = Field(
+        default="",
+        description="Short description displayed in the command list (empty inherits built-in default)",
+    )
+    prompt: str = Field(
+        default="",
+        description="Prompt or instructions executed when the user invokes /<id> (empty inherits built-in default)",
+    )
     agent: Optional[str] = Field(
         default=None,
-        description="Optional target agent ID (e.g. 'root_orchestrator' or a subagent ID)",
+        description="Optional primary target agent ID (e.g. 'root_orchestrator' or a subagent ID)",
     )
+    assigned_agents: List[str] = Field(
+        default_factory=list,
+        description="Optional list of agent IDs whose instructions explicitly include this command",
+    )
+    enabled: bool = Field(
+        default=True,
+        description="Whether this command is active during compilation (set False to disable built-in commands)",
+    )
+    bypass_stop_gates: Optional[bool] = Field(
+        default=None,
+        description="Whether Stop hook workflow-gate enforcement is bypassed for this command (None uses built-in/custom default)",
+    )
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _normalize_command_id(cls, value: Any) -> str:
+        if value is None:
+            raise ValueError("Command id must be non-empty.")
+        cleaned = str(value).strip().lstrip("/")
+        if not cleaned:
+            raise ValueError("Command id must be non-empty.")
+        return cleaned
+
+    @field_validator("description", "prompt", mode="before")
+    @classmethod
+    def _coerce_none_text(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value)
+
+    @field_validator("agent", mode="before")
+    @classmethod
+    def _coerce_blank_agent(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @field_validator("assigned_agents", mode="before")
+    @classmethod
+    def _normalize_assigned_agents(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw_items = [part.strip() for part in value.split(",")]
+        elif isinstance(value, (list, tuple, set)):
+            raw_items = [str(part).strip() for part in value if part is not None]
+        else:
+            raw_items = [str(value).strip()]
+        seen: set[str] = set()
+        result: List[str] = []
+        for item in raw_items:
+            if item and item not in seen:
+                seen.add(item)
+                result.append(item)
+        return result
+
+    @field_validator("enabled", mode="before")
+    @classmethod
+    def _coerce_enabled(cls, value: Any) -> Any:
+        if value is None:
+            return True
+        return value
 
 
 class HookSpec(SanitizedBaseModel):
@@ -856,6 +925,8 @@ class AgentArchitecture(SanitizedBaseModel):
             return data
 
         data = dict(data)
+        if "commands" in data and data["commands"] is None:
+            data["commands"] = []
         if "roles" in data and data["roles"] is None:
             data["roles"] = []
         if "memory_stores" in data and data["memory_stores"] is None:
@@ -1114,6 +1185,19 @@ class AgentArchitecture(SanitizedBaseModel):
                 raise ValueError(f"Duplicate memory flow id '{fl_id}' in blueprint memory_flows.")
             seen_flows.add(fl_id)
             fl.id = fl_id
+
+        deduped_commands: List[CommandSpec] = []
+        seen_commands: set[str] = set()
+        for cmd in self.commands:
+            cid = (cmd.id or "").strip().lstrip("/")
+            if not cid:
+                raise ValueError("Command id must be non-empty.")
+            cmd.id = cid
+            if cid in seen_commands:
+                continue
+            seen_commands.add(cid)
+            deduped_commands.append(cmd)
+        self.commands = deduped_commands
 
         return self
 

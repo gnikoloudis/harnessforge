@@ -156,6 +156,8 @@ def generate_harness_eval_bundle(
             "mcp_memory_stores": mcp_memory_stores,
         }
 
+    from app.commands.catalog import resolve_bypass_stop_gate_commands
+
     pattern_cfg_dict = blueprint.topology.pattern_config.model_dump(mode="json")
     topology_config = {
         "run_id": run_id,
@@ -168,6 +170,8 @@ def generate_harness_eval_bundle(
         "entry_node": blueprint.topology.entry_node,
         "context_compaction_threshold_pct": blueprint.orchestrator.budgets.context_compaction_threshold_pct,
         "auto_generate_memory_skills": blueprint.auto_generate_memory_skills,
+        "commands": [c.model_dump(mode="json") for c in blueprint.commands],
+        "bypass_stop_gate_commands": resolve_bypass_stop_gate_commands(blueprint),
         "orchestrator": {
             "id": blueprint.orchestrator.id,
             "allow_write": blueprint.orchestrator.permissions.allow_write,
@@ -749,6 +753,34 @@ def _prompt_match_score(user_input: str, pending_prompt: str) -> float:
         return 0.0
     union = u_words | p_words
     return len(u_words & p_words) / len(union) if union else 0.0
+
+
+def _is_bypass_command_turn(user_text: str, cfg: dict) -> bool:
+    text = str(user_text or "").strip().lower()
+    if not text:
+        return False
+    raw_cmds = cfg.get("bypass_stop_gate_commands")
+    if raw_cmds is None:
+        raw_cmds = ["verify-setup", "evaluate-project"]
+    for raw_slug in raw_cmds:
+        slug = str(raw_slug or "").strip().lstrip("/").lower()
+        if not slug:
+            continue
+        escaped_slug = re.escape(slug)
+        spaced = slug.replace("-", " ").replace("_", " ")
+        patterns = [
+            r"(?:^|[^a-z0-9_/-])/" + escaped_slug + r"(?=$|[^a-z0-9_-])",
+            r"(?<![a-z0-9_/-])" + escaped_slug + r"(?![a-z0-9_-])",
+        ]
+        if spaced != slug and " " in spaced:
+            parts = [re.escape(part) for part in spaced.split() if part]
+            if len(parts) > 1:
+                escaped_spaced = r"\\s+".join(parts)
+                patterns.append(r"(?<![a-z0-9_/-])" + escaped_spaced + r"(?![a-z0-9_-])")
+        for pat in patterns:
+            if re.search(pat, text):
+                return True
+    return False
 
 
 def _pop_best_pending_subagent(pending_subs: list, user_input: str, model_name: str) -> dict | None:
@@ -1472,12 +1504,8 @@ def main() -> int:
             return 0
 
         visited = set(state.get("visited_nodes", []))
-        last_input = str(stdin_data.get("lastUserInput") or "").lower()
-        is_health_check_turn = (
-            "verify-setup" in last_input
-            or "verify setup" in last_input
-            or "evaluate-project" in last_input
-        )
+        last_input = str(stdin_data.get("lastUserInput") or "")
+        is_health_check_turn = _is_bypass_command_turn(last_input, config)
 
         if enforce and not is_health_check_turn:
             # 1. Debate-consensus requires a Consensus Judge node visitation

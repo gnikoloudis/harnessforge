@@ -7,6 +7,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, HTTPException
 
+from app.commands.catalog import (
+    BUILTIN_COMMANDS,
+    TEMPLATE_VARIABLES,
+    BuiltinCommandSpec,
+    CommandTemplateVariable,
+    resolve_effective_commands,
+)
 from app.compilers import compile_architecture, deploy_compiled_files
 from app.compilers.base import discover_and_inject_external_docs
 from app.config import ROOT_DIR, settings
@@ -76,6 +83,11 @@ class CreateFromPatternRequest(SanitizedBaseModel):
     save: bool = True
     existing_blueprint: Optional[AgentArchitecture] = None
     apply_mode: Literal["config_only", "rewire_topology", "full_scaffold"] = "full_scaffold"
+
+
+class BuiltinCommandsCatalogResponse(SanitizedBaseModel):
+    commands: List[BuiltinCommandSpec]
+    template_variables: List[CommandTemplateVariable]
 
 
 class ImportDirectoryRequest(SanitizedBaseModel):
@@ -247,6 +259,15 @@ def api_import_directory(req: ImportDirectoryRequest) -> ImportDirectoryCommitRe
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/builtin-commands", response_model=BuiltinCommandsCatalogResponse)
+def api_list_builtin_commands() -> BuiltinCommandsCatalogResponse:
+    """List shipped built-in slash command definitions and supported template variables."""
+    return BuiltinCommandsCatalogResponse(
+        commands=list(BUILTIN_COMMANDS),
+        template_variables=list(TEMPLATE_VARIABLES),
+    )
 
 
 @router.get("/{architecture_id}", response_model=BlueprintWithYamlResponse)
@@ -427,17 +448,24 @@ def api_export_to_directory(architecture_id: str, req: ExportToDirectoryRequest)
     save_run(deployed_run, blueprint_snapshot=bp.model_dump(mode="json"))
 
     from app.compilers.base import (
-        is_tba_architecture,
         resolve_effective_skill_slug,
         resolve_effective_skills_with_memory,
     )
 
     effective_skills, _ = resolve_effective_skills_with_memory(bp)
-    installed_commands = ["/verify-setup", "/evaluate-project"]
-    if is_tba_architecture(bp):
-        installed_commands.insert(1, "/generate-tba-pack")
-    installed_commands.extend(f"/{cmd.id.lstrip('/')}" for cmd in bp.commands)
-    installed_commands.extend(f"/{resolve_effective_skill_slug(sk)}" for sk in effective_skills)
+    effective_commands = resolve_effective_commands(bp, include_disabled=False)
+    installed_commands: List[str] = []
+    seen_commands: set[str] = set()
+    for cmd in effective_commands:
+        slash_cmd = f"/{cmd.id}"
+        if slash_cmd not in seen_commands:
+            seen_commands.add(slash_cmd)
+            installed_commands.append(slash_cmd)
+    for sk in effective_skills:
+        slash_sk = f"/{resolve_effective_skill_slug(sk)}"
+        if slash_sk not in seen_commands:
+            seen_commands.add(slash_sk)
+            installed_commands.append(slash_sk)
 
     return {
         "exported": True,

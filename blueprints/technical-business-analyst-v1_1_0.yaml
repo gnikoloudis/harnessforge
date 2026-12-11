@@ -222,7 +222,22 @@ skills:
     '
   source_dir: null
   trigger_command: /delivery-rtm-pack
-commands: []
+commands:
+- id: generate-tba-pack
+  description: Orchestrate the end-to-end Technical Business Analysis pipeline (requirements elicitation, workflow diagrams, Wikipedia User Story authoring, and pytest QA gate)
+  agent: root_orchestrator
+  assigned_agents:
+  - root_orchestrator
+  enabled: true
+  bypass_stop_gates: false
+  prompt: |-
+    Execute the full 4-stage Technical Business Analysis workflow defined in `{{config_file}}`{{plugin_manifest_note}} for the requested topic or stakeholder input: $ARGUMENTS
+
+    Follow the mandatory handoff sequence via {{orchestrator}} (do NOT write delivery specification files directly):
+    1. Delegate to `requirements_elicitor` to analyze stakeholder inputs and catalog Business Requirements (`BR-xxx`), Actor Personas, Domain Rules, and Non-Functional Requirements (`NFR-xxx`).
+    2. Delegate to `workflow_architect` to create `WORKFLOWS_AND_DELIVERY_DOCS.md` (Mermaid process flowcharts, sequence diagrams, state lifecycle diagrams, data dictionary, and API/integration contracts).
+    3. Delegate to `user_story_author` to create `EPICS_AND_USER_STORIES.md` following the Wikipedia User Story standard (Connextra user stories, 3 Cs Card/Conversation/Confirmation, BDD acceptance criteria, mapped `TC-xxx` test cases, INVEST checklist, DoR/DoD, and RTM).
+    4. Delegate to `ba_qa_gatekeeper` to verify both documents against the Wikipedia User Story standard and run `pytest -v` (`VERDICT: FAIL` loops back to `user_story_author`, up to 3 retries).
 hooks:
 - id: enforce_ba_delegation
   event: PreToolUse

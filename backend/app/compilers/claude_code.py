@@ -63,6 +63,11 @@ class ClaudeCodeAdapter(HarnessAdapter):
     ) -> CompilationResult:
         files: List[CompiledFile] = []
 
+        from app.commands.catalog import (
+            render_command_template,
+            resolve_effective_commands,
+            sanitize_command_slug,
+        )
         from app.compilers.base import (
             build_standard_mcp_servers_map,
             load_skill_bundle_files,
@@ -71,6 +76,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
             resolve_compiled_mcp_registry,
             resolve_effective_skill_slug,
             resolve_effective_skills_with_memory,
+            upsert_compiled_file,
         )
 
         blueprint.normalize_topology_edges()
@@ -111,7 +117,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
             model_id = self.resolve_agent_model(sa)
             sa_role_desc = normalize_single_line(blueprint.effective_role_description(sa))
             sa_prompt_body = render_subagent_system_prompt_body(
-                blueprint, sa, model_id, compiled_registry=registry
+                blueprint, sa, model_id, compiled_registry=registry, harness="claude_code"
             )
             memory_fm = f"memory: {sa.native_memory_scope}\n" if sa.native_memory_scope else ""
             subagent_md = (
@@ -148,23 +154,48 @@ class ClaudeCodeAdapter(HarnessAdapter):
                 )
             )
 
-        # 3b. Explicit Custom User Commands -> .claude/commands/<cmd.id>.md
-        import re as _re
-
-        for cmd in blueprint.commands:
-            c_slug = _re.sub(r"[^a-z0-9_-]+", "-", cmd.id.strip().lstrip("/").lower()).strip("-") or "custom-cmd"
+        # 3b. Unified Built-In & Custom Slash Commands -> .claude/commands/<c_slug>.md
+        # Run after skill mirrors via upsert_compiled_file so explicit commands override colliding skills cleanly.
+        effective_commands = resolve_effective_commands(blueprint, include_disabled=False)
+        for cmd in effective_commands:
+            c_slug = sanitize_command_slug(cmd.id)
+            rendered_desc = render_command_template(
+                cmd.description,
+                blueprint,
+                "claude_code",
+                effective_commands=effective_commands,
+                effective_skills=effective_skills,
+            )
+            rendered_prompt = render_command_template(
+                cmd.prompt,
+                blueprint,
+                "claude_code",
+                effective_commands=effective_commands,
+                effective_skills=effective_skills,
+            )
+            callout_lines: List[str] = []
+            primary_agent = (cmd.agent or "").strip()
+            if primary_agent:
+                callout_lines.append(f"> Primary Agent: `{primary_agent}`")
+            if cmd.assigned_agents:
+                assigned_fmt = ", ".join(f"`{a}`" for a in cmd.assigned_agents)
+                callout_lines.append(f"> Assigned Agents: {assigned_fmt}")
+            callout_block = "\n".join(callout_lines) + "\n\n" if callout_lines else ""
             cmd_content = (
                 "---\n"
-                f"description: {json.dumps(cmd.description)}\n"
+                f"description: {json.dumps(rendered_desc)}\n"
                 "---\n\n"
-                f"{cmd.prompt.strip()}\n"
+                f"{callout_block}"
+                f"{rendered_prompt.strip()}\n"
             )
-            files.append(
+            cmd_label = "built-in" if cmd.is_builtin else "user-defined"
+            upsert_compiled_file(
+                files,
                 CompiledFile(
                     relative_path=f".claude/commands/{c_slug}.md",
                     content=cmd_content,
-                    description=f"Claude Code user-defined slash command `/{c_slug}`",
-                )
+                    description=f"Claude Code {cmd_label} slash command `/{c_slug}`",
+                ),
             )
 
         # 4. Hooks & Permissions -> .claude/settings.local.json (derived from blueprint canvas permissions)

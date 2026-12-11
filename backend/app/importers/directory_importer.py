@@ -9,12 +9,22 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 from pydantic import Field
 
+from app.commands.catalog import (
+    BUILTIN_COMMANDS,
+    BUILTIN_COMMAND_IDS,
+    BUILTIN_COMMANDS_BY_ID,
+    is_command_override_default,
+    normalize_command_id,
+    render_command_template,
+    resolve_effective_commands,
+)
 from app.compilers.base import (
     AUTO_MEMORY_SKILL_MARKER,
     DEFAULT_MODEL_TIER_MAP,
     _IGNORED_SKILL_DIRS,
     _parse_skill_frontmatter,
     get_harness_models_config,
+    resolve_effective_skills_with_memory,
 )
 from app.config import ROOT_DIR
 from app.db.storage import blueprint_to_yaml, get_blueprint, save_blueprint
@@ -62,9 +72,7 @@ ResolvedImportHarness = Literal["antigravity", "claude_code", "opencode", "gener
 _ALL_TOPOLOGY_PATTERNS: frozenset[str] = frozenset(
     (*CANONICAL_TOPOLOGY_PATTERNS, *LEGACY_TOPOLOGY_PATTERNS)
 )
-_BUILTIN_HARNESSFORGE_SKILLS: frozenset[str] = frozenset(
-    {"verify-setup", "evaluate-project", "generate-tba-pack"}
-)
+_BUILTIN_HARNESSFORGE_SKILLS: frozenset[str] = BUILTIN_COMMAND_IDS
 _HARNESS_TIE_BREAK: Dict[str, int] = {
     "antigravity": 4,
     "claude_code": 3,
@@ -614,6 +622,10 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
         "skill_edges": [],
         "skills_meta": {},
         "commands": [],
+        "has_sec5b": False,
+        "has_unified_sec5b": bool(
+            re.search(r"^##\s+5b\.\s+Executable Slash Commands\s*$", cleaned_no_appendix, re.MULTILINE)
+        ),
         "hooks": [],
         "mcp_scopes": {},
         "agy_define_subagents": agy_define_subagents,
@@ -697,6 +709,16 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
                 shared_ids, emb_pairs = _parse_mcp_badges_list(mcp_raw)
                 orch["mcp_servers"] = shared_ids
                 orch["embedded_mcp_hints"] = emb_pairs
+                prompt_start = idx + 1
+                continue
+            m_cmds = re.match(r"^-\s+\*\*Assigned Commands\*\*:\s*(.*)$", s)
+            if m_cmds:
+                cmds_raw = m_cmds.group(1).strip()
+                if cmds_raw.lower() != "none":
+                    for c_slug in re.findall(r"`/([^`]+)`", cmds_raw):
+                        cleaned_c = normalize_command_id(c_slug)
+                        if cleaned_c and cleaned_c not in orch.setdefault("assigned_commands", []):
+                            orch["assigned_commands"].append(cleaned_c)
                 prompt_start = idx + 1
                 continue
             if prompt_start > 0 and s == "":
@@ -853,21 +875,59 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
                 for ag_id in re.findall(r"`([^`]+)`", assigned_raw):
                     result["skill_edges"].append((ag_id.strip(), slug))
 
-    # Section 5b: Custom Commands
+    # Section 5b: Unified & Legacy Executable Slash Commands
     sec5b = sections.get("5b", "")
     if sec5b:
-        cmd_line_re = re.compile(
-            r"^-\s+\*\*`/([^`]+)`\*\*(?:\s*\*\(Agent:\s*`([^`]+)`\)\*)?:\s*(.*)$"
-        )
+        result["has_sec5b"] = True
+        unified_cmd_line_re = re.compile(r"^-\s+\*\*`/([^`]+)`\*\*(.*)$")
         for line in sec5b.splitlines():
-            m_c = cmd_line_re.match(line.strip())
+            m_c = unified_cmd_line_re.match(line.strip())
             if not m_c:
                 continue
+            cmd_id = normalize_command_id(m_c.group(1))
+            if not cmd_id:
+                continue
+            rest = m_c.group(2).strip()
+
+            assigned_agents: List[str] = []
+            m_ass = re.search(r"\s*\|\s*\*\*Assigned to\*\*:\s*(.*)$", rest)
+            if m_ass:
+                assigned_raw = m_ass.group(1).strip()
+                rest = rest[: m_ass.start()].strip()
+                if assigned_raw and "Available to all agents" not in assigned_raw:
+                    for ag in re.findall(r"`([^`]+)`", assigned_raw):
+                        cleaned_ag = ag.strip()
+                        if cleaned_ag and cleaned_ag not in assigned_agents:
+                            assigned_agents.append(cleaned_ag)
+
+            agent_val: Optional[str] = None
+            bypass_val: Optional[bool] = None
+            has_unified_marker = False
+            m_meta = re.match(r"^\*\(([^)]+)\)\*(.*)$", rest)
+            if m_meta:
+                meta_tokens = [tok.strip() for tok in m_meta.group(1).split("|")]
+                rest = m_meta.group(2).strip()
+                for tok in meta_tokens:
+                    if tok in ("[Built-in]", "[Custom]"):
+                        has_unified_marker = True
+                    elif tok == "Stop-gate bypass":
+                        bypass_val = True
+                    else:
+                        m_ag = re.match(r"^(?:Primary|Agent):\s*`([^`]+)`$", tok)
+                        if m_ag:
+                            agent_val = m_ag.group(1).strip() or None
+                if has_unified_marker and bypass_val is None:
+                    bypass_val = False
+
+            desc_val = rest[1:].strip() if rest.startswith(":") else rest.strip()
             result["commands"].append(
                 {
-                    "id": m_c.group(1).strip(),
-                    "agent": m_c.group(2).strip() if m_c.group(2) else None,
-                    "description": m_c.group(3).strip(),
+                    "id": cmd_id,
+                    "agent": agent_val,
+                    "assigned_agents": assigned_agents,
+                    "bypass_stop_gates": bypass_val,
+                    "has_unified_marker": has_unified_marker,
+                    "description": desc_val,
                 }
             )
 
@@ -1107,6 +1167,7 @@ def _extract_subagent_body_sections(raw_body: str, fallback_id: str) -> Dict[str
         "Pattern Role Constraints",
         "Agent Runtime Specification",
         "Assigned Skills",
+        "Assigned Commands",
         "Assigned MCP Servers",
         "Memory Access",
     }
@@ -1147,6 +1208,7 @@ def _extract_subagent_body_sections(raw_body: str, fallback_id: str) -> Dict[str
         "blocked_commands": None,
         "assigned_skills": [],
         "skill_details": {},
+        "assigned_commands": [],
         "shared_mcps": [],
         "embedded_mcps": [],
     }
@@ -1241,6 +1303,19 @@ def _extract_subagent_body_sections(raw_body: str, fallback_id: str) -> Dict[str
                     "name": m_sk.group(2).strip(),
                     "description": m_sk.group(3).strip(),
                 }
+
+    # Parse ## Assigned Commands
+    cmd_sec = sec_map.get("Assigned Commands", "")
+    if cmd_sec:
+        for line in cmd_sec.splitlines():
+            m_acmd = re.match(
+                r"^-\s+\*\*`/([^`]+)`\*\*(?:\s*\*\(([^)]+)\)\*)?(?::\s*(.*))?$",
+                line.strip(),
+            )
+            if m_acmd:
+                c_slug = normalize_command_id(m_acmd.group(1))
+                if c_slug and c_slug not in out["assigned_commands"]:
+                    out["assigned_commands"].append(c_slug)
 
     # Parse ## Assigned MCP Servers
     mcp_sec = sec_map.get("Assigned MCP Servers", "")
@@ -1628,6 +1703,127 @@ def _load_topology_config(
     return None, None
 
 
+def _extract_command_callouts(body: str) -> tuple[Optional[str], List[str], str]:
+    """Strip leading Primary/Target Agent and Assigned Agents blockquotes from a command markdown body."""
+    lines = (body or "").splitlines()
+    idx = 0
+    n = len(lines)
+    primary_agent: Optional[str] = None
+    assigned_agents: List[str] = []
+    seen_assigned: set[str] = set()
+
+    while idx < n:
+        stripped = lines[idx].strip()
+        if stripped == "":
+            idx += 1
+            continue
+        m_prim = re.match(
+            r"^>\s*(?:Primary|Target)\s+Agent:\s*`([^`]+)`\s*$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if m_prim:
+            val = m_prim.group(1).strip()
+            if val:
+                primary_agent = val
+            idx += 1
+            continue
+        m_ass = re.match(
+            r"^>\s*Assigned\s+Agents:\s*(.+)$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if m_ass:
+            for ag in re.findall(r"`([^`]+)`", m_ass.group(1)):
+                cleaned_ag = ag.strip()
+                if cleaned_ag and cleaned_ag not in seen_assigned:
+                    seen_assigned.add(cleaned_ag)
+                    assigned_agents.append(cleaned_ag)
+            idx += 1
+            continue
+        break
+
+    return primary_agent, assigned_agents, "\n".join(lines[idx:]).strip()
+
+
+def _seed_commands_from_contract(
+    contract: Dict[str, Any],
+) -> tuple[Dict[str, CommandSpec], Dict[str, Dict[str, Any]], set[str]]:
+    """Seed parsed CommandSpec map from routing contract Section 5b metadata."""
+    commands_by_id: Dict[str, CommandSpec] = {}
+    contract_cmd_meta: Dict[str, Dict[str, Any]] = {}
+    for c_item in contract.get("commands", []):
+        cid = normalize_command_id(str(c_item.get("id") or ""))
+        if not cid:
+            continue
+        contract_cmd_meta[cid] = c_item
+        commands_by_id[cid] = CommandSpec(
+            id=cid,
+            description=(
+                str(c_item.get("description") or "")
+                if c_item.get("has_unified_marker")
+                else (str(c_item.get("description") or "") or f"Command /{cid}")
+            ),
+            prompt=str(c_item.get("description") or "") or f"Execute /{cid}",
+            agent=c_item.get("agent"),
+            assigned_agents=list(c_item.get("assigned_agents") or []),
+            bypass_stop_gates=c_item.get("bypass_stop_gates"),
+        )
+    return commands_by_id, contract_cmd_meta, set(contract_cmd_meta.keys())
+
+
+def _merge_command_file_spec(
+    commands_by_id: Dict[str, CommandSpec],
+    contract_cmd_meta: Dict[str, Dict[str, Any]],
+    c_slug: str,
+    meta: Dict[str, Any],
+    body: str,
+) -> None:
+    """Merge a parsed command markdown file with existing Section 5b metadata."""
+    callout_agent, callout_assigned, cleaned_prompt = _extract_command_callouts(body)
+    prev = commands_by_id.get(c_slug)
+    c_meta = contract_cmd_meta.get(c_slug, {})
+    has_unified = bool(c_meta.get("has_unified_marker"))
+
+    if "description" in meta and meta["description"] is not None:
+        desc = str(meta["description"]).strip()
+        if not desc and not has_unified:
+            desc = (
+                (prev.description if prev else "")
+                or _extract_first_summary_line(cleaned_prompt)
+                or f"Custom command /{c_slug}"
+            )
+    else:
+        desc = (
+            (prev.description if prev else "")
+            or _extract_first_summary_line(cleaned_prompt)
+            or f"Custom command /{c_slug}"
+        )
+
+    fm_agent = str(meta.get("agent")).strip() if meta.get("agent") else None
+    if callout_agent:
+        agent_val = callout_agent
+    elif has_unified:
+        agent_val = prev.agent if prev else None
+    else:
+        agent_val = (prev.agent if prev else None) or fm_agent
+
+    if prev and prev.assigned_agents:
+        assigned_agents = list(prev.assigned_agents)
+    else:
+        assigned_agents = callout_assigned
+
+    commands_by_id[c_slug] = CommandSpec(
+        id=c_slug,
+        description=desc,
+        prompt=cleaned_prompt or desc,
+        agent=agent_val,
+        assigned_agents=assigned_agents,
+        enabled=True,
+        bypass_stop_gates=prev.bypass_stop_gates if prev else None,
+    )
+
+
 def _parse_skill_directory(
     skill_dir: Path,
     root: Path,
@@ -1649,19 +1845,23 @@ def _parse_skill_directory(
 
     # Antigravity encodes CommandSpec as SKILL.md beginning with `# Command: /<slug>`
     m_cmd = re.match(
-        r"^#\s+Command:\s+/([a-z0-9_-]+)\s*(?:\r?\n)+(?:>\s*Target Agent:\s*`([^`]+)`\s*(?:\r?\n)+)?([\s\S]*)$",
+        r"^#\s+Command:\s+/([a-z0-9_-]+)\s*(?:(?:\r?\n)+([\s\S]*))?$",
         clean_body,
     )
     if m_cmd:
         cmd_id = m_cmd.group(1).strip()
-        cmd_agent = m_cmd.group(2).strip() if m_cmd.group(2) else None
-        cmd_prompt = m_cmd.group(3).strip()
-        cmd_desc = str(meta.get("description") or f"Command /{cmd_id}").strip()
+        raw_cmd_body = (m_cmd.group(2) or "").strip()
+        cmd_agent, cmd_assigned, cmd_prompt = _extract_command_callouts(raw_cmd_body)
+        if "description" in meta and meta["description"] is not None:
+            cmd_desc = str(meta["description"]).strip()
+        else:
+            cmd_desc = f"Command /{cmd_id}"
         return None, CommandSpec(
             id=cmd_id,
             description=cmd_desc,
             prompt=cmd_prompt or cmd_desc,
             agent=cmd_agent,
+            assigned_agents=cmd_assigned,
         )
 
     # Discover supporting files inside skill bundle
@@ -2258,6 +2458,9 @@ def _parse_claude_code_directory(
         skill_edges.append((orch_id, sk_id))
 
     seen_sa_ids: set[str] = set()
+    agent_cmd_hints: List[tuple[str, str]] = [
+        (orch_id, c_slug) for c_slug in (orch_c.get("assigned_commands") or [])
+    ]
     agents_dir = root / ".claude" / "agents"
     tool_norm_map = {
         "read": "read",
@@ -2280,6 +2483,8 @@ def _parse_claude_code_directory(
             sa_id = str(meta.get("name") or md_path.stem).strip()
             roster_info = roster_by_id.get(sa_id, {})
             body_info = _extract_subagent_body_sections(body, sa_id)
+            for c_slug in body_info.get("assigned_commands") or []:
+                agent_cmd_hints.append((sa_id, c_slug))
 
             if body_info["role_spec"] is not None:
                 rspec: RoleSpec = body_info["role_spec"]
@@ -2418,15 +2623,7 @@ def _parse_claude_code_directory(
     skills: List[SkillSpec] = []
     skill_ids_seen: set[str] = set()
     contract_skill_meta = contract.get("skills_meta", {})
-    contract_cmd_ids = {c["id"] for c in contract.get("commands", [])}
-    commands_by_id: Dict[str, CommandSpec] = {}
-    for c_item in contract.get("commands", []):
-        commands_by_id[c_item["id"]] = CommandSpec(
-            id=c_item["id"],
-            description=c_item.get("description") or f"Command /{c_item['id']}",
-            prompt=c_item.get("description") or f"Execute /{c_item['id']}",
-            agent=c_item.get("agent"),
-        )
+    commands_by_id, contract_cmd_meta, contract_cmd_ids = _seed_commands_from_contract(contract)
 
     skills_dir = root / ".claude" / "skills"
     if skills_dir.is_dir():
@@ -2447,7 +2644,7 @@ def _parse_claude_code_directory(
             if sk_spec is not None:
                 if (
                     is_hf_origin
-                    and sk_spec.id in _BUILTIN_HARNESSFORGE_SKILLS
+                    and sk_spec.id in BUILTIN_COMMAND_IDS
                     and sk_spec.id not in contract_skill_meta
                 ):
                     continue
@@ -2455,9 +2652,17 @@ def _parse_claude_code_directory(
                     skills.append(sk_spec)
                     skill_ids_seen.add(sk_spec.id)
             elif cmd_spec is not None:
-                commands_by_id[cmd_spec.id] = cmd_spec
+                prev = commands_by_id.get(cmd_spec.id)
+                commands_by_id[cmd_spec.id] = CommandSpec(
+                    id=cmd_spec.id,
+                    description=cmd_spec.description,
+                    prompt=cmd_spec.prompt,
+                    agent=cmd_spec.agent or (prev.agent if prev else None),
+                    assigned_agents=cmd_spec.assigned_agents or (prev.assigned_agents if prev else []),
+                    bypass_stop_gates=prev.bypass_stop_gates if prev else None,
+                )
 
-    # Commands from .claude/commands/*.md (skip skill mirrors & built-ins)
+    # Commands from .claude/commands/*.md (skipping pure skill mirrors)
     cmds_dir = root / ".claude" / "commands"
     if cmds_dir.is_dir():
         for cmd_path in sorted(cmds_dir.glob("*.md"), key=lambda p: p.name.lower()):
@@ -2470,19 +2675,7 @@ def _parse_claude_code_directory(
                 continue
             if c_slug in skill_ids_seen and c_slug not in contract_cmd_ids and is_hf_origin:
                 continue
-            if is_hf_origin and c_slug in _BUILTIN_HARNESSFORGE_SKILLS and c_slug not in contract_cmd_ids:
-                continue
-            desc = str(meta.get("description") or "").strip()
-            if not desc and c_slug in commands_by_id:
-                desc = commands_by_id[c_slug].description
-            if not desc:
-                desc = _extract_first_summary_line(body) or f"Custom command /{c_slug}"
-            commands_by_id[c_slug] = CommandSpec(
-                id=c_slug,
-                description=desc,
-                prompt=body.strip() or desc,
-                agent=str(meta.get("agent")).strip() if meta.get("agent") else (commands_by_id[c_slug].agent if c_slug in commands_by_id else None),
-            )
+            _merge_command_file_spec(commands_by_id, contract_cmd_meta, c_slug, meta, body)
 
     # MCP config from .mcp.json (or mcp.json fallback)
     mcp_specs: Dict[str, MCPServerSpec] = {}
@@ -2556,6 +2749,8 @@ def _parse_claude_code_directory(
         "roles": list(roles_by_id.values()),
         "skills": skills,
         "commands": list(commands_by_id.values()),
+        "agent_command_hints": agent_cmd_hints,
+        "is_hf_origin": is_hf_origin,
         "hooks": hooks,
         "mcp_specs": mcp_specs,
         "contract": contract,
@@ -2693,6 +2888,9 @@ def _parse_antigravity_directory(
             agent_dirs.append(d)
 
     seen_sa_ids: set[str] = set()
+    agent_cmd_hints: List[tuple[str, str]] = [
+        (orch_id, c_slug) for c_slug in (orch_c.get("assigned_commands") or [])
+    ]
     for ag_dir in agent_dirs:
         for md_path in sorted(ag_dir.glob("*.md"), key=lambda p: p.name.lower()):
             discovered_files.append(_to_posix_rel(md_path, root))
@@ -2704,6 +2902,8 @@ def _parse_antigravity_directory(
             roster_info = roster_by_id.get(sa_id, {})
             def_info = define_by_id.get(sa_id, {})
             body_info = _extract_subagent_body_sections(body, sa_id)
+            for c_slug in body_info.get("assigned_commands") or []:
+                agent_cmd_hints.append((sa_id, c_slug))
 
             if body_info["role_spec"] is not None:
                 rspec: RoleSpec = body_info["role_spec"]
@@ -2849,6 +3049,9 @@ def _parse_antigravity_directory(
         r_info = roster_by_id.get(sa_id, {})
         raw_prompt_body = def_info.get("prompt_body", "")
         body_info = _extract_subagent_body_sections(raw_prompt_body, sa_id) if raw_prompt_body else None
+        if body_info:
+            for c_slug in body_info.get("assigned_commands") or []:
+                agent_cmd_hints.append((sa_id, c_slug))
         if body_info and body_info["role_spec"] is not None:
             roles_by_id.setdefault(body_info["role_spec"].id, body_info["role_spec"])
 
@@ -2915,8 +3118,8 @@ def _parse_antigravity_directory(
     # Skills & reconstructed CommandSpecs from plugin skills/ and loose .agents/skills/ / .agent/skills/
     skills: List[SkillSpec] = []
     skill_ids_seen: set[str] = set()
-    commands_by_id: Dict[str, CommandSpec] = {}
     contract_skill_meta = contract.get("skills_meta", {})
+    commands_by_id, contract_cmd_meta, _ = _seed_commands_from_contract(contract)
 
     skill_roots: List[Path] = []
     if plugin_root is not None and (plugin_root / "skills").is_dir():
@@ -2942,27 +3145,35 @@ def _parse_antigravity_directory(
                 continue
             sk_spec, cmd_spec = parsed_sk
             if cmd_spec is not None:
-                commands_by_id[cmd_spec.id] = cmd_spec
+                prev = commands_by_id.get(cmd_spec.id)
+                c_meta = contract_cmd_meta.get(cmd_spec.id, {})
+                has_unified = bool(c_meta.get("has_unified_marker"))
+                desc_val = (
+                    cmd_spec.description
+                    if (cmd_spec.description or has_unified or not prev)
+                    else prev.description
+                )
+                commands_by_id[cmd_spec.id] = CommandSpec(
+                    id=cmd_spec.id,
+                    description=desc_val,
+                    prompt=cmd_spec.prompt,
+                    agent=cmd_spec.agent or (prev.agent if prev else None),
+                    assigned_agents=(
+                        (prev.assigned_agents if prev and prev.assigned_agents else cmd_spec.assigned_agents)
+                    ),
+                    enabled=True,
+                    bypass_stop_gates=prev.bypass_stop_gates if prev else None,
+                )
             elif sk_spec is not None:
                 if (
                     is_hf_origin
-                    and sk_spec.id in _BUILTIN_HARNESSFORGE_SKILLS
+                    and sk_spec.id in BUILTIN_COMMAND_IDS
                     and sk_spec.id not in contract_skill_meta
                 ):
                     continue
                 if sk_spec.id not in skill_ids_seen:
                     skills.append(sk_spec)
                     skill_ids_seen.add(sk_spec.id)
-
-    # Merge contract Section 5b commands if not already reconstructed from SKILL.md
-    for c_item in contract.get("commands", []):
-        if c_item["id"] not in commands_by_id:
-            commands_by_id[c_item["id"]] = CommandSpec(
-                id=c_item["id"],
-                description=c_item.get("description") or f"Command /{c_item['id']}",
-                prompt=c_item.get("description") or f"Execute /{c_item['id']}",
-                agent=c_item.get("agent"),
-            )
 
     # Hooks from hooks.json (skipping harnessforge-telemetry)
     hooks = list(contract.get("hooks", []))
@@ -3068,6 +3279,8 @@ def _parse_antigravity_directory(
         "roles": list(roles_by_id.values()),
         "skills": skills,
         "commands": list(commands_by_id.values()),
+        "agent_command_hints": agent_cmd_hints,
+        "is_hf_origin": is_hf_origin,
         "hooks": hooks,
         "mcp_specs": mcp_specs,
         "contract": contract,
@@ -3276,6 +3489,9 @@ def _parse_opencode_directory(
         skill_edges.append((orch_id, sk_id))
 
     seen_sa_ids: set[str] = set()
+    agent_cmd_hints: List[tuple[str, str]] = [
+        (orch_id, c_slug) for c_slug in (orch_c.get("assigned_commands") or [])
+    ]
     for ag_id in all_agent_keys:
         if ag_id == orch_id:
             continue
@@ -3289,6 +3505,8 @@ def _parse_opencode_directory(
         roster_info = roster_by_id.get(ag_id, {})
         raw_body = str(md_info.get("body") or json_info.get("prompt") or "")
         body_info = _extract_subagent_body_sections(raw_body, ag_id)
+        for c_slug in body_info.get("assigned_commands") or []:
+            agent_cmd_hints.append((ag_id, c_slug))
         if body_info["role_spec"] is not None:
             roles_by_id.setdefault(body_info["role_spec"].id, body_info["role_spec"])
 
@@ -3431,15 +3649,7 @@ def _parse_opencode_directory(
     skills: List[SkillSpec] = []
     skill_ids_seen: set[str] = set()
     contract_skill_meta = contract.get("skills_meta", {})
-    contract_cmd_ids = {c["id"] for c in contract.get("commands", [])}
-    commands_by_id: Dict[str, CommandSpec] = {}
-    for c_item in contract.get("commands", []):
-        commands_by_id[c_item["id"]] = CommandSpec(
-            id=c_item["id"],
-            description=c_item.get("description") or f"Command /{c_item['id']}",
-            prompt=c_item.get("description") or f"Execute /{c_item['id']}",
-            agent=c_item.get("agent"),
-        )
+    commands_by_id, contract_cmd_meta, contract_cmd_ids = _seed_commands_from_contract(contract)
 
     skills_dir = root / ".opencode" / "skills"
     if skills_dir.is_dir():
@@ -3460,7 +3670,7 @@ def _parse_opencode_directory(
             if sk_spec is not None:
                 if (
                     is_hf_origin
-                    and sk_spec.id in _BUILTIN_HARNESSFORGE_SKILLS
+                    and sk_spec.id in BUILTIN_COMMAND_IDS
                     and sk_spec.id not in contract_skill_meta
                 ):
                     continue
@@ -3468,9 +3678,17 @@ def _parse_opencode_directory(
                     skills.append(sk_spec)
                     skill_ids_seen.add(sk_spec.id)
             elif cmd_spec is not None:
-                commands_by_id[cmd_spec.id] = cmd_spec
+                prev = commands_by_id.get(cmd_spec.id)
+                commands_by_id[cmd_spec.id] = CommandSpec(
+                    id=cmd_spec.id,
+                    description=cmd_spec.description,
+                    prompt=cmd_spec.prompt,
+                    agent=cmd_spec.agent or (prev.agent if prev else None),
+                    assigned_agents=cmd_spec.assigned_agents or (prev.assigned_agents if prev else []),
+                    bypass_stop_gates=prev.bypass_stop_gates if prev else None,
+                )
 
-    # Commands from .opencode/command/*.md (skipping skill mirrors & built-ins)
+    # Commands from .opencode/command/*.md (skipping pure skill mirrors)
     cmds_dir = root / ".opencode" / "command"
     if cmds_dir.is_dir():
         for cmd_path in sorted(cmds_dir.glob("*.md"), key=lambda p: p.name.lower()):
@@ -3480,15 +3698,7 @@ def _parse_opencode_directory(
             c_slug = _slugify_skill_id(cmd_path.stem)
             if c_slug in skill_ids_seen and c_slug not in contract_cmd_ids:
                 continue
-            if is_hf_origin and c_slug in _BUILTIN_HARNESSFORGE_SKILLS and c_slug not in contract_cmd_ids:
-                continue
-            desc = str(meta.get("description") or "").strip() or _extract_first_summary_line(body) or f"Custom command /{c_slug}"
-            commands_by_id[c_slug] = CommandSpec(
-                id=c_slug,
-                description=desc,
-                prompt=body.strip() or desc,
-                agent=str(meta.get("agent")).strip() if meta.get("agent") else (commands_by_id[c_slug].agent if c_slug in commands_by_id else None),
-            )
+            _merge_command_file_spec(commands_by_id, contract_cmd_meta, c_slug, meta, body)
 
     mcp_specs = _extract_mcp_map_from_json(oc_data, warnings, "opencode.json", is_opencode=True)
 
@@ -3550,6 +3760,8 @@ def _parse_opencode_directory(
         "roles": list(roles_by_id.values()),
         "skills": skills,
         "commands": list(commands_by_id.values()),
+        "agent_command_hints": agent_cmd_hints,
+        "is_hf_origin": is_hf_origin,
         "hooks": list(contract.get("hooks", [])),
         "mcp_specs": mcp_specs,
         "contract": contract,
@@ -3624,6 +3836,8 @@ def _parse_generic_directory(
         "roles": [],
         "skills": [],
         "commands": [],
+        "agent_command_hints": [],
+        "is_hf_origin": bool(contract.get("is_contract")),
         "hooks": list(contract.get("hooks", [])),
         "mcp_specs": mcp_specs,
         "contract": contract,
@@ -3641,8 +3855,16 @@ def _apply_topology_config_fast_path(
     orchestrator: OrchestratorSpec,
     subagents: List[SubagentSpec],
     skill_edges: List[TopologyEdge],
-) -> tuple[TopologySpec, List[HookSpec], str, List[MemoryStoreSpec], List[MemoryFlowSpec], bool]:
-    """Restore exact topology, pattern_config, enforcement_mode, permissions, edges, hooks, and memory from topology_config.json."""
+) -> tuple[
+    TopologySpec,
+    List[HookSpec],
+    str,
+    List[MemoryStoreSpec],
+    List[MemoryFlowSpec],
+    bool,
+    Optional[List[CommandSpec]],
+]:
+    """Restore exact topology, pattern_config, enforcement_mode, permissions, edges, hooks, memory, and commands from topology_config.json."""
     tc_orch = tc.get("orchestrator") if isinstance(tc.get("orchestrator"), dict) else {}
     if tc_orch:
         orchestrator.permissions = AgentPermissions(
@@ -3756,6 +3978,16 @@ def _apply_topology_config_fast_path(
         if restored_privs:
             ag.private_memory = restored_privs
 
+    tc_commands: Optional[List[CommandSpec]] = None
+    if "commands" in tc and isinstance(tc.get("commands"), list):
+        tc_commands = []
+        for raw_c in tc.get("commands") or []:
+            if isinstance(raw_c, dict):
+                try:
+                    tc_commands.append(CommandSpec.model_validate(raw_c))
+                except Exception:
+                    continue
+
     topo = TopologySpec(
         pattern=pattern,
         enforcement_mode=enforcement_mode,
@@ -3764,7 +3996,100 @@ def _apply_topology_config_fast_path(
         pattern_config=pattern_cfg,
     )
     reason = f"Restored losslessly from `{tc_rel_path}` (pattern: `{pattern}`, enforcement: `{enforcement_mode}`)."
-    return topo, hooks, reason, tc_memory_stores, tc_memory_flows, tc_auto_gen
+    return topo, hooks, reason, tc_memory_stores, tc_memory_flows, tc_auto_gen, tc_commands
+
+
+def _reconcile_heuristic_commands(
+    bp: AgentArchitecture,
+    parsed: Dict[str, Any],
+    contract: Dict[str, Any],
+    selected_harness: str,
+) -> List[CommandSpec]:
+    """Prune unmodified shipped built-ins while preserving customized/disabled built-ins and custom commands."""
+    commands = list(bp.commands or [])
+    has_unified_sec5b = bool(contract.get("has_unified_sec5b"))
+    has_sec5b = bool(contract.get("has_sec5b"))
+    is_hf_origin = bool(parsed.get("is_hf_origin") or contract.get("is_contract"))
+
+    cmds_by_id: Dict[str, CommandSpec] = {c.id: c for c in commands}
+    for ag_id, cmd_id in parsed.get("agent_command_hints") or []:
+        cid = normalize_command_id(cmd_id)
+        target = cmds_by_id.get(cid)
+        if target is None:
+            continue
+        if (not target.assigned_agents or not has_unified_sec5b) and ag_id not in target.assigned_agents:
+            target.assigned_agents.append(ag_id)
+
+    if not is_hf_origin:
+        return commands
+
+    contract_cmd_ids = {normalize_command_id(str(c.get("id") or "")) for c in (contract.get("commands") or [])}
+    disabled_builtins: List[CommandSpec] = []
+    if has_unified_sec5b or (
+        selected_harness in ("opencode", "antigravity")
+        and bool(contract.get("is_contract"))
+        and not has_sec5b
+        and not any(c.id in BUILTIN_COMMAND_IDS for c in commands)
+    ):
+        for builtin in BUILTIN_COMMANDS:
+            if builtin.id not in cmds_by_id:
+                disabled_builtins.append(CommandSpec(id=builtin.id, enabled=False))
+
+    tmp_bp = bp.model_copy(deep=True)
+    tmp_bp.commands = [*commands, *disabled_builtins]
+    eff_cmds_tmp = resolve_effective_commands(tmp_bp, include_disabled=False)
+    eff_skills_tmp, _ = resolve_effective_skills_with_memory(tmp_bp)
+
+    reconciled: List[CommandSpec] = []
+    for cmd in commands:
+        if cmd.id not in BUILTIN_COMMAND_IDS:
+            reconciled.append(cmd)
+            continue
+
+        builtin = BUILTIN_COMMANDS_BY_ID[cmd.id]
+        rendered_desc = render_command_template(
+            builtin.description,
+            tmp_bp,
+            selected_harness,
+            effective_commands=eff_cmds_tmp,
+            effective_skills=eff_skills_tmp,
+        )
+        rendered_prompt = render_command_template(
+            builtin.prompt,
+            tmp_bp,
+            selected_harness,
+            effective_commands=eff_cmds_tmp,
+            effective_skills=eff_skills_tmp,
+        )
+        if is_command_override_default(
+            cmd,
+            rendered_description=rendered_desc,
+            rendered_prompt=rendered_prompt,
+        ):
+            continue
+
+        # Also ignore pre-unified legacy HarnessForge boilerplate built-ins when absent from legacy Section 5b
+        if (
+            not has_unified_sec5b
+            and bool(contract.get("is_contract"))
+            and cmd.id not in contract_cmd_ids
+            and (
+                "Perform a 3-step installation health check using file read tools" in (cmd.prompt or "")
+                or "Switch to HarnessForge Studio and click `2. Evaluate Project`" in (cmd.prompt or "")
+            )
+            and not cmd.agent
+            and not cmd.assigned_agents
+        ):
+            continue
+
+        if (cmd.description or "").strip() == rendered_desc.strip():
+            cmd.description = ""
+        if (cmd.prompt or "").strip() == rendered_prompt.strip():
+            cmd.prompt = ""
+        reconciled.append(cmd)
+
+    reconciled.extend(disabled_builtins)
+    return reconciled
 
 
 def preview_import_directory(
@@ -3977,18 +4302,27 @@ def preview_import_directory(
     imported_memory_stores: List[MemoryStoreSpec] = []
     imported_memory_flows: List[MemoryFlowSpec] = []
     imported_auto_memory_skills = False
+    tc_commands: Optional[List[CommandSpec]] = None
     if tc_data is not None and tc_rel_path is not None:
         discovered_files.append(tc_rel_path)
         used_topology_config = True
-        topology, tc_hooks, inferred_reason, imported_memory_stores, imported_memory_flows, imported_auto_memory_skills = (
-            _apply_topology_config_fast_path(
-                tc=tc_data,
-                tc_rel_path=tc_rel_path,
-                orchestrator=orchestrator,
-                subagents=subagents,
-                skill_edges=skill_binding_edges,
-            )
+        (
+            topology,
+            tc_hooks,
+            inferred_reason,
+            imported_memory_stores,
+            imported_memory_flows,
+            imported_auto_memory_skills,
+            tc_commands,
+        ) = _apply_topology_config_fast_path(
+            tc=tc_data,
+            tc_rel_path=tc_rel_path,
+            orchestrator=orchestrator,
+            subagents=subagents,
+            skill_edges=skill_binding_edges,
         )
+        if tc_commands is not None:
+            commands = list(tc_commands)
         if tc_hooks:
             hooks = tc_hooks
         # Strip inline memory MCPs from independent_mcps/agent.mcp_servers even if Section 6b was absent
@@ -4238,6 +4572,8 @@ def preview_import_directory(
             )
 
     bp.normalize_topology_edges()
+    if tc_commands is None:
+        bp.commands = _reconcile_heuristic_commands(bp, parsed, contract, selected_harness)
     bp.visual_layout = _build_non_overlapping_layout(bp)
     raw_yaml = blueprint_to_yaml(bp)
 

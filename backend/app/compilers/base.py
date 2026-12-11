@@ -42,6 +42,15 @@ from app.utils.unicode import (
 
 HARNESS_MODELS_PATH = DATA_DIR / "harness_models.json"
 
+
+def upsert_compiled_file(files: List[CompiledFile], new_file: CompiledFile) -> None:
+    """Insert or replace a CompiledFile by relative_path so explicit commands cleanly override skill mirrors."""
+    for idx, existing in enumerate(files):
+        if existing.relative_path == new_file.relative_path:
+            files[idx] = new_file
+            return
+    files.append(new_file)
+
 DEFAULT_MODEL_TIER_MAP: Dict[HarnessType, Dict[str, str]] = {
     "claude_code": {
         "default": "claude-sonnet-4-20250514",
@@ -1139,6 +1148,8 @@ def render_agent_runtime_constraints_markdown(
     role_description: Optional[str] = None,
     compiled_registry: Optional[CompiledMcpRegistry] = None,
     blueprint: Optional[AgentArchitecture] = None,
+    assigned_commands: Optional[List[Any]] = None,
+    harness: str = "claude_code",
 ) -> str:
     """Render complete canvas-configured runtime constraints (tools, permissions, commands, skills, MCP, memory) for an agent."""
     effective_role = role_description if role_description is not None else agent_spec.role
@@ -1174,6 +1185,33 @@ def render_agent_runtime_constraints_markdown(
         for sk in sorted(assigned_skills, key=lambda s: resolve_effective_skill_slug(s)):
             slug = resolve_effective_skill_slug(sk)
             lines.append(f"- **`/{slug}`** (`{sk.name}`): {sk.description}")
+
+    eff_commands = list(assigned_commands) if assigned_commands is not None else []
+    if assigned_commands is None and blueprint is not None:
+        from app.commands.catalog import resolve_commands_for_agent
+
+        eff_commands = resolve_commands_for_agent(blueprint, agent_spec.id)
+
+    if eff_commands:
+        from app.commands.catalog import render_command_template
+
+        lines.append("")
+        lines.append("## Assigned Commands")
+        lines.append("Handle or participate in the following slash commands assigned to this agent:")
+        for cmd in eff_commands:
+            rendered_desc = (
+                render_command_template(cmd.description, blueprint, harness)
+                if blueprint is not None
+                else cmd.description
+            )
+            badges: List[str] = []
+            if (cmd.agent or "").strip() == agent_spec.id:
+                badges.append("Primary target")
+            if cmd.bypass_stop_gates:
+                badges.append("Stop-gate bypass")
+            badge_str = f" *({' | '.join(badges)})*" if badges else ""
+            desc_part = f": {rendered_desc}" if rendered_desc else ""
+            lines.append(f"- **`/{cmd.id}`**{badge_str}{desc_part}")
 
     mcp_badges = _format_agent_mcp_badges(agent_spec, compiled_registry)
     if mcp_badges:
@@ -1327,6 +1365,7 @@ def render_subagent_system_prompt_body(
     sa: SubagentSpec,
     resolved_model: str,
     compiled_registry: Optional[CompiledMcpRegistry] = None,
+    harness: str = "claude_code",
 ) -> str:
     """Combine subagent system prompt, optional linked Role definition, and runtime constraints."""
     registry = compiled_registry or resolve_compiled_mcp_registry(blueprint)
@@ -1356,6 +1395,7 @@ def render_subagent_system_prompt_body(
         role_description=eff_role,
         compiled_registry=registry,
         blueprint=blueprint,
+        harness=harness,
     ).strip()
     if constraints_md:
         sections.append(constraints_md)
@@ -1469,6 +1509,19 @@ class HarnessAdapter(ABC):
             else f"- **Orchestrator**: {bp.orchestrator.name} (`{bp.orchestrator.id}`) — {bp.orchestrator.role}"
         )
 
+        from app.commands.catalog import (
+            render_command_template,
+            resolve_commands_for_agent,
+            resolve_effective_commands,
+        )
+
+        orch_cmds = resolve_commands_for_agent(bp, bp.orchestrator.id)
+        orch_cmds_line = (
+            [f"- **Assigned Commands**: {', '.join(f'`/{c.id}`' for c in orch_cmds)}"]
+            if orch_cmds
+            else []
+        )
+
         lines: List[str] = [
             f"# Architecture Blueprint: {bp.metadata.name} (`{bp.metadata.id}` v{bp.metadata.version})",
             "",
@@ -1476,6 +1529,7 @@ class HarnessAdapter(ABC):
             sec1_role_line,
             f"- **Target Harness**: `{self.harness_type}` | **Orchestrator Model**: `{orch_resolved_model}` (Tier: `{bp.orchestrator.model}`)",
             f"- **Tools**: {orch_tools_str} | **Assigned Skills**: {orch_skills_str} | **MCP Servers**: {orch_mcp_str}",
+            *orch_cmds_line,
             "",
             bp.orchestrator.system_prompt.strip(),
             "",
@@ -1568,12 +1622,33 @@ class HarnessAdapter(ABC):
                 lines.append(f"- **`{slug}`**{cmd}: {sk.description}{assigned_str}")
             lines.append("")
 
-        if bp.commands:
-            lines.append("## 5b. Custom Executable Slash Commands")
-            for c in bp.commands:
-                slug = c.id.strip().lstrip("/")
-                agent_str = f" *(Agent: `{c.agent}`)*" if c.agent else ""
-                lines.append(f"- **`/{slug}`**{agent_str}: {c.description}")
+        effective_commands = resolve_effective_commands(bp, include_disabled=False)
+        if effective_commands:
+            eff_skills_for_tpl, _ = resolve_effective_skills_with_memory(bp)
+            lines.append("## 5b. Executable Slash Commands")
+            for cmd in effective_commands:
+                rendered_desc = render_command_template(
+                    cmd.description,
+                    bp,
+                    self.harness_type,
+                    effective_commands=effective_commands,
+                    effective_skills=eff_skills_for_tpl,
+                )
+                meta_parts: List[str] = ["[Built-in]" if cmd.is_builtin else "[Custom]"]
+                primary_agent = (cmd.agent or "").strip()
+                if primary_agent:
+                    meta_parts.append(f"Primary: `{primary_agent}`")
+                if cmd.bypass_stop_gates:
+                    meta_parts.append("Stop-gate bypass")
+                meta_str = f" *({' | '.join(meta_parts)})*"
+                if cmd.assigned_agents:
+                    assigned_str = ", ".join(f"`{a}`" for a in cmd.assigned_agents)
+                else:
+                    assigned_str = "*Available to all agents*"
+                desc_part = f": {rendered_desc}" if rendered_desc else ""
+                lines.append(
+                    f"- **`/{cmd.id}`**{meta_str}{desc_part} | **Assigned to**: {assigned_str}"
+                )
             lines.append("")
 
         if bp.hooks:

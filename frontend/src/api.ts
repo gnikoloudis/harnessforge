@@ -4,6 +4,7 @@ import type {
   AdvisorSuggestion,
   AgentArchitecture,
   AppUserConfig,
+  BuiltinCommandsCatalogResponse,
   ClearStaleRunsResponse,
   CompilationResult,
   DirectoryImportCommitResponse,
@@ -103,6 +104,8 @@ export const api = {
         ? `/blueprints/mcp-catalog?workspace_dir=${encodeURIComponent(workspaceDir)}`
         : "/blueprints/mcp-catalog"
     ),
+  getBuiltinCommands: () =>
+    request<BuiltinCommandsCatalogResponse>("/blueprints/builtin-commands"),
   getBlueprint: (id: string) =>
     request<{ blueprint: AgentArchitecture; raw_yaml: string; file_path: string }>(`/blueprints/${id}`),
   saveBlueprint: (payload: {
