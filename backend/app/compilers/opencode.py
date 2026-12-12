@@ -59,7 +59,9 @@ class OpenCodeAdapter(HarnessAdapter):
             resolve_effective_skill_slug,
             resolve_effective_skills_with_memory,
             resolve_mcp_args,
+            resolve_mcp_command,
             resolve_mcp_cwd,
+            resolve_mcp_env,
             upsert_compiled_file,
         )
 
@@ -334,19 +336,20 @@ class OpenCodeAdapter(HarnessAdapter):
                         oc_remote_entry["headers"] = srv.headers
                     mcp_map[srv.id] = oc_remote_entry
                 else:
+                    resolved_command = resolve_mcp_command(srv.command, workspace_dir)
                     resolved_args = resolve_mcp_args(srv.args, workspace_dir)
                     resolved_cwd = resolve_mcp_cwd(srv.cwd, workspace_dir)
                     oc_mcp_entry: Dict[str, Any] = {
                         "type": "local",
                         "command": build_opencode_local_command(
-                            srv.command or "npx",
+                            resolved_command,
                             resolved_args,
                             resolved_cwd,
                         ),
                         "enabled": True,
                     }
                     if srv.env:
-                        oc_mcp_entry["environment"] = srv.env
+                        oc_mcp_entry["environment"] = resolve_mcp_env(srv.env, workspace_dir)
                     if resolved_cwd:
                         opencode_notes.append(
                             f"OpenCode local MCP `{srv.id}` uses shell-wrapped command emulation for cwd={resolved_cwd}"

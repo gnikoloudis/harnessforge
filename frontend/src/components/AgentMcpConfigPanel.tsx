@@ -765,7 +765,8 @@ export const AgentMcpConfigPanel: React.FC<Props> = ({
                                         command: e.target.value,
                                       }))
                                     }
-                                    placeholder="python"
+                                    placeholder={"npx, python, or ${WORKSPACE}/.venv/Scripts/python.exe"}
+                                    title="Executable command or path (supports ${WORKSPACE})"
                                     className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 font-mono text-[10px]"
                                   />
                                 </div>

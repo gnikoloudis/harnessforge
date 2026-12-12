@@ -438,6 +438,11 @@ def load_skill_bundle_files(sk: SkillSpec, target_skill_root: str) -> tuple[List
     return compiled, sk.instructions
 
 
+_MCP_WORKSPACE_PLACEHOLDER_RE = re.compile(
+    r"\$\{WORKSPACE\}|\$\{workspaceFolder\}|\$\{PROJECT_DIR\}|\$WORKSPACE(?![A-Za-z0-9_])"
+)
+
+
 def resolve_mcp_placeholder(value: str, workspace_dir: Optional[str] = None) -> str:
     """Resolve dynamic workspace path placeholders (${WORKSPACE}, ${workspaceFolder}, ${PROJECT_DIR}, $WORKSPACE).
 
@@ -447,12 +452,20 @@ def resolve_mcp_placeholder(value: str, workspace_dir: Optional[str] = None) -> 
     if not workspace_dir:
         return value
     resolved_posix = str(Path(workspace_dir).resolve()).replace("\\", "/")
-    placeholders = ("${WORKSPACE}", "${workspaceFolder}", "${PROJECT_DIR}", "$WORKSPACE")
-    out = value
-    for ph in placeholders:
-        if ph in out:
-            out = out.replace(ph, resolved_posix)
-    return out
+    return _MCP_WORKSPACE_PLACEHOLDER_RE.sub(lambda _m: resolved_posix, value)
+
+
+def resolve_mcp_command(command: Optional[str], workspace_dir: Optional[str] = None) -> str:
+    """Resolve optional MCP command executable, defaulting blank values to 'npx' and expanding workspace placeholders."""
+    cleaned = (command or "").strip() or "npx"
+    return resolve_mcp_placeholder(cleaned, workspace_dir)
+
+
+def resolve_mcp_env(env: Optional[Dict[str, str]], workspace_dir: Optional[str] = None) -> Dict[str, str]:
+    """Resolve workspace placeholders in MCP environment variable values while preserving other vars verbatim."""
+    if not env:
+        return {}
+    return {k: resolve_mcp_placeholder(v, workspace_dir) for k, v in env.items()}
 
 
 def resolve_mcp_args(args: List[str], workspace_dir: Optional[str] = None) -> List[str]:
@@ -490,18 +503,18 @@ def build_standard_mcp_servers_map(
             if srv.headers:
                 entry["headers"] = srv.headers
             if srv.env:
-                entry["env"] = srv.env
+                entry["env"] = resolve_mcp_env(srv.env, workspace_dir)
             mcp_servers_map[srv.id] = entry
         else:
             entry = {
-                "command": srv.command or "npx",
+                "command": resolve_mcp_command(srv.command, workspace_dir),
                 "args": resolve_mcp_args(srv.args, workspace_dir),
             }
             resolved_cwd = resolve_mcp_cwd(srv.cwd, workspace_dir)
             if resolved_cwd:
                 entry["cwd"] = resolved_cwd
             if srv.env:
-                entry["env"] = srv.env
+                entry["env"] = resolve_mcp_env(srv.env, workspace_dir)
             mcp_servers_map[srv.id] = entry
     return mcp_servers_map
 

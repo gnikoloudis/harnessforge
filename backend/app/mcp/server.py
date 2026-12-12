@@ -1,4 +1,4 @@
-"""HarnessForge FastMCP Server.
+"""HarnessForge MCP Server.
 
 Exposes HarnessForge agent architecture design, compilation, deployment,
 benchmark task authoring, evaluation, and AI Advisor capabilities via the Model Context Protocol (MCP).
@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from pydantic import ValidationError
 import yaml
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from app.compilers import compile_architecture, deploy_compiled_files
 from app.compilers.base import (
@@ -78,8 +78,8 @@ from app.schemas.evaluation import RunMode
 from app.schemas.task import RubricDimension, TaskSpec, VerificationCheck
 from app.utils.unicode import json_loads_sanitized, sanitize_unicode_data, yaml_safe_load_sanitized
 
-# Initialize FastMCP Server
-mcp_server = FastMCP(
+# Initialize MCP Server
+mcp_server = MCPServer(
     "harnessforge",
     instructions=(
         "HarnessForge MCP Server: Author, save, patch, delete, compile, deploy, benchmark, and evaluate "
@@ -3481,7 +3481,7 @@ def get_advisor_recommendations(run_id: str) -> str:
 
 
 def main() -> None:
-    """CLI Entry point for the HarnessForge FastMCP server."""
+    """CLI Entry point for the HarnessForge MCP server."""
     import sys
 
     transport = "stdio"
@@ -3491,8 +3491,8 @@ def main() -> None:
         elif arg == "--sse":
             transport = "sse"
 
-    # Run the FastMCP server
-    mcp_server.run(transport=transport)  # type: ignore
+    # Run the MCP server
+    mcp_server.run(transport=transport)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult, TextContent
 import pytest
+from typer.testing import CliRunner
+
+from app.cli import app as cli_app
 
 from app.db.storage import (
     delete_blueprint as _storage_delete_blueprint,
@@ -32,6 +39,7 @@ from app.mcp.server import (
     inspect_blueprint,
     list_blueprints_and_tasks,
     list_mcp_catalog,
+    mcp_server,
     remove_blueprint_mcp_server,
     run_benchmark_task,
     save_blueprint,
@@ -1305,5 +1313,52 @@ subagents:
     )
     assert bad_docs_res["status"] == "error"
     assert "external_docs_dir" in bad_docs_res["message"]
+
+
+def test_mcp_server_v2_registration_and_tool_dispatch(monkeypatch: pytest.MonkeyPatch):
+    """Verify mcp>=2.0.0 MCPServer instance, 20 registered tools, CallToolResult dispatch, and CLI start options."""
+    # a. Server instance is mcp>=2.0.0 MCPServer
+    assert isinstance(mcp_server, MCPServer)
+
+    # b. All 20 tools are registered with valid schema metadata
+    tools = asyncio.run(mcp_server.list_tools())
+    assert len(tools) == 20
+    for tool in tools:
+        assert isinstance(tool.name, str) and tool.name.strip()
+        assert isinstance(tool.description, str) and tool.description.strip()
+        assert isinstance(tool.input_schema, dict)
+        assert tool.input_schema.get("type") == "object"
+
+    # c. Calling list_mcp_catalog via MCPServer.call_tool returns CallToolResult with JSON text & structured_content
+    result = asyncio.run(mcp_server.call_tool("list_mcp_catalog", {}))
+    assert isinstance(result, CallToolResult)
+    assert result.is_error is False
+    text_blocks = [block for block in result.content if isinstance(block, TextContent) and block.text]
+    assert len(text_blocks) >= 1
+    payload = json.loads(text_blocks[0].text)
+    assert isinstance(payload["count"], int) and payload["count"] > 0
+    assert isinstance(payload["mcp_servers"], list) and len(payload["mcp_servers"]) == payload["count"]
+    assert result.structured_content is not None
+    assert "result" in result.structured_content
+    assert json.loads(result.structured_content["result"]) == payload
+
+    # d. CLI `mcp start` dispatches stdio (without port) and sse (with port)
+    calls: list[tuple[tuple, dict]] = []
+
+    def fake_run(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr(mcp_server, "run", fake_run)
+    runner = CliRunner()
+
+    stdio_res = runner.invoke(cli_app, ["mcp", "start"])
+    assert stdio_res.exit_code == 0, stdio_res.output
+    assert calls[0] == ((), {"transport": "stdio"})
+    assert "port" not in calls[0][1]
+
+    sse_res = runner.invoke(cli_app, ["mcp", "start", "--transport", "sse", "--port", "8766"])
+    assert sse_res.exit_code == 0, sse_res.output
+    assert calls[1] == ((), {"transport": "sse", "port": 8766})
+    assert len(calls) == 2
 
 

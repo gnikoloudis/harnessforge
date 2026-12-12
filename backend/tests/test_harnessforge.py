@@ -1295,6 +1295,366 @@ def test_mcp_cwd_workspace_placeholder_and_remote_headers(tmp_path: Path):
     }
 
 
+def test_mcp_command_and_env_workspace_placeholder_resolution(
+    client: TestClient, tmp_path: Path
+):
+    """Verify ${WORKSPACE} placeholders resolve in MCP command, args, cwd, and env across preview, export, embedded/memory MCPs, and CLI compile."""
+    from typer.testing import CliRunner
+
+    from app.cli import app as cli_app
+    from app.compilers.base import (
+        build_standard_mcp_servers_map,
+        resolve_mcp_command,
+        resolve_mcp_env,
+        resolve_mcp_placeholder,
+    )
+    from app.schemas.blueprint import (
+        AgentArchitecture,
+        AgentMemoryBinding,
+        BlueprintMetadata,
+        MCPServerSpec,
+        MemoryStoreSpec,
+        OrchestratorSpec,
+        SubagentSpec,
+    )
+
+    # Part A: Exact user reproduction (preview vs deploy with spaces in target path)
+    bp_tuple = get_blueprint("solo-generalist")
+    assert bp_tuple is not None
+    bp = bp_tuple[0].model_copy(deep=True)
+    bp.mcp_servers = [
+        MCPServerSpec(
+            id="harnessforge",
+            description="Harnessforge MCP service",
+            transport="stdio",
+            command="${WORKSPACE}/.venv/Scripts/python.exe",
+            args=["-m", "app.mcp.server"],
+            cwd="${WORKSPACE}/backend",
+            env={
+                "PYTHONPATH": "${WORKSPACE}/backend",
+                "API_TOKEN": "${GITHUB_TOKEN}",
+                "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+            },
+        ),
+        MCPServerSpec(
+            id="harnessforge_nocwd",
+            description="Harnessforge MCP without cwd",
+            transport="stdio",
+            command="${WORKSPACE}/.venv/Scripts/python.exe",
+            args=["-m", "app.mcp.server"],
+            cwd=None,
+            env={
+                "PYTHONPATH": "${WORKSPACE}/backend",
+                "API_TOKEN": "${GITHUB_TOKEN}",
+                "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+            },
+        ),
+        MCPServerSpec(
+            id="remote-ws-env",
+            description="Remote MCP with workspace env",
+            transport="sse",
+            url="https://mcp.example.com/sse",
+            headers={"Authorization": "Bearer ${GITHUB_TOKEN}"},
+            env={
+                "WORKSPACE_ROOT": "${WORKSPACE}",
+                "API_TOKEN": "${GITHUB_TOKEN}",
+                "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+            },
+        ),
+    ]
+    bp.orchestrator.mcp_servers = ["harnessforge", "harnessforge_nocwd", "remote-ws-env"]
+
+    target_dir = tmp_path / "My Repo"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    expected_posix = str(target_dir.resolve()).replace("\\", "/")
+    expected_cmd = f"{expected_posix}/.venv/Scripts/python.exe"
+    expected_cwd = f"{expected_posix}/backend"
+
+    # 1. Preview mode (workspace_dir=None) preserves ${WORKSPACE} everywhere
+    for harness in ("antigravity", "claude_code", "opencode"):
+        prev = compile_architecture(bp, harness=harness, run_id="cmd-prev")  # type: ignore[arg-type]
+        files_map = {f.relative_path: f.content for f in prev.files}
+        if harness == "antigravity":
+            cfg = json.loads(files_map[f".agents/plugins/{bp.metadata.id}/mcp_config.json"])["mcpServers"]
+            assert cfg["harnessforge"] == {
+                "command": "${WORKSPACE}/.venv/Scripts/python.exe",
+                "args": ["-m", "app.mcp.server"],
+                "cwd": "${WORKSPACE}/backend",
+                "env": {
+                    "PYTHONPATH": "${WORKSPACE}/backend",
+                    "API_TOKEN": "${GITHUB_TOKEN}",
+                    "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+                },
+            }
+            assert "(`stdio`: `${WORKSPACE}/.venv/Scripts/python.exe -m app.mcp.server`) (cwd: `${WORKSPACE}/backend`)" in files_map["GEMINI.md"]
+        elif harness == "claude_code":
+            cfg = json.loads(files_map[".mcp.json"])["mcpServers"]
+            assert cfg["harnessforge"]["command"] == "${WORKSPACE}/.venv/Scripts/python.exe"
+            assert cfg["harnessforge"]["cwd"] == "${WORKSPACE}/backend"
+            assert cfg["harnessforge"]["env"]["PYTHONPATH"] == "${WORKSPACE}/backend"
+            assert "(`stdio`: `${WORKSPACE}/.venv/Scripts/python.exe -m app.mcp.server`) (cwd: `${WORKSPACE}/backend`)" in files_map["CLAUDE.md"]
+        elif harness == "opencode":
+            oc_mcp = json.loads(files_map["opencode.json"])["mcp"]
+            assert "${WORKSPACE}/.venv/Scripts/python.exe" in " ".join(oc_mcp["harnessforge"]["command"])
+            assert "${WORKSPACE}/backend" in " ".join(oc_mcp["harnessforge"]["command"])
+            assert oc_mcp["harnessforge_nocwd"]["command"] == [
+                "${WORKSPACE}/.venv/Scripts/python.exe",
+                "-m",
+                "app.mcp.server",
+            ]
+            assert oc_mcp["harnessforge"]["environment"] == {
+                "PYTHONPATH": "${WORKSPACE}/backend",
+                "API_TOKEN": "${GITHUB_TOKEN}",
+                "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+            }
+            assert "(`stdio`: `${WORKSPACE}/.venv/Scripts/python.exe -m app.mcp.server`) (cwd: `${WORKSPACE}/backend`)" in files_map["AGENTS.md"]
+
+    # 2. Deploy mode (workspace_dir=target_dir) resolves POSIX paths across all 3 harnesses while Section 6b stays portable
+    agy_dep = compile_architecture(bp, harness="antigravity", run_id="cmd-dep", workspace_dir=str(target_dir))
+    agy_files = {f.relative_path: f.content for f in agy_dep.files}
+    agy_mcp = json.loads(agy_files[f".agents/plugins/{bp.metadata.id}/mcp_config.json"])["mcpServers"]
+    assert agy_mcp["harnessforge"] == {
+        "command": expected_cmd,
+        "args": ["-m", "app.mcp.server"],
+        "cwd": expected_cwd,
+        "env": {
+            "PYTHONPATH": expected_cwd,
+            "API_TOKEN": "${GITHUB_TOKEN}",
+            "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+        },
+    }
+    assert agy_mcp["remote-ws-env"] == {
+        "url": "https://mcp.example.com/sse",
+        "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"},
+        "env": {
+            "WORKSPACE_ROOT": expected_posix,
+            "API_TOKEN": "${GITHUB_TOKEN}",
+            "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+        },
+    }
+    assert expected_posix not in agy_files["GEMINI.md"]
+    assert "(`stdio`: `${WORKSPACE}/.venv/Scripts/python.exe -m app.mcp.server`) (cwd: `${WORKSPACE}/backend`)" in agy_files["GEMINI.md"]
+
+    cc_dep = compile_architecture(bp, harness="claude_code", run_id="cmd-dep", workspace_dir=str(target_dir))
+    cc_files = {f.relative_path: f.content for f in cc_dep.files}
+    cc_mcp = json.loads(cc_files[".mcp.json"])["mcpServers"]
+    assert cc_mcp["harnessforge"] == agy_mcp["harnessforge"]
+    assert cc_mcp["remote-ws-env"] == {
+        "type": "sse",
+        "url": "https://mcp.example.com/sse",
+        "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"},
+        "env": {
+            "WORKSPACE_ROOT": expected_posix,
+            "API_TOKEN": "${GITHUB_TOKEN}",
+            "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+        },
+    }
+    assert expected_posix not in cc_files["CLAUDE.md"]
+    assert "(`stdio`: `${WORKSPACE}/.venv/Scripts/python.exe -m app.mcp.server`) (cwd: `${WORKSPACE}/backend`)" in cc_files["CLAUDE.md"]
+
+    oc_dep = compile_architecture(bp, harness="opencode", run_id="cmd-dep", workspace_dir=str(target_dir))
+    oc_files = {f.relative_path: f.content for f in oc_dep.files}
+    oc_mcp = json.loads(oc_files["opencode.json"])["mcp"]
+    assert "cwd" not in oc_mcp["harnessforge"]
+    assert expected_cmd in " ".join(oc_mcp["harnessforge"]["command"])
+    assert expected_cwd in " ".join(oc_mcp["harnessforge"]["command"])
+    assert oc_mcp["harnessforge"]["environment"] == {
+        "PYTHONPATH": expected_cwd,
+        "API_TOKEN": "${GITHUB_TOKEN}",
+        "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+    }
+    assert oc_mcp["harnessforge_nocwd"]["command"] == [expected_cmd, "-m", "app.mcp.server"]
+    assert oc_mcp["harnessforge_nocwd"]["environment"] == {
+        "PYTHONPATH": expected_cwd,
+        "API_TOKEN": "${GITHUB_TOKEN}",
+        "PREFIX_GUARD": "$WORKSPACE_EXTRA",
+    }
+    assert expected_posix not in oc_files["AGENTS.md"]
+    assert "(`stdio`: `${WORKSPACE}/.venv/Scripts/python.exe -m app.mcp.server`) (cwd: `${WORKSPACE}/backend`)" in oc_files["AGENTS.md"]
+
+    # Part B: All 4 placeholders in command, prefix guard, whitespace default -> "npx", and literal Windows paths
+    assert resolve_mcp_command("${WORKSPACE}/.venv/bin/python", str(target_dir)) == f"{expected_posix}/.venv/bin/python"
+    assert resolve_mcp_command("  ${WORKSPACE}/bin/py  ", str(target_dir)) == f"{expected_posix}/bin/py"
+    assert resolve_mcp_command("${workspaceFolder}/bin/tool", str(target_dir)) == f"{expected_posix}/bin/tool"
+    assert resolve_mcp_command("${PROJECT_DIR}/scripts/mcp.sh", str(target_dir)) == f"{expected_posix}/scripts/mcp.sh"
+    assert resolve_mcp_command("$WORKSPACE/tools/srv", str(target_dir)) == f"{expected_posix}/tools/srv"
+    assert resolve_mcp_command("$WORKSPACE_EXTRA/tools/srv", str(target_dir)) == "$WORKSPACE_EXTRA/tools/srv"
+    assert resolve_mcp_placeholder("$WORKSPACE_2:${WORKSPACE}", str(target_dir)) == f"$WORKSPACE_2:{expected_posix}"
+    assert resolve_mcp_command("   ", str(target_dir)) == "npx"
+    assert resolve_mcp_command(None, str(target_dir)) == "npx"
+    assert resolve_mcp_command("D:\\Tools\\my-mcp.exe", str(target_dir)) == "D:\\Tools\\my-mcp.exe"
+    assert resolve_mcp_env(None, str(target_dir)) == {}
+
+    std_map = build_standard_mcp_servers_map(
+        [
+            MCPServerSpec(id="ph1", command="${WORKSPACE}/a", args=[]),
+            MCPServerSpec(id="ph2", command="${workspaceFolder}/b", args=[]),
+            MCPServerSpec(id="ph3", command="${PROJECT_DIR}/c", args=[]),
+            MCPServerSpec(id="ph4", command="$WORKSPACE/d", args=[]),
+            MCPServerSpec(id="blank", command="   ", args=[]),
+        ],
+        workspace_dir=str(target_dir),
+    )
+    assert std_map["ph1"]["command"] == f"{expected_posix}/a"
+    assert std_map["ph2"]["command"] == f"{expected_posix}/b"
+    assert std_map["ph3"]["command"] == f"{expected_posix}/c"
+    assert std_map["ph4"]["command"] == f"{expected_posix}/d"
+    assert std_map["blank"]["command"] == "npx"
+
+    # Part C: Embedded (embedded_mcp_servers) and memory-inline (MemoryStoreSpec.mcp_server) MCPs
+    bp_scopes = AgentArchitecture(
+        metadata=BlueprintMetadata(id="test-mcp-cmd-scopes", name="MCP Command Scopes"),
+        orchestrator=OrchestratorSpec(
+            id="lead",
+            memory_access=[AgentMemoryBinding(memory_id="mem_store", access="read_write")],
+        ),
+        subagents=[
+            SubagentSpec(
+                id="worker",
+                name="Worker",
+                role="Executes tasks",
+                system_prompt="Work.",
+                embedded_mcp_servers=[
+                    MCPServerSpec(
+                        id="emb-py",
+                        command="${WORKSPACE}/.venv/Scripts/python.exe",
+                        args=["${PROJECT_DIR}/emb.py"],
+                        cwd="${WORKSPACE}/sub",
+                        env={"DATA_DIR": "${WORKSPACE}/data", "KEY": "${SECRET_KEY}"},
+                    )
+                ],
+            )
+        ],
+        memory_stores=[
+            MemoryStoreSpec(
+                id="mem_store",
+                name="Mem Store",
+                backend="mcp",
+                kind="episodic",
+                lifetime="persistent",
+                mcp_server=MCPServerSpec(
+                    id="mem-mcp",
+                    command="${workspaceFolder}/bin/mem-srv",
+                    args=["--db", "${WORKSPACE}/mem.db"],
+                    env={"MEM_ROOT": "${PROJECT_DIR}/mem", "GUARD": "$WORKSPACE_2"},
+                ),
+            )
+        ],
+    )
+    for harness in ("antigravity", "claude_code", "opencode"):
+        comp = compile_architecture(bp_scopes, harness=harness, run_id="scopes-dep", workspace_dir=str(target_dir))  # type: ignore[arg-type]
+        files_map = {f.relative_path: f.content for f in comp.files}
+        if harness == "antigravity":
+            cfg = json.loads(files_map[".agents/plugins/test-mcp-cmd-scopes/mcp_config.json"])["mcpServers"]
+            assert cfg["emb-py"]["command"] == expected_cmd
+            assert cfg["emb-py"]["args"] == [f"{expected_posix}/emb.py"]
+            assert cfg["emb-py"]["cwd"] == f"{expected_posix}/sub"
+            assert cfg["emb-py"]["env"] == {"DATA_DIR": f"{expected_posix}/data", "KEY": "${SECRET_KEY}"}
+            assert cfg["mem-mcp"]["command"] == f"{expected_posix}/bin/mem-srv"
+            assert cfg["mem-mcp"]["args"] == ["--db", f"{expected_posix}/mem.db"]
+            assert cfg["mem-mcp"]["env"] == {"MEM_ROOT": f"{expected_posix}/mem", "GUARD": "$WORKSPACE_2"}
+        elif harness == "claude_code":
+            cfg = json.loads(files_map[".mcp.json"])["mcpServers"]
+            assert cfg["emb-py"]["command"] == expected_cmd
+            assert cfg["emb-py"]["env"] == {"DATA_DIR": f"{expected_posix}/data", "KEY": "${SECRET_KEY}"}
+            assert cfg["mem-mcp"]["command"] == f"{expected_posix}/bin/mem-srv"
+            assert cfg["mem-mcp"]["env"] == {"MEM_ROOT": f"{expected_posix}/mem", "GUARD": "$WORKSPACE_2"}
+        elif harness == "opencode":
+            oc_mcp = json.loads(files_map["opencode.json"])["mcp"]
+            assert expected_cmd in " ".join(oc_mcp["emb-py"]["command"])
+            assert f"{expected_posix}/sub" in " ".join(oc_mcp["emb-py"]["command"])
+            assert oc_mcp["emb-py"]["environment"] == {"DATA_DIR": f"{expected_posix}/data", "KEY": "${SECRET_KEY}"}
+            assert oc_mcp["mem-mcp"]["command"] == [
+                f"{expected_posix}/bin/mem-srv",
+                "--db",
+                f"{expected_posix}/mem.db",
+            ]
+            assert oc_mcp["mem-mcp"]["environment"] == {"MEM_ROOT": f"{expected_posix}/mem", "GUARD": "$WORKSPACE_2"}
+
+    # Part D: End-to-end POST /api/blueprints/{id}/export and Typer CLI compile --output
+    bp_id = "test-mcp-cmd-e2e"
+    created_run_ids: list[str] = []
+    bp_payload = client.get("/api/blueprints/solo-generalist").json()["blueprint"]
+    bp_payload["metadata"]["id"] = bp_id
+    bp_payload["metadata"]["name"] = "MCP Command Workspace E2E"
+    bp_payload["mcp_servers"] = [
+        {
+            "id": "custom-py-mcp",
+            "description": "Workspace venv python MCP",
+            "transport": "stdio",
+            "command": "${WORKSPACE}/.venv/Scripts/python.exe",
+            "args": ["-m", "app.mcp.server"],
+            "cwd": "${WORKSPACE}/backend",
+            "env": {
+                "PYTHONPATH": "${WORKSPACE}/backend",
+                "API_TOKEN": "${GITHUB_TOKEN}",
+            },
+        }
+    ]
+    bp_payload["orchestrator"]["mcp_servers"] = ["custom-py-mcp"]
+
+    try:
+        save_resp = client.post("/api/blueprints", json={"blueprint": bp_payload})
+        assert save_resp.status_code == 200
+
+        export_dir = tmp_path / "api export dir"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        export_posix = str(export_dir.resolve()).replace("\\", "/")
+        exp_resp = client.post(
+            f"/api/blueprints/{bp_id}/export",
+            json={"harness": "antigravity", "target_directory": str(export_dir)},
+        )
+        assert exp_resp.status_code == 200
+        exp_data = exp_resp.json()
+        if exp_data.get("run_id"):
+            created_run_ids.append(exp_data["run_id"])
+        exp_mcp_file = export_dir / ".agents" / "plugins" / bp_id / "mcp_config.json"
+        exp_mcp = json.loads(exp_mcp_file.read_text(encoding="utf-8"))["mcpServers"]["custom-py-mcp"]
+        assert exp_mcp == {
+            "command": f"{export_posix}/.venv/Scripts/python.exe",
+            "args": ["-m", "app.mcp.server"],
+            "cwd": f"{export_posix}/backend",
+            "env": {
+                "PYTHONPATH": f"{export_posix}/backend",
+                "API_TOKEN": "${GITHUB_TOKEN}",
+            },
+        }
+
+        cli_dir = tmp_path / "cli deploy dir"
+        cli_posix = str(cli_dir.resolve()).replace("\\", "/")
+        runner = CliRunner()
+        cli_res = runner.invoke(
+            cli_app,
+            ["compile", bp_id, "--harness", "antigravity", "--output", str(cli_dir)],
+        )
+        assert cli_res.exit_code == 0, cli_res.output
+        cli_mcp_file = cli_dir / ".agents" / "plugins" / bp_id / "mcp_config.json"
+        cli_mcp = json.loads(cli_mcp_file.read_text(encoding="utf-8"))["mcpServers"]["custom-py-mcp"]
+        assert cli_mcp == {
+            "command": f"{cli_posix}/.venv/Scripts/python.exe",
+            "args": ["-m", "app.mcp.server"],
+            "cwd": f"{cli_posix}/backend",
+            "env": {
+                "PYTHONPATH": f"{cli_posix}/backend",
+                "API_TOKEN": "${GITHUB_TOKEN}",
+            },
+        }
+        gemini_on_disk = (cli_dir / "GEMINI.md").read_text(encoding="utf-8")
+        assert cli_posix not in gemini_on_disk
+        assert "(`stdio`: `${WORKSPACE}/.venv/Scripts/python.exe -m app.mcp.server`) (cwd: `${WORKSPACE}/backend`)" in gemini_on_disk
+
+        # CLI compile without --output still succeeds in preview mode
+        cli_preview_res = runner.invoke(
+            cli_app,
+            ["compile", bp_id, "--harness", "antigravity"],
+        )
+        assert cli_preview_res.exit_code == 0, cli_preview_res.output
+    finally:
+        for rid in created_run_ids:
+            client.delete(f"/api/runs/{rid}")
+        client.delete(f"/api/blueprints/{bp_id}")
+
+
 def test_mcp_catalog_detection_and_override_preserve_cwd_headers_and_opencode(tmp_path: Path):
     """Verify detect_host_mcp_servers, resolve_mcp_spec, and list_mcp_catalog preserve cwd, headers, transport, and opencode entries."""
     from app.mcp.catalog import detect_host_mcp_servers, resolve_mcp_spec

@@ -3900,7 +3900,8 @@ export default function App() {
                                   ),
                                 })
                               }
-                              placeholder="npx"
+                              placeholder={"npx, python, or ${WORKSPACE}/.venv/Scripts/python.exe"}
+                              title="Executable command or path (supports ${WORKSPACE})"
                               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 font-mono"
                             />
                           </div>
@@ -4003,7 +4004,7 @@ export default function App() {
                                 How to configure directory path arguments (e.g. <code>/path/to/directory</code>):
                               </div>
                               <div>
-                                • Use <code className="text-cyan-300">{"${WORKSPACE}"}</code> (or <code className="text-cyan-300">{"${workspaceFolder}"}</code>) to automatically resolve to the target project folder or sandbox on deploy/run.
+                                • Use <code className="text-cyan-300">{"${WORKSPACE}"}</code> (or <code className="text-cyan-300">{"${workspaceFolder}"}</code>) in Command, cwd, arguments, or env to automatically resolve to the target project folder or sandbox on deploy/run.
                               </div>
                               <div>
                                 • Or enter a fixed absolute path using forward slashes (e.g. <code className="text-emerald-300">D:/Projects/My App</code>) — spaces are preserved because each line is one argument.

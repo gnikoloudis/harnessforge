@@ -93,9 +93,11 @@ def cmd_compile(
         console.print(f"[red]Blueprint '{architecture_id}' not found.[/red]")
         raise typer.Exit(code=1)
     bp, _, _ = found
+    dest = Path(output_dir).resolve() if output_dir else None
     res = compile_architecture(
         bp,
         harness=harness,  # type: ignore[arg-type]
+        workspace_dir=str(dest) if dest else None,
         skip_global_mcp_duplicates=skip_global_mcp_duplicates,
     )
 
@@ -111,8 +113,7 @@ def cmd_compile(
             console.print(f"[dim]• {note}[/dim]")
     console.print(f"[bold]Headless CLI Preview:[/bold] `{res.cli_preview_command}`")
 
-    if output_dir:
-        dest = Path(output_dir).resolve()
+    if dest:
         deploy_compiled_files(res, dest)
         console.print(f"[bold green]Deployed {len(res.files)} files to {dest}[/bold green]")
 
@@ -316,16 +317,18 @@ app.add_typer(mcp_app, name="mcp")
 
 @mcp_app.command("start")
 def cmd_mcp_start(
-    transport: str = typer.Option("stdio", "--transport", "-t", help="stdio | sse"),
-    port: int = typer.Option(8766, "--port", "-p", help="Port for SSE server"),
+    transport: str = typer.Option("stdio", "--transport", "-t", help="stdio | sse | streamable-http"),
+    port: int = typer.Option(8766, "--port", "-p", help="Port for HTTP/SSE server"),
 ) -> None:
-    """Start the HarnessForge FastMCP server."""
+    """Start the HarnessForge MCP server."""
     from app.mcp.server import mcp_server
 
     init_db()
     if transport != "stdio":
         console.print(f"[bold cyan]Starting HarnessForge MCP Server ({transport}) on port {port}...[/bold cyan]")
-    mcp_server.run(transport=transport)  # type: ignore
+        mcp_server.run(transport=transport, port=port)  # type: ignore[arg-type]
+    else:
+        mcp_server.run(transport="stdio")
 
 
 @mcp_app.command("list")

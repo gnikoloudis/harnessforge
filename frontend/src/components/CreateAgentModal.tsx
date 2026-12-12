@@ -837,7 +837,8 @@ export const CreateAgentModal: React.FC<Props> = ({
                           <input
                             value={customCommand}
                             onChange={(e) => setCustomCommand(e.target.value)}
-                            placeholder="python"
+                            placeholder={"npx, python, or ${WORKSPACE}/.venv/Scripts/python.exe"}
+                            title="Executable command or path (supports ${WORKSPACE})"
                             className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[11px]"
                           />
                         </div>
