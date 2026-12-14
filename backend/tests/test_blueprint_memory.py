@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict
 
+from fastapi.testclient import TestClient
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
-from app.compilers import compile_architecture, deploy_compiled_files
+from app.cli import app as cli_app
+from app.compilers import (
+    _cleanup_path,
+    _resolve_safe_workspace_memory_path,
+    compile_architecture,
+    deploy_compiled_files,
+)
 from app.compilers.base import AUTO_MEMORY_SKILL_MARKER, resolve_effective_skills_with_memory
 from app.db.database import append_telemetry_event, init_db, save_run, utc_now_iso
 from app.db.storage import blueprint_to_yaml, get_blueprint, save_blueprint, save_task, yaml_to_blueprint
@@ -21,8 +30,10 @@ from app.evaluator.deterministic import run_deterministic_verifiers
 from app.evaluator.judge import _build_judge_prompt
 from app.evaluator.trajectory import analyze_trajectory_and_topology
 from app.importers import preview_import_directory
+from app.main import app as fastapi_app
 from app.mcp.catalog import MCP_PRESETS
 from app.mcp.server import (
+    compile_and_deploy_system,
     describe_and_build_system,
     inspect_blueprint,
     remove_blueprint_memory,
@@ -418,27 +429,48 @@ def test_compilers_claude_antigravity_opencode_emit_memory_artifacts(tmp_path: P
         "ALL_MEMORY_PATHS",
         "COMPACTION_FLUSH_STORES",
         "CONTEXT_COMPACTION_PCT",
-        "experimental.session.compacting",
-        "session.idle",
+        "export default {",
+        'id: "harness-eval-telemetry"',
+        "async setup(",
+        'ctx.tool.hook("execute.before"',
+        'ctx.tool.hook("execute.after"',
+        'ctx.session.hook("compaction"',
+        'ctx.session.hook("experimental.idle"',
+        '{ type: "text", text: summaryMsg }',
     ):
         assert ident in ts_plugin
+    assert "export const HarnessForgeEvalPlugin" not in ts_plugin
 
-    # 4. deploy_compiled_files preserve_existing_memory behavior
+    # 4. deploy_compiled_files preserve_existing_memory behavior & return summary
     ws = tmp_path / "deploy_ws"
-    deploy_compiled_files(cc_res, ws, preserve_existing_memory=True)
+    summary_init = deploy_compiled_files(cc_res, ws, preserve_existing_memory=True)
+    assert summary_init["preserved_memory_files"] == []
+    assert summary_init["purged_memory_files"] == []
+    assert ".harness-eval/memory/project_memory.md" in summary_init["files_written"]
     pm_file = ws / ".harness-eval/memory/project_memory.md"
     ver_file = ws / ".harness-eval/memory/verifier/verifier_log.md"
     pm_file.write_text("# User Accumulated Memory\n- Kept across redeploy\n", encoding="utf-8")
     ver_file.write_text("# Session-only modified\n", encoding="utf-8")
 
     # Persistent preserved, session overwritten
-    deploy_compiled_files(cc_res, ws, preserve_existing_memory=True)
+    summary_preserve = deploy_compiled_files(cc_res, ws, preserve_existing_memory=True)
     assert "Kept across redeploy" in pm_file.read_text(encoding="utf-8")
     assert "Session-only modified" not in ver_file.read_text(encoding="utf-8")
+    assert ".harness-eval/memory/project_memory.md" in summary_preserve["preserved_memory_files"]
+    assert "docs/scratch_memory.md" in summary_preserve["preserved_memory_files"]
+    assert ".harness-eval/memory/coder/coder_notes.json" in summary_preserve["preserved_memory_files"]
+    assert ".harness-eval/memory/project_memory.md" not in summary_preserve["files_written"]
+    assert ".harness-eval/memory/verifier/verifier_log.md" in summary_preserve["files_written"]
+    assert summary_preserve["purged_memory_files"] == []
 
-    # preserve_existing_memory=False overwrites persistent too
-    deploy_compiled_files(cc_res, ws, preserve_existing_memory=False)
+    # preserve_existing_memory=False purges and overwrites persistent too
+    summary_purge = deploy_compiled_files(cc_res, ws, preserve_existing_memory=False)
     assert "Kept across redeploy" not in pm_file.read_text(encoding="utf-8")
+    assert summary_purge["preserved_memory_files"] == []
+    assert ".harness-eval/memory/project_memory.md" in summary_purge["purged_memory_files"]
+    assert ".harness-eval/memory/verifier/verifier_log.md" in summary_purge["purged_memory_files"]
+    assert "docs/scratch_memory.md" in summary_purge["purged_memory_files"]
+    assert ".harness-eval/memory/project_memory.md" in summary_purge["files_written"]
 
 
 def test_sandbox_git_diff_excludes_untracked_memory_and_keeps_tracked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -875,3 +907,313 @@ async def test_showcase_memory_augmented_sdlc_blueprint_and_simulation(tmp_path:
     ver_res, _, all_ok = run_deterministic_verifiers([chk], ws, "")
     assert all_ok is True
     assert ver_res[0].passed is True
+
+
+def test_deploy_purge_cleans_stale_memory_and_blocks_path_traversal(tmp_path: Path):
+    bp = _build_memory_blueprint()
+    comp = compile_architecture(bp, "claude_code", run_id="purge-guard-run")
+    ws = tmp_path / "ws"
+    deploy_compiled_files(comp, ws, preserve_existing_memory=True)
+
+    # Create outside secret & .git/HEAD that must NEVER be touched
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_text("do-not-delete", encoding="utf-8")
+    git_dir = ws / ".git"
+    git_dir.mkdir(parents=True, exist_ok=True)
+    git_head = git_dir / "HEAD"
+    git_head.write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    # Create stale files in .harness-eval/memory and a stale prior custom path
+    stale_mem = ws / ".harness-eval" / "memory" / "stale_notes.md"
+    stale_mem.write_text("stale", encoding="utf-8")
+    stale_nested = ws / ".harness-eval" / "memory" / "old_agent" / "log.md"
+    stale_nested.parent.mkdir(parents=True, exist_ok=True)
+    stale_nested.write_text("stale nested", encoding="utf-8")
+    old_custom = ws / "docs" / "old_custom_mem.md"
+    old_custom.parent.mkdir(parents=True, exist_ok=True)
+    old_custom.write_text("old custom", encoding="utf-8")
+
+    # Inject safe + malicious entries into prior topology_config.json all_memory_paths
+    topo_cfg_path = ws / ".harness-eval" / "topology_config.json"
+    topo_cfg = json.loads(topo_cfg_path.read_text(encoding="utf-8"))
+    topo_cfg["all_memory_paths"] = [
+        "docs/old_custom_mem.md",
+        "../outside_secret.txt",
+        "/etc/passwd",
+        r"C:\Windows\win.ini",
+        "~/secret.md",
+        ".",
+        ".git/HEAD",
+        123,
+    ]
+    topo_cfg_path.write_text(json.dumps(topo_cfg), encoding="utf-8")
+
+    # Verify _resolve_safe_workspace_memory_path rejects unsafe inputs
+    for unsafe_path in (
+        "../outside_secret.txt",
+        "/etc/passwd",
+        r"C:\Windows\win.ini",
+        "~/secret.md",
+        ".",
+        ".git/HEAD",
+        ".GIT/config",
+        None,
+        123,
+    ):
+        assert _resolve_safe_workspace_memory_path(ws, unsafe_path) is None
+    assert _resolve_safe_workspace_memory_path(ws, "docs/scratch_memory.md") == (
+        ws.resolve() / "docs" / "scratch_memory.md"
+    )
+
+    summary = deploy_compiled_files(comp, ws, preserve_existing_memory=False)
+    assert not stale_mem.exists()
+    assert not stale_nested.exists()
+    assert not old_custom.exists()
+    assert ".harness-eval/memory/stale_notes.md" in summary["purged_memory_files"]
+    assert ".harness-eval/memory/old_agent/log.md" in summary["purged_memory_files"]
+    assert "docs/old_custom_mem.md" in summary["purged_memory_files"]
+    assert ".git/HEAD" not in summary["purged_memory_files"]
+    assert outside_secret.read_text(encoding="utf-8") == "do-not-delete"
+    assert git_head.read_text(encoding="utf-8") == "ref: refs/heads/main\n"
+    assert (ws / ".harness-eval" / "memory" / "project_memory.md").is_file()
+    assert (ws / "docs" / "scratch_memory.md").is_file()
+
+
+def test_deploy_windows_readonly_and_symlink_safety(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    bp = _build_memory_blueprint()
+    comp = compile_architecture(bp, "claude_code", run_id="win-safety-run")
+    ws = tmp_path / "ro_ws"
+    deploy_compiled_files(comp, ws, preserve_existing_memory=False)
+
+    pm_file = ws / ".harness-eval" / "memory" / "project_memory.md"
+    ver_file = ws / ".harness-eval" / "memory" / "verifier" / "verifier_log.md"
+    scratch_file = ws / "docs" / "scratch_memory.md"
+    adr_file = ws / "docs" / "ADR_MEMORY.md"
+
+    # Mark persistent and session files read-only; preserve_existing_memory=True must still overwrite session file
+    pm_file.chmod(stat.S_IREAD)
+    ver_file.chmod(stat.S_IREAD)
+    scratch_file.chmod(stat.S_IREAD)
+    try:
+        summary_pres = deploy_compiled_files(comp, ws, preserve_existing_memory=True)
+        assert ".harness-eval/memory/project_memory.md" in summary_pres["preserved_memory_files"]
+        assert ".harness-eval/memory/verifier/verifier_log.md" in summary_pres["files_written"]
+
+        # Purge with read-only files must succeed without PermissionError
+        pm_file.chmod(stat.S_IREAD)
+        scratch_file.chmod(stat.S_IREAD)
+        summary_purge = deploy_compiled_files(comp, ws, preserve_existing_memory=False)
+        assert ".harness-eval/memory/project_memory.md" in summary_purge["purged_memory_files"]
+        assert "docs/scratch_memory.md" in summary_purge["purged_memory_files"]
+        assert pm_file.is_file()
+        assert scratch_file.is_file()
+    finally:
+        for p in (pm_file, ver_file, scratch_file, adr_file):
+            if p.exists():
+                p.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+    # Symlink / directory-symlink & parent-dir symlink escape safety
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir(parents=True, exist_ok=True)
+    outside_keep = outside_dir / "keep.txt"
+    outside_keep.write_text("keep-me", encoding="utf-8")
+    outside_target = tmp_path / "outside_target.txt"
+    outside_target.write_text("target-intact", encoding="utf-8")
+
+    # Parent-dir escape guard (works on all platforms; uses real symlink when permitted, or simulated resolve escape)
+    escape_dir = ws / "escape_dir"
+    symlinks_supported = True
+    try:
+        ext_file_link = ws / ".harness-eval" / "memory" / "ext_link.md"
+        os.symlink(outside_target, ext_file_link)
+        ext_dir_link = ws / ".harness-eval" / "memory" / "ext_dir_link"
+        os.symlink(outside_dir, ext_dir_link, target_is_directory=True)
+        os.symlink(outside_dir, escape_dir, target_is_directory=True)
+
+        # Symlink on a preserve_if_exists=True path is NOT preserved; symlink is removed without altering target
+        adr_file.unlink(missing_ok=True)
+        os.symlink(outside_target, adr_file)
+        deploy_compiled_files(comp, ws, preserve_existing_memory=True)
+        assert not adr_file.is_symlink()
+        assert adr_file.is_file()
+        assert outside_target.read_text(encoding="utf-8") == "target-intact"
+
+        # Inject escape_dir/keep.txt into topology_config.json and purge
+        topo_cfg_path = ws / ".harness-eval" / "topology_config.json"
+        topo_cfg = json.loads(topo_cfg_path.read_text(encoding="utf-8"))
+        topo_cfg["all_memory_paths"] = [*topo_cfg.get("all_memory_paths", []), "escape_dir/keep.txt"]
+        topo_cfg_path.write_text(json.dumps(topo_cfg), encoding="utf-8")
+
+        summary_sym = deploy_compiled_files(comp, ws, preserve_existing_memory=False)
+        assert not ext_file_link.exists() and not ext_file_link.is_symlink()
+        assert not ext_dir_link.exists() and not ext_dir_link.is_symlink()
+        assert ".harness-eval/memory/ext_link.md" in summary_sym["purged_memory_files"]
+        assert ".harness-eval/memory/ext_dir_link" in summary_sym["purged_memory_files"]
+        assert "escape_dir/keep.txt" not in summary_sym["purged_memory_files"]
+        assert outside_target.read_text(encoding="utf-8") == "target-intact"
+        assert outside_keep.read_text(encoding="utf-8") == "keep-me"
+    except (OSError, NotImplementedError):
+        symlinks_supported = False
+
+    if not symlinks_supported:
+        # Exercise parent-dir escape guard & reparse-link cleanup paths deterministically without OS symlink privilege
+        escape_dir.mkdir(parents=True, exist_ok=True)
+        orig_resolve = Path.resolve
+
+        def _fake_resolve(self: Path, strict: bool = False) -> Path:
+            if self == escape_dir:
+                return outside_dir
+            return orig_resolve(self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", _fake_resolve)
+        assert _resolve_safe_workspace_memory_path(ws, "escape_dir/keep.txt") is None
+        monkeypatch.undo()
+        _cleanup_path(escape_dir)
+        assert not escape_dir.exists()
+        assert outside_keep.read_text(encoding="utf-8") == "keep-me"
+
+
+def test_export_api_cli_and_mcp_preserve_existing_memory_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_isolated_env(tmp_path, monkeypatch)
+    bp = _build_memory_blueprint()
+    save_blueprint(bp)
+
+    # 1. FastAPI POST /api/blueprints/{id}/export
+    ws_api = tmp_path / "ws_api"
+    with TestClient(fastapi_app) as client:
+        r1 = client.post(
+            f"/api/blueprints/{bp.metadata.id}/export",
+            json={"harness": "claude_code", "target_directory": str(ws_api)},
+        )
+        assert r1.status_code == 200, r1.text
+        b1 = r1.json()
+        assert b1["preserve_existing_memory"] is True
+        assert b1["preserved_memory_files"] == []
+        assert b1["purged_memory_files"] == []
+        assert ".harness-eval/memory/project_memory.md" in b1["files_written"]
+
+        pm_api = ws_api / ".harness-eval" / "memory" / "project_memory.md"
+        stale_api = ws_api / ".harness-eval" / "memory" / "stale_api.md"
+        pm_api.write_text("# API_KEEP_ME\n", encoding="utf-8")
+        stale_api.write_text("stale", encoding="utf-8")
+
+        r2 = client.post(
+            f"/api/blueprints/{bp.metadata.id}/export",
+            json={
+                "harness": "claude_code",
+                "target_directory": str(ws_api),
+                "preserve_existing_memory": True,
+            },
+        )
+        assert r2.status_code == 200, r2.text
+        b2 = r2.json()
+        assert b2["preserve_existing_memory"] is True
+        assert ".harness-eval/memory/project_memory.md" in b2["preserved_memory_files"]
+        assert ".harness-eval/memory/project_memory.md" not in b2["files_written"]
+        assert b2["purged_memory_files"] == []
+        assert "API_KEEP_ME" in pm_api.read_text(encoding="utf-8")
+        assert stale_api.exists()
+
+        r3 = client.post(
+            f"/api/blueprints/{bp.metadata.id}/export",
+            json={
+                "harness": "claude_code",
+                "target_directory": str(ws_api),
+                "preserve_existing_memory": False,
+            },
+        )
+        assert r3.status_code == 200, r3.text
+        b3 = r3.json()
+        assert b3["preserve_existing_memory"] is False
+        assert b3["preserved_memory_files"] == []
+        assert ".harness-eval/memory/project_memory.md" in b3["purged_memory_files"]
+        assert ".harness-eval/memory/stale_api.md" in b3["purged_memory_files"]
+        assert ".harness-eval/memory/project_memory.md" in b3["files_written"]
+        assert "API_KEEP_ME" not in pm_api.read_text(encoding="utf-8")
+        assert not stale_api.exists()
+
+    # 2. CLI compile --output default vs --no-preserve-existing-memory
+    runner = CliRunner()
+    ws_cli = tmp_path / "ws_cli"
+    cli_res_1 = runner.invoke(
+        cli_app,
+        ["compile", bp.metadata.id, "--harness", "claude_code", "--output", str(ws_cli)],
+    )
+    assert cli_res_1.exit_code == 0, cli_res_1.output
+    pm_cli = ws_cli / ".harness-eval" / "memory" / "project_memory.md"
+    pm_cli.write_text("# CLI_KEEP_ME\n", encoding="utf-8")
+
+    cli_res_2 = runner.invoke(
+        cli_app,
+        ["compile", bp.metadata.id, "--harness", "claude_code", "--output", str(ws_cli)],
+    )
+    assert cli_res_2.exit_code == 0, cli_res_2.output
+    assert "CLI_KEEP_ME" in pm_cli.read_text(encoding="utf-8")
+    assert "Preserved" in cli_res_2.output
+
+    cli_res_3 = runner.invoke(
+        cli_app,
+        [
+            "compile",
+            bp.metadata.id,
+            "--harness",
+            "claude_code",
+            "--output",
+            str(ws_cli),
+            "--no-preserve-existing-memory",
+        ],
+    )
+    assert cli_res_3.exit_code == 0, cli_res_3.output
+    assert "CLI_KEEP_ME" not in pm_cli.read_text(encoding="utf-8")
+    assert "Purged" in cli_res_3.output
+
+    # 3. MCP compile_and_deploy_system default vs preserve_existing_memory=False
+    ws_mcp = tmp_path / "ws_mcp"
+    mcp_res_1 = json.loads(
+        compile_and_deploy_system(
+            blueprint_id=bp.metadata.id,
+            harness="claude_code",
+            target_workspace_dir=str(ws_mcp),
+        )
+    )
+    assert mcp_res_1["status"] == "success"
+    assert mcp_res_1["preserve_existing_memory"] is True
+    assert mcp_res_1["files_count"] == len(mcp_res_1["deployed_files"])
+    assert mcp_res_1["preserved_memory_files"] == []
+    assert mcp_res_1["purged_memory_files"] == []
+
+    pm_mcp = ws_mcp / ".harness-eval" / "memory" / "project_memory.md"
+    stale_mcp = ws_mcp / ".harness-eval" / "memory" / "stale_mcp.md"
+    pm_mcp.write_text("# MCP_KEEP_ME\n", encoding="utf-8")
+    stale_mcp.write_text("stale", encoding="utf-8")
+
+    mcp_res_2 = json.loads(
+        compile_and_deploy_system(
+            blueprint_id=bp.metadata.id,
+            harness="claude_code",
+            target_workspace_dir=str(ws_mcp),
+        )
+    )
+    assert mcp_res_2["preserve_existing_memory"] is True
+    assert ".harness-eval/memory/project_memory.md" in mcp_res_2["preserved_memory_files"]
+    assert ".harness-eval/memory/project_memory.md" not in mcp_res_2["files_written"]
+    assert mcp_res_2["purged_memory_files"] == []
+    assert "MCP_KEEP_ME" in pm_mcp.read_text(encoding="utf-8")
+    assert stale_mcp.exists()
+
+    mcp_res_3 = json.loads(
+        compile_and_deploy_system(
+            blueprint_id=bp.metadata.id,
+            harness="claude_code",
+            target_workspace_dir=str(ws_mcp),
+            preserve_existing_memory=False,
+        )
+    )
+    assert mcp_res_3["preserve_existing_memory"] is False
+    assert mcp_res_3["preserved_memory_files"] == []
+    assert ".harness-eval/memory/project_memory.md" in mcp_res_3["purged_memory_files"]
+    assert ".harness-eval/memory/stale_mcp.md" in mcp_res_3["purged_memory_files"]
+    assert ".harness-eval/memory/project_memory.md" in mcp_res_3["files_written"]
+    assert mcp_res_3["files_count"] == len(mcp_res_3["deployed_files"])
+    assert "MCP_KEEP_ME" not in pm_mcp.read_text(encoding="utf-8")
+    assert not stale_mcp.exists()

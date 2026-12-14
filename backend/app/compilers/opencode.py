@@ -474,10 +474,27 @@ class OpenCodeAdapter(HarnessAdapter):
 import * as fs from "fs";
 import * as path from "path";
 
-const EVAL_DIR = path.resolve(process.cwd(), ".harness-eval");
-const CONFIG_PATH = path.join(EVAL_DIR, "topology_config.json");
-const STATE_PATH = path.join(EVAL_DIR, "state.json");
-const TELEMETRY_LOG = path.join(EVAL_DIR, "telemetry.jsonl");
+interface PluginPaths {
+  workDir: string;
+  evalDir: string;
+  configPath: string;
+  statePath: string;
+  telemetryLog: string;
+}
+
+function resolvePaths(workDir: string): PluginPaths {
+  const resolvedWorkDir = workDir || process.cwd();
+  const evalDir = path.resolve(resolvedWorkDir, ".harness-eval");
+  return {
+    workDir: resolvedWorkDir,
+    evalDir,
+    configPath: path.join(evalDir, "topology_config.json"),
+    statePath: path.join(evalDir, "state.json"),
+    telemetryLog: path.join(evalDir, "telemetry.jsonl"),
+  };
+}
+
+const DEFAULT_PATHS = resolvePaths(process.cwd());
 
 interface McpMemoryStoreBinding {
   store_id: string;
@@ -549,13 +566,42 @@ function writeJson(filePath: string, data: Record<string, any>): void {
   } catch {}
 }
 
-function normalizeRelPath(args: Record<string, any> | undefined): string | null {
+function toRecord(val: unknown): Record<string, any> {
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    return val as Record<string, any>;
+  }
+  return {};
+}
+
+function resolveActiveAgent(
+  eventAgent: unknown,
+  state: Record<string, any>,
+  orchId: string,
+  cfg: Record<string, any>,
+): string {
+  if (typeof eventAgent === "string") {
+    const trimmed = eventAgent.trim();
+    if (trimmed) {
+      const subagents = toRecord(cfg.subagents);
+      if (
+        trimmed === orchId ||
+        Object.prototype.hasOwnProperty.call(ALLOW_WRITE_BY_AGENT, trimmed) ||
+        Object.prototype.hasOwnProperty.call(subagents, trimmed)
+      ) {
+        return trimmed;
+      }
+    }
+  }
+  return state.active_agent || orchId;
+}
+
+function normalizeRelPath(args: Record<string, any> | undefined, workDir: string = process.cwd()): string | null {
   if (!args || typeof args !== "object") return null;
   const raw = args.filePath || args.file_path || args.path || args.target_file || args.filename || args.file;
   if (typeof raw !== "string" || !raw.trim()) return null;
   let rel = raw.trim().replace(/\\\\/g, "/");
-  const cwdNorm = process.cwd().replace(/\\\\/g, "/").replace(/\\/+$/, "");
-  if (rel.toLowerCase().startsWith(cwdNorm.toLowerCase() + "/")) {
+  const cwdNorm = (workDir || process.cwd()).replace(/\\\\/g, "/").replace(/\\/+$/, "");
+  if (cwdNorm && rel.toLowerCase().startsWith(cwdNorm.toLowerCase() + "/")) {
     rel = rel.slice(cwdNorm.length + 1);
   }
   while (rel.startsWith("./")) rel = rel.slice(2);
@@ -743,10 +789,14 @@ function detectMemoryMcp(
   return null;
 }
 
-async function postOrLogTelemetry(cfg: Record<string, any>, eventPayload: Record<string, any>) {
+async function postOrLogTelemetry(
+  cfg: Record<string, any>,
+  eventPayload: Record<string, any>,
+  paths: PluginPaths = DEFAULT_PATHS,
+) {
   try {
-    fs.mkdirSync(EVAL_DIR, { recursive: true });
-    fs.appendFileSync(TELEMETRY_LOG, JSON.stringify(eventPayload) + "\\n", "utf-8");
+    fs.mkdirSync(paths.evalDir, { recursive: true });
+    fs.appendFileSync(paths.telemetryLog, JSON.stringify(eventPayload) + "\\n", "utf-8");
   } catch {}
 
   if (cfg.server_url && cfg.run_id && cfg.run_id !== "preview-run") {
@@ -767,10 +817,12 @@ async function emitTelemetry(
   extraMeta?: Record<string, any>,
   customMessage?: string,
   statusOverride?: string,
+  paths: PluginPaths = DEFAULT_PATHS,
+  agentOverride?: string,
 ) {
-  const cfg = readJson(CONFIG_PATH, {});
+  const cfg = readJson(paths.configPath, {});
   const orchId = cfg.orchestrator?.id || cfg.entry_node || "root_orchestrator";
-  const state = readJson(STATE_PATH, {
+  const state = readJson(paths.statePath, {
     run_id: cfg.run_id || "deployed-run",
     active_agent: orchId,
     visited_nodes: [orchId],
@@ -786,7 +838,7 @@ async function emitTelemetry(
   state.debate_rounds = state.debate_rounds || 0;
 
   const subagents = cfg.subagents || {};
-  let activeAgent = state.active_agent || orchId;
+  let activeAgent = agentOverride || state.active_agent || orchId;
   let resolvedEventType = eventType;
   let message = customMessage || `Executed tool ${toolName}`;
 
@@ -815,7 +867,7 @@ async function emitTelemetry(
   if (eventType === "PreToolUse") {
     state.tool_calls_count = (state.tool_calls_count || 0) + 1;
   }
-  writeJson(STATE_PATH, state);
+  writeJson(paths.statePath, state);
 
   const eventPayload: Record<string, any> = {
     run_id: cfg.run_id || "deployed-run",
@@ -835,172 +887,212 @@ async function emitTelemetry(
     eventPayload.metadata = extraMeta;
   }
 
-  await postOrLogTelemetry(cfg, eventPayload);
+  await postOrLogTelemetry(cfg, eventPayload, paths);
 }
 
-export const HarnessForgeEvalPlugin = async () => {
-  return {
-    "tool.execute.before": async (input: { tool: string; args?: Record<string, any> }) => {
-      const cfg = readJson(CONFIG_PATH, {});
-      const orchId = cfg.orchestrator?.id || cfg.entry_node || "root_orchestrator";
-      const state = readJson(STATE_PATH, { active_agent: orchId });
-      const activeAgent = state.active_agent || orchId;
-      const enforce = cfg.enforcement_mode !== "prompt";
-      const toolArgs = input.args || {};
-      const relPath = normalizeRelPath(toolArgs);
+export default {
+  id: "harness-eval-telemetry",
+  async setup(ctx: {
+    location?: { directory?: string };
+    tool?: {
+      hook: (
+        name: "execute.before" | "execute.after",
+        cb: (event: Record<string, any>) => Promise<void> | void,
+      ) => Promise<unknown>;
+    };
+    session?: {
+      hook: (
+        name: "compaction" | "experimental.idle",
+        cb: (event: Record<string, any>) => Promise<void> | void,
+      ) => Promise<unknown>;
+    };
+  }) {
+    const paths = resolvePaths(ctx?.location?.directory || process.cwd());
 
-      if (enforce && WRITE_TOOL_RE.test(input.tool || "")) {
-        const roMatched = matchMemoryPath(relPath, READONLY_MEMORY_BY_AGENT[activeAgent] || []);
-        if (roMatched) {
-          const msg = `[HarnessForge Memory Guard] Agent ${activeAgent} has read-only access to ${roMatched}`;
-          await emitTelemetry(
-            "TopologyViolation",
-            input.tool,
-            toolArgs,
-            { memory_write_blocked: true, memory_path: roMatched },
-            msg,
-            "blocked",
-          );
-          throw new Error(msg);
-        }
-        const rwMatched = matchMemoryPath(relPath, WRITABLE_MEMORY_BY_AGENT[activeAgent] || []);
-        if (!rwMatched && ALLOW_WRITE_BY_AGENT[activeAgent] === false) {
-          const msg = `[HarnessForge Guardrail] Agent ${activeAgent} has allow_write=false and cannot invoke ${input.tool}`;
-          await emitTelemetry("TopologyViolation", input.tool, toolArgs, undefined, msg, "blocked");
-          throw new Error(msg);
-        }
-      }
+    if (ctx?.tool?.hook) {
+      await ctx.tool.hook("execute.before", async (event: Record<string, any>) => {
+        const toolName = String(event?.tool || "");
+        const cfg = readJson(paths.configPath, {});
+        const orchId = cfg.orchestrator?.id || cfg.entry_node || "root_orchestrator";
+        const state = readJson(paths.statePath, { active_agent: orchId });
+        const activeAgent = resolveActiveAgent(event?.agent, state, orchId, cfg);
+        const enforce = cfg.enforcement_mode !== "prompt";
+        const toolArgs = toRecord(event?.input);
+        const relPath = normalizeRelPath(toolArgs, paths.workDir);
 
-      if (enforce) {
-        const mcpMem = detectMemoryMcp(input.tool || "", activeAgent, toolArgs, cfg);
-        if (mcpMem && mcpMem.isWrite) {
-          if (mcpMem.access === "read") {
-            const msg = `[HarnessForge Memory Guard] Agent ${activeAgent} has read-only access to MCP memory store ${mcpMem.store_id} and cannot invoke ${input.tool}`;
+        if (enforce && WRITE_TOOL_RE.test(toolName)) {
+          const roMatched = matchMemoryPath(relPath, READONLY_MEMORY_BY_AGENT[activeAgent] || []);
+          if (roMatched) {
+            const msg = `[HarnessForge Memory Guard] Agent ${activeAgent} has read-only access to ${roMatched}`;
             await emitTelemetry(
               "TopologyViolation",
-              input.tool,
+              toolName,
               toolArgs,
-              { memory_write_blocked: true, memory_store_id: mcpMem.store_id },
+              { memory_write_blocked: true, memory_path: roMatched },
               msg,
               "blocked",
+              paths,
+              activeAgent,
             );
             throw new Error(msg);
           }
-          if (mcpMem.mcp_write_scope) {
-            const targets = extractMcpTargetPaths(mcpMem.mcpArgs);
-            if (targets.length === 0 || targets.some((p) => !isPathWithinScope(p, mcpMem.mcp_write_scope!))) {
-              const msg = `[HarnessForge Memory Scope Guard] MCP write to store ${mcpMem.store_id} via ${input.tool} must target explicit path(s) inside ${mcpMem.mcp_write_scope}/`;
+          const rwMatched = matchMemoryPath(relPath, WRITABLE_MEMORY_BY_AGENT[activeAgent] || []);
+          if (!rwMatched && ALLOW_WRITE_BY_AGENT[activeAgent] === false) {
+            const msg = `[HarnessForge Guardrail] Agent ${activeAgent} has allow_write=false and cannot invoke ${toolName}`;
+            await emitTelemetry("TopologyViolation", toolName, toolArgs, undefined, msg, "blocked", paths, activeAgent);
+            throw new Error(msg);
+          }
+        }
+
+        if (enforce) {
+          const mcpMem = detectMemoryMcp(toolName, activeAgent, toolArgs, cfg);
+          if (mcpMem && mcpMem.isWrite) {
+            if (mcpMem.access === "read") {
+              const msg = `[HarnessForge Memory Guard] Agent ${activeAgent} has read-only access to MCP memory store ${mcpMem.store_id} and cannot invoke ${toolName}`;
               await emitTelemetry(
                 "TopologyViolation",
-                input.tool,
+                toolName,
                 toolArgs,
-                {
-                  memory_write_blocked: true,
-                  memory_store_id: mcpMem.store_id,
-                  mcp_write_scope: mcpMem.mcp_write_scope,
-                },
+                { memory_write_blocked: true, memory_store_id: mcpMem.store_id },
                 msg,
                 "blocked",
+                paths,
+                activeAgent,
               );
               throw new Error(msg);
             }
+            if (mcpMem.mcp_write_scope) {
+              const targets = extractMcpTargetPaths(mcpMem.mcpArgs);
+              if (targets.length === 0 || targets.some((p) => !isPathWithinScope(p, mcpMem.mcp_write_scope!))) {
+                const msg = `[HarnessForge Memory Scope Guard] MCP write to store ${mcpMem.store_id} via ${toolName} must target explicit path(s) inside ${mcpMem.mcp_write_scope}/`;
+                await emitTelemetry(
+                  "TopologyViolation",
+                  toolName,
+                  toolArgs,
+                  {
+                    memory_write_blocked: true,
+                    memory_store_id: mcpMem.store_id,
+                    mcp_write_scope: mcpMem.mcp_write_scope,
+                  },
+                  msg,
+                  "blocked",
+                  paths,
+                  activeAgent,
+                );
+                throw new Error(msg);
+              }
+            }
           }
         }
-      }
 
-      await emitTelemetry("PreToolUse", input.tool, toolArgs);
-    },
-    "tool.execute.after": async (input: { tool: string; args?: Record<string, any> }) => {
-      const cfg = readJson(CONFIG_PATH, {});
-      const orchId = cfg.orchestrator?.id || cfg.entry_node || "root_orchestrator";
-      const state = readJson(STATE_PATH, { active_agent: orchId });
-      const activeAgent = state.active_agent || orchId;
-      const toolArgs = input.args || {};
-      const relPath = normalizeRelPath(toolArgs);
-      let memMeta: Record<string, any> | undefined;
-
-      if (WRITE_TOOL_RE.test(input.tool || "")) {
-        const matched =
-          matchMemoryPath(relPath, WRITABLE_MEMORY_BY_AGENT[activeAgent] || []) ||
-          matchMemoryPath(relPath, ALL_MEMORY_PATHS);
-        if (matched) {
-          memMeta = {
-            memory_write: true,
-            memory_path: matched,
-            ...(MEMORY_PATH_TO_STORE_ID[matched] ? { memory_store_id: MEMORY_PATH_TO_STORE_ID[matched] } : {}),
-          };
-        }
-      } else if (READ_TOOL_RE.test(input.tool || "")) {
-        const matched = matchMemoryPath(relPath, ALL_MEMORY_PATHS);
-        if (matched) {
-          memMeta = {
-            memory_read: true,
-            memory_path: matched,
-            ...(MEMORY_PATH_TO_STORE_ID[matched] ? { memory_store_id: MEMORY_PATH_TO_STORE_ID[matched] } : {}),
-          };
-        }
-      } else {
-        const mcpMem = detectMemoryMcp(input.tool || "", activeAgent, toolArgs, cfg);
-        if (mcpMem) {
-          const targets = extractMcpTargetPaths(mcpMem.mcpArgs);
-          memMeta = {
-            [mcpMem.isWrite ? "memory_write" : "memory_read"]: true,
-            memory_store_id: mcpMem.store_id,
-            ...(targets.length > 0 ? { memory_path: targets[0] } : {}),
-          };
-        }
-      }
-
-      await emitTelemetry("PostToolUse", input.tool, toolArgs, memMeta);
-    },
-    "experimental.session.compacting": async (_input: Record<string, any>, output: { context?: string[] }) => {
-      const storeNames = COMPACTION_FLUSH_STORES.map((s) => {
-        if (s.path) return `${s.id} (${s.path})`;
-        if (s.mcp_server_id) {
-          const scopePart = s.mcp_write_scope ? ` (${s.mcp_write_scope}/)` : "";
-          return `${s.id} (MCP:${s.mcp_server_id}${scopePart})`;
-        }
-        return s.id;
+        await emitTelemetry("PreToolUse", toolName, toolArgs, undefined, undefined, undefined, paths, activeAgent);
       });
-      const compactFlows = MEMORY_FLOWS.filter(
-        (f) => f.trigger === "on_compact" || f.trigger === "on_stop_or_compact",
-      );
-      const flowReminders = compactFlows.map(
-        (f) => `${f.source_memory_id} -> ${f.target_memory_id} (${f.flow_type || "promote"})`,
-      );
-      const parts: string[] = [];
-      if (storeNames.length > 0) {
-        parts.push(`Flush unsaved durable learnings to: ${storeNames.join(", ")}.`);
-      }
-      if (flowReminders.length > 0) {
-        parts.push(`Execute memory flows: ${flowReminders.join(", ")}.`);
-      }
-      const summaryMsg =
-        parts.length > 0
-          ? `[HarnessForge PreCompact] Context threshold ${CONTEXT_COMPACTION_PCT}% reached. ${parts.join(" ")}`
-          : `[HarnessForge PreCompact] Context threshold ${CONTEXT_COMPACTION_PCT}% reached.`;
-      await emitTelemetry(
-        "PreCompact",
-        "compaction",
-        {},
-        {
-          context_compaction_threshold_pct: CONTEXT_COMPACTION_PCT,
-          flush_stores: COMPACTION_FLUSH_STORES,
-          ...(compactFlows.length > 0 ? { memory_flows: compactFlows } : {}),
-        },
-        summaryMsg,
-        "info",
-      );
-      if (output && Array.isArray(output.context) && (COMPACTION_FLUSH_STORES.length > 0 || compactFlows.length > 0)) {
-        output.context.push(summaryMsg);
-      }
-    },
-    event: async ({ event }: { event: { type: string } }) => {
-      if (event.type === "session.idle") {
-        await emitTelemetry("SessionStop", "", {});
-      }
-    },
-  };
+
+      await ctx.tool.hook("execute.after", async (event: Record<string, any>) => {
+        const toolName = String(event?.tool || "");
+        const cfg = readJson(paths.configPath, {});
+        const orchId = cfg.orchestrator?.id || cfg.entry_node || "root_orchestrator";
+        const state = readJson(paths.statePath, { active_agent: orchId });
+        const activeAgent = resolveActiveAgent(event?.agent, state, orchId, cfg);
+        const toolArgs = toRecord(event?.input);
+        const relPath = normalizeRelPath(toolArgs, paths.workDir);
+        let memMeta: Record<string, any> | undefined;
+
+        if (WRITE_TOOL_RE.test(toolName)) {
+          const matched =
+            matchMemoryPath(relPath, WRITABLE_MEMORY_BY_AGENT[activeAgent] || []) ||
+            matchMemoryPath(relPath, ALL_MEMORY_PATHS);
+          if (matched) {
+            memMeta = {
+              memory_write: true,
+              memory_path: matched,
+              ...(MEMORY_PATH_TO_STORE_ID[matched] ? { memory_store_id: MEMORY_PATH_TO_STORE_ID[matched] } : {}),
+            };
+          }
+        } else if (READ_TOOL_RE.test(toolName)) {
+          const matched = matchMemoryPath(relPath, ALL_MEMORY_PATHS);
+          if (matched) {
+            memMeta = {
+              memory_read: true,
+              memory_path: matched,
+              ...(MEMORY_PATH_TO_STORE_ID[matched] ? { memory_store_id: MEMORY_PATH_TO_STORE_ID[matched] } : {}),
+            };
+          }
+        } else {
+          const mcpMem = detectMemoryMcp(toolName, activeAgent, toolArgs, cfg);
+          if (mcpMem) {
+            const targets = extractMcpTargetPaths(mcpMem.mcpArgs);
+            memMeta = {
+              [mcpMem.isWrite ? "memory_write" : "memory_read"]: true,
+              memory_store_id: mcpMem.store_id,
+              ...(targets.length > 0 ? { memory_path: targets[0] } : {}),
+            };
+          }
+        }
+
+        await emitTelemetry("PostToolUse", toolName, toolArgs, memMeta, undefined, undefined, paths, activeAgent);
+      });
+    }
+
+    if (ctx?.session?.hook) {
+      await ctx.session.hook("compaction", async (event: Record<string, any>) => {
+        const cfg = readJson(paths.configPath, {});
+        const orchId = cfg.orchestrator?.id || cfg.entry_node || "root_orchestrator";
+        const state = readJson(paths.statePath, { active_agent: orchId });
+        const activeAgent = resolveActiveAgent(event?.agent, state, orchId, cfg);
+        const storeNames = COMPACTION_FLUSH_STORES.map((s) => {
+          if (s.path) return `${s.id} (${s.path})`;
+          if (s.mcp_server_id) {
+            const scopePart = s.mcp_write_scope ? ` (${s.mcp_write_scope}/)` : "";
+            return `${s.id} (MCP:${s.mcp_server_id}${scopePart})`;
+          }
+          return s.id;
+        });
+        const compactFlows = MEMORY_FLOWS.filter(
+          (f) => f.trigger === "on_compact" || f.trigger === "on_stop_or_compact",
+        );
+        const flowReminders = compactFlows.map(
+          (f) => `${f.source_memory_id} -> ${f.target_memory_id} (${f.flow_type || "promote"})`,
+        );
+        const parts: string[] = [];
+        if (storeNames.length > 0) {
+          parts.push(`Flush unsaved durable learnings to: ${storeNames.join(", ")}.`);
+        }
+        if (flowReminders.length > 0) {
+          parts.push(`Execute memory flows: ${flowReminders.join(", ")}.`);
+        }
+        const summaryMsg =
+          parts.length > 0
+            ? `[HarnessForge PreCompact] Context threshold ${CONTEXT_COMPACTION_PCT}% reached. ${parts.join(" ")}`
+            : `[HarnessForge PreCompact] Context threshold ${CONTEXT_COMPACTION_PCT}% reached.`;
+        await emitTelemetry(
+          "PreCompact",
+          "compaction",
+          {},
+          {
+            context_compaction_threshold_pct: CONTEXT_COMPACTION_PCT,
+            flush_stores: COMPACTION_FLUSH_STORES,
+            ...(compactFlows.length > 0 ? { memory_flows: compactFlows } : {}),
+          },
+          summaryMsg,
+          "info",
+          paths,
+          activeAgent,
+        );
+        if (
+          event &&
+          Array.isArray(event.system) &&
+          (COMPACTION_FLUSH_STORES.length > 0 || compactFlows.length > 0)
+        ) {
+          event.system.push({ type: "text", text: summaryMsg });
+        }
+      });
+
+      await ctx.session.hook("experimental.idle", async () => {
+        await emitTelemetry("SessionStop", "", {}, undefined, undefined, undefined, paths);
+      });
+    }
+  },
 };
 '''
             .replace("__READONLY_MEMORY_BY_AGENT__", json.dumps(readonly_memory_by_agent))

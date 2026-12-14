@@ -717,14 +717,15 @@ memory_flows:
           "Box 1 — Target Project Workspace Folder: Any local folder where generated files and deliverables live.",
           "Box 2 — External Reference Documentation Folder (Optional): Links customer specs or workshops so agents get read access without copying files into your repo.",
           "Box 3 — Evaluation Benchmark Task: Selects the automated verifier checklist used when clicking '2. Evaluate Project'.",
+          "Preserve Existing Memory Toggle (preserve_existing_memory): Checked by default to retain persistent workspace memory across re-deploys (while refreshing session-only files); uncheck to purge .harness-eval/memory/ and configured file stores and re-seed defaults (external MCP stores like memory-kg are untouched), with preserved/purged file lists shown in the Deployment Receipt.",
           "Models Sub-Tab: Map simple role tiers (default, reasoning, coding, fast) or register Enterprise OpenAI-compatible gateways for OpenCode.",
         ],
         technicalSummary:
-          "CompilationResult generates harness-specific file trees plus .harness-eval/ scripts; '1. Deploy & Link Docs' runs discover_and_inject_external_docs manifests, and '2. Evaluate Project' invokes POST /api/runs/evaluate-directory.",
+          "CompilationResult generates harness-specific file trees plus .harness-eval/ scripts; '1. Deploy & Link Docs' calls deploy_compiled_files(..., preserve_existing_memory) returning {files_written, preserved_memory_files, purged_memory_files} plus discover_and_inject_external_docs manifests, and '2. Evaluate Project' invokes POST /api/runs/evaluate-directory.",
         technicalBullets: [
           "Claude Code targets: CLAUDE.md, .claude/agents/*.md, .claude/skills/*/SKILL.md, .claude/commands/*.md, .claude/settings.local.json, .mcp.json.",
           "Antigravity (AGY) targets: GEMINI.md, .agents/plugins/<arch_id>/plugin.json, rules/AGENTS.md, rules/MEMORY.md, agents/*.md, skills/*/SKILL.md (incl. /commands), hooks.json, mcp_config.json, and .harness-eval/.",
-          "OpenCode targets: AGENTS.md, opencode.json, .opencode/agent/*.md, .opencode/skills/*/SKILL.md, .opencode/command/*.md, .opencode/plugin/harness_eval_telemetry.ts.",
+          "OpenCode targets: AGENTS.md, opencode.json, .opencode/agent/*.md, .opencode/skills/*/SKILL.md, .opencode/command/*.md, .opencode/plugin/harness_eval_telemetry.ts (OpenCode v2 export default { id, setup(ctx) } module).",
         ],
       },
       {
@@ -1113,7 +1114,7 @@ verifiers:
           "10. `upsert_blueprint_mcp_server(blueprint_id, mcp_id, scope, owner_agent_id, ...)` — Adds/updates an independent or embedded MCP server.",
           "11. `convert_blueprint_mcp_scope(blueprint_id, mcp_id, target_scope, agent_id, keep_shared_copy)` — Converts MCPs between embedded and independent scopes.",
           "12. `remove_blueprint_mcp_server(blueprint_id, mcp_id, scope, agent_id, detach_only)` — Removes or detaches an MCP server.",
-          "13. `compile_and_deploy_system(blueprint_id, harness, target_workspace_dir, external_docs_dir, ..., skip_global_mcp_duplicates=True)` — Compiles & deploys native files + external docs manifests (reusing global Antigravity MCPs by default).",
+          "13. `compile_and_deploy_system(blueprint_id, harness, target_workspace_dir, external_docs_dir, ..., skip_global_mcp_duplicates=True, preserve_existing_memory=True)` — Compiles & deploys native files + external docs manifests (reusing global Antigravity MCPs and preserving persistent memory files by default).",
           "14. `import_blueprint_from_directory(directory_path, harness='auto', plugin_id='', blueprint_id='', name='', dry_run=False, overwrite=False, redact_secrets=True, link_skill_source_dirs=True)` — Reverse-compiles an existing project directory into a validated blueprint.",
           "15. `create_benchmark_task(task_id, name, description, prompt, verifiers_json, workspace_source, rubric_dimensions_json)` — Saves a new TaskSpec YAML.",
           "16. `run_benchmark_task(blueprint_id, task_id, harness, mode, custom_prompt_override)` — Runs a sandboxed benchmark execution.",
@@ -1138,7 +1139,7 @@ verifiers:
         technicalBullets: [
           "`harnessforge serve [--host 127.0.0.1] [--port 8765] [--reload]` — Start FastAPI backend server.",
           "`harnessforge list` — Print tables of available blueprints and benchmark tasks.",
-          "`harnessforge compile <arch_id> --harness <claude_code|antigravity|opencode> [--output <dir>]` — Preview or deploy compiled native files.",
+          "`harnessforge compile <arch_id> --harness <claude_code|antigravity|opencode> [--output <dir>] [--skip-global-mcp-duplicates/--include-global-mcp-duplicates] [--preserve-existing-memory/--no-preserve-existing-memory]` — Preview or deploy compiled native files.",
           "`harnessforge import-dir <directory> [--harness auto|antigravity|claude_code|opencode|generic] [--plugin <id>] [--id <slug>] [--name <title>] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` — Reverse-compile an existing directory into a blueprint YAML.",
           "`harnessforge run <arch_id> <task_id> --harness <...> [--mode simulated_benchmark|headless|interactive] [--advisor/--no-advisor]` — Execute & grade in sandbox.",
           "`harnessforge evaluate-dir <project_dir> [--task <task_id>]` — Score a deployed folder and generate AI Advisor diagnoses.",

@@ -167,17 +167,23 @@ export const api = {
     targetDirectory: string,
     taskId?: string,
     docsDirectory?: string,
-    skipGlobalMcpDuplicates = true
+    skipGlobalMcpDuplicates = true,
+    preserveExistingMemory = true
   ) =>
     request<{
       exported: boolean;
       run_id: string;
+      architecture_id?: string;
+      harness?: HarnessType;
       target_directory: string;
       docs_directory?: string | null;
       discovered_docs: string[];
       installed_agents: string[];
       installed_commands: string[];
+      preserve_existing_memory?: boolean;
       files_written: string[];
+      preserved_memory_files?: string[];
+      purged_memory_files?: string[];
       launch_command: string;
       skipped_global_mcps?: string[];
       notes?: string[];
@@ -189,6 +195,7 @@ export const api = {
         docs_directory: docsDirectory || null,
         task_id: taskId || null,
         skip_global_mcp_duplicates: skipGlobalMcpDuplicates,
+        preserve_existing_memory: preserveExistingMemory,
       }),
     }),
   evaluateDeployedDirectory: (payload: {

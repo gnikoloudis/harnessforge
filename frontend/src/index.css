@@ -15,3 +15,11 @@ body {
   color: #e2e8f0 !important;
   border-bottom: 1px solid #334155 !important;
 }
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

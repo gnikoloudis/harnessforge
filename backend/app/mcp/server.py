@@ -3016,6 +3016,7 @@ def compile_and_deploy_system(
     blueprint_yaml: str = "",
     blueprint_spec: Optional[Union[Dict[str, Any], str]] = None,
     skip_global_mcp_duplicates: bool = True,
+    preserve_existing_memory: bool = True,
 ) -> str:
     """Compile an agent architecture and deploy native files directly to a target workspace.
 
@@ -3031,6 +3032,7 @@ def compile_and_deploy_system(
         blueprint_yaml: Optional inline YAML string of the AgentArchitecture blueprint.
         blueprint_spec: Optional inline structured AgentArchitecture dict or JSON string.
         skip_global_mcp_duplicates: For Antigravity, omit MCP servers already present in ~/.gemini/config from plugin mcp_config.json (default True).
+        preserve_existing_memory: Preserve existing persistent memory files when deploying (default True; pass False to purge `.harness-eval/memory/` and file stores before re-seeding).
 
     Returns:
         JSON string listing all generated files, target harness, discovered docs, and deployment status.
@@ -3123,7 +3125,11 @@ def compile_and_deploy_system(
         else []
     )
 
-    deploy_compiled_files(compilation, out_dir)
+    deploy_summary = deploy_compiled_files(
+        compilation,
+        out_dir,
+        preserve_existing_memory=preserve_existing_memory,
+    )
 
     return json.dumps(
         {
@@ -3133,8 +3139,12 @@ def compile_and_deploy_system(
             "target_workspace": str(out_dir.resolve()),
             "external_docs_dir": str(docs_path) if docs_path is not None else None,
             "discovered_docs": discovered_docs,
+            "preserve_existing_memory": preserve_existing_memory,
             "files_count": len(compilation.files),
             "deployed_files": [f.relative_path for f in compilation.files],
+            "files_written": deploy_summary["files_written"],
+            "preserved_memory_files": deploy_summary["preserved_memory_files"],
+            "purged_memory_files": deploy_summary["purged_memory_files"],
             "skipped_global_mcps": compilation.skipped_global_mcps,
             "compilation_notes": compilation.notes,
             **_summarize_blueprint_mcps(blueprint),

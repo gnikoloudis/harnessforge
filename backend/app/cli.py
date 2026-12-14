@@ -86,6 +86,11 @@ def cmd_compile(
         "--skip-global-mcp-duplicates/--include-global-mcp-duplicates",
         help="Reuse global Antigravity MCP servers instead of duplicating them in plugin mcp_config.json",
     ),
+    preserve_existing_memory: bool = typer.Option(
+        True,
+        "--preserve-existing-memory/--no-preserve-existing-memory",
+        help="Preserve existing persistent memory files when deploying to --output (pass --no-preserve-existing-memory to purge and re-seed).",
+    ),
 ) -> None:
     """Compile an architecture blueprint to native harness files (Claude Code, Antigravity, or OpenCode)."""
     found = get_blueprint(architecture_id)
@@ -114,8 +119,22 @@ def cmd_compile(
     console.print(f"[bold]Headless CLI Preview:[/bold] `{res.cli_preview_command}`")
 
     if dest:
-        deploy_compiled_files(res, dest)
-        console.print(f"[bold green]Deployed {len(res.files)} files to {dest}[/bold green]")
+        summary = deploy_compiled_files(
+            res,
+            dest,
+            preserve_existing_memory=preserve_existing_memory,
+        )
+        console.print(f"[bold green]Deployed {len(summary['files_written'])} files to {dest}[/bold green]")
+        if summary["preserved_memory_files"]:
+            console.print(
+                f"[dim]Preserved {len(summary['preserved_memory_files'])} existing memory file(s): "
+                f"{', '.join(summary['preserved_memory_files'])}[/dim]"
+            )
+        if summary["purged_memory_files"]:
+            console.print(
+                f"[dim]Purged {len(summary['purged_memory_files'])} memory file(s) before re-seeding: "
+                f"{', '.join(summary['purged_memory_files'])}[/dim]"
+            )
 
 
 @app.command("import-dir")

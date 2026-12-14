@@ -176,6 +176,10 @@ Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to compl
   - **Field 0 — Architecture Blueprint to Deploy**: The active multi-agent blueprint being compiled and exported.
   - **Field 1 — Target Project Workspace Folder**: Any folder on your computer (e.g., `D:\Projects\my-app`) where HarnessForge writes the native agents, skills, commands, and hooks.
   - **Field 2 — External Reference Documentation Folder (Optional)**: A separate folder containing customer requirements, workshops, or specs that your agents need read access to without copying them into the code repo.
+  - **`Preserve existing memory` (`preserve_existing_memory`) Checkbox & Deployment Receipt**:
+    - Checked by default (`true`) so persistent file-backed memory stores keep accumulated project learnings across re-deployments (while session-only memory files are always refreshed).
+    - Uncheck it (shows an amber reset warning) to safely purge `.harness-eval/memory/` and configured workspace file memory stores before re-seeding fresh defaults; external MCP memory backends (such as `memory-kg` or Obsidian vaults) are never wiped.
+    - After clicking **`1. Deploy & Link Docs`** (or AI Advisor's **Apply Patch & Re-Deploy to Project**), the **Deployment Receipt** reports **`Memory Mode`**, **`Preserved Memory Files`**, and **`Purged Memory Files`**.
   - **Field 3 — Evaluation Benchmark Task *(Verifiers used when clicking "2. Evaluate Project")***:
     - **What it is**: The **grading checklist / automated verifier suite** that HarnessForge runs against your Target Project Workspace Folder when you click **`2. Evaluate Project`**.
     - **Why choosing the right option matters**: Every option in this dropdown defines its own **Layer 1 Deterministic Verifiers** (which account for **45%** of your total Composite Score). Always match the selected option to the work your agents actually performed in that folder.
@@ -372,7 +376,7 @@ Everything you can do in the Web Studio can also be automated from PowerShell us
 | **Preview compiled files for Claude Code** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness claude_code` |
 | **Preview compiled files for Antigravity (skipping global MCP duplicates by default)** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness antigravity` *(or pass `--include-global-mcp-duplicates` to include all MCPs)* |
 | **Preview compiled files for OpenCode** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness opencode` |
-| **Deploy an architecture into a project folder** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness claude_code --output "D:\MyProject"` |
+| **Deploy an architecture into a project folder** | `.\.venv\Scripts\harnessforge.exe compile planner-coder-verifier --harness claude_code --output "D:\MyProject"` *(preserves persistent memory by default via `--preserve-existing-memory`; pass `--no-preserve-existing-memory` to purge and re-seed)* |
 | **Import / reverse-compile a directory into a blueprint** | `.\.venv\Scripts\harnessforge.exe import-dir "D:\MyProject" --harness auto --dry-run` |
 | **Run a benchmark & AI Advisor from terminal** | `.\.venv\Scripts\harnessforge.exe run planner-coder-verifier bugfix-auth-token --harness claude_code` |
 | **Evaluate a deployed project directory** | `.\.venv\Scripts\harnessforge.exe evaluate-dir "D:\MyProject" --task tba-focusflow-todo-app` |
@@ -518,7 +522,7 @@ Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\ha
 | **MCP Scope** | `remove_blueprint_mcp_server` | Removes or detaches (`detach_only=True`) an independent or embedded MCP server from a blueprint. |
 | **Memory** | `upsert_blueprint_memory` | Creates or updates a `shared` or `private` memory store (`file`, `native`, or single-box inline `mcp` via `mcp_server_json` + optional `mcp_write_scope`; `semantic`/`episodic`/`working`/`procedural`) with least-privilege `agent_bindings_json` (`read` / `read_write`) and `/recall` + `/remember` auto-skills. |
 | **Memory** | `remove_blueprint_memory` | Removes a `shared` or `private` memory store (pruning orphaned `memory_flows`) or detaches an agent `memory_access` binding (`detach_only=True`). |
-| **Deploy** | `compile_and_deploy_system` | Compiles a persisted `blueprint_id` or inline YAML/spec for `claude_code`, `antigravity`, or `opencode`, deploys to `target_workspace_dir`, optionally links `external_docs_dir`, and supports `skip_global_mcp_duplicates=True` (default) for Antigravity. |
+| **Deploy** | `compile_and_deploy_system` | Compiles a persisted `blueprint_id` or inline YAML/spec for `claude_code`, `antigravity`, or `opencode`, deploys to `target_workspace_dir`, optionally links `external_docs_dir`, and supports `skip_global_mcp_duplicates=True` (default) for Antigravity and `preserve_existing_memory=True` (default; pass `False` to purge workspace memory and re-seed). |
 | **Benchmark** | `create_benchmark_task` | Creates and saves a new `TaskSpec` YAML (`task_id`, `verifiers_json`, `workspace_source`, `rubric_dimensions_json`). |
 | **Benchmark** | `run_benchmark_task` | Executes a benchmark task (`simulated_benchmark`, `headless`, or `interactive`) in an isolated sandbox. |
 | **Evaluate** | `evaluate_workspace_deliverables` | Evaluates a deployed workspace folder against a task's verifiers (or auto-synthesized checks) and returns the 4-layer scorecard. |

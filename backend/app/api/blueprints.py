@@ -424,7 +424,7 @@ def api_export_to_directory(architecture_id: str, req: ExportToDirectoryRequest)
         else []
     )
 
-    deploy_compiled_files(
+    deploy_summary = deploy_compiled_files(
         compilation,
         target_path,
         preserve_existing_memory=req.preserve_existing_memory,
@@ -477,7 +477,10 @@ def api_export_to_directory(architecture_id: str, req: ExportToDirectoryRequest)
         "discovered_docs": discovered_docs,
         "installed_agents": [bp.orchestrator.id, *[sa.id for sa in bp.subagents]],
         "installed_commands": installed_commands,
-        "files_written": [f.relative_path for f in compilation.files],
+        "preserve_existing_memory": req.preserve_existing_memory,
+        "files_written": deploy_summary["files_written"],
+        "preserved_memory_files": deploy_summary["preserved_memory_files"],
+        "purged_memory_files": deploy_summary["purged_memory_files"],
         "launch_command": compilation.interactive_launch_command,
         "skipped_global_mcps": compilation.skipped_global_mcps,
         "notes": compilation.notes,

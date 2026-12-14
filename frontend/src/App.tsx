@@ -4,16 +4,12 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
-  BookOpen,
   Bot,
   CheckCircle2,
   Code2,
-  Cpu,
   Database,
-  FileCode2,
   FolderInput,
   FolderOutput,
-  GitCompare,
   HelpCircle,
   Layers,
   Loader2,
@@ -34,6 +30,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "./api";
+import { AppHeader, type ActiveTab } from "./components/AppHeader";
 import {
   ArchitectureCanvas,
   makeCanvasNodeKey,
@@ -119,13 +116,25 @@ import type {
   VerificationCheckType,
 } from "./types";
 
-type ActiveTab = "studio" | "tasks" | "runner" | "evaluation" | "compare" | "advisor";
-
 const HARNESS_LABELS: Record<HarnessType, { name: string; badge: string }> = {
   claude_code: { name: "Claude Code", badge: "CLAUDE.md + .claude/agents" },
   antigravity: { name: "Antigravity (AGY)", badge: ".agent/rules + .agent/agents" },
   opencode: { name: "OpenCode", badge: "AGENTS.md + opencode.json" },
 };
+
+function formatMemoryDeploySuffix(res: {
+  preserved_memory_files?: string[];
+  purged_memory_files?: string[];
+}): string {
+  const details: string[] = [];
+  if ((res.preserved_memory_files?.length ?? 0) > 0) {
+    details.push(`preserved ${res.preserved_memory_files!.length} memory file(s)`);
+  }
+  if ((res.purged_memory_files?.length ?? 0) > 0) {
+    details.push(`purged ${res.purged_memory_files!.length} memory file(s)`);
+  }
+  return details.length > 0 ? ` (${details.join(", ")})` : "";
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
@@ -352,13 +361,20 @@ export default function App() {
   const [selectedCompiledFilePath, setSelectedCompiledFilePath] = useState<string>("");
   const [exportDir, setExportDir] = useState<string>("");
   const [externalDocsDir, setExternalDocsDir] = useState<string>("");
+  const [preserveExistingMemory, setPreserveExistingMemory] = useState<boolean>(true);
   const [deploymentReceipt, setDeploymentReceipt] = useState<{
     run_id: string;
+    architecture_id?: string;
+    harness?: HarnessType;
     target_directory: string;
     docs_directory?: string | null;
     discovered_docs: string[];
     installed_agents: string[];
     installed_commands: string[];
+    preserve_existing_memory?: boolean;
+    files_written?: string[];
+    preserved_memory_files?: string[];
+    purged_memory_files?: string[];
     skipped_global_mcps?: string[];
     notes?: string[];
   } | null>(null);
@@ -2109,139 +2125,26 @@ export default function App() {
   return (
     <div className="min-h-screen h-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
       {/* Top Navigation Bar */}
-      <header className="h-14 border-b border-slate-800 bg-slate-900/90 px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-md shadow-indigo-500/20">
-            <Cpu className="w-5 h-5 text-white" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-base tracking-tight text-white">HarnessForge</span>
-              <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                Multi-Harness Studio
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-400">
-              Design, Deploy & Benchmark Agentic Architectures for Claude Code, Antigravity & OpenCode
-            </p>
-          </div>
-        </div>
-
-        {/* Navigation Tabs */}
-        <nav className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-          {[
-            { id: "studio", label: "1. Architecture Studio", icon: Layers },
-            { id: "tasks", label: "2. Benchmark Tasks", icon: FileCode2 },
-            { id: "runner", label: "3. Execute & Trace", icon: Play },
-            { id: "evaluation", label: "4. Evaluation Scorecard", icon: BarChart3 },
-            { id: "compare", label: "5. A/B Matrix", icon: GitCompare },
-            { id: "advisor", label: "6. AI Advisor (v2 Diff)", icon: Wand2 },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => {
-                  setActiveTab(tab.id as ActiveTab);
-                  if (tab.id === "compare") handleRunComparison();
-                  if (tab.id === "advisor" && activeRun) handleLoadAdvisor(false);
-                }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${active
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-900"
-                  }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Quick Run Toolbar */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1">
-            <select
-              value={runHarness}
-              disabled={Boolean(appConfig?.harness_locked)}
-              onChange={(e) => handleSelectTargetHarness(e.target.value as HarnessType)}
-              title={
-                appConfig?.harness_locked
-                  ? `Target harness is locked to ${HARNESS_LABELS[runHarness].name}. Click the lock button to unlock.`
-                  : "Select session target harness"
-              }
-              className={`bg-slate-950 border rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
-                appConfig?.harness_locked
-                  ? "border-amber-500/70 text-amber-300 opacity-90 cursor-not-allowed"
-                  : "border-indigo-500/70 text-cyan-300"
-              }`}
-            >
-              <option value="claude_code">Target: Claude Code</option>
-              <option value="antigravity">Target: Antigravity (AGY)</option>
-              <option value="opencode">Target: OpenCode</option>
-            </select>
-            <button
-              onClick={handleToggleHarnessLock}
-              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                appConfig?.harness_locked
-                  ? "bg-amber-950/80 border-amber-600/70 text-amber-300 hover:bg-amber-900/70"
-                  : "bg-slate-950 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500"
-              }`}
-              title={
-                appConfig?.harness_locked
-                  ? `Harness LOCKED to ${HARNESS_LABELS[runHarness].name} — click to unlock`
-                  : "Lock target harness so it cannot change accidentally"
-              }
-            >
-              {appConfig?.harness_locked ? (
-                <Lock className="w-3.5 h-3.5" />
-              ) : (
-                <Unlock className="w-3.5 h-3.5" />
-              )}
-            </button>
-            <button
-              onClick={openAppSettingsModal}
-              className="p-1.5 rounded-lg bg-slate-950 border border-slate-700 hover:border-indigo-500 text-slate-300 hover:text-white transition-colors cursor-pointer"
-              title="Application Configuration (Target Harness Lock & Per-Provider Token Pricing)"
-            >
-              <Settings className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => openUserGuide()}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 hover:border-cyan-500/70 text-cyan-300 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
-            title="Open Interactive User Guide (Shortcut: ?)"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>? Guide</span>
-          </button>
-          <button
-            onClick={handleStartRun}
-            disabled={isRunBlocking || !selectedBlueprint || !selectedTask}
-            title={
-              isRunBlocking
-                ? `Blocked: run ${runningRun?.id || ""} is currently in progress`
-                : "Run pre-flight checks, deploy to sandbox, and evaluate"
-            }
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs shadow-sm cursor-pointer"
-          >
-            {isRunBlocking ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Play className="w-3.5 h-3.5 fill-current" />
-            )}
-            {isLaunchingRun
-              ? "Running Pre-Flight..."
-              : runningRun
-                ? runningRun.status === "evaluating"
-                  ? "Evaluating..."
-                  : "Evaluation Running..."
-                : "Deploy & Evaluate"}
-          </button>
-        </div>
-      </header>
+      <AppHeader
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          if (tab === "compare") handleRunComparison();
+          if (tab === "advisor" && activeRun) handleLoadAdvisor(false);
+        }}
+        runHarness={runHarness}
+        isHarnessLocked={Boolean(appConfig?.harness_locked)}
+        harnessLabels={HARNESS_LABELS}
+        onSelectTargetHarness={handleSelectTargetHarness}
+        onToggleHarnessLock={handleToggleHarnessLock}
+        onOpenAppSettings={openAppSettingsModal}
+        onOpenUserGuide={() => openUserGuide()}
+        onStartRun={handleStartRun}
+        isRunBlocking={isRunBlocking}
+        isLaunchingRun={isLaunchingRun}
+        runningRun={runningRun}
+        canStartRun={Boolean(selectedBlueprint && selectedTask)}
+      />
 
       {/* Notification Banner */}
       {statusBanner && (
@@ -2695,9 +2598,11 @@ export default function App() {
 
             {/* Center: Interactive React Flow Canvas */}
             <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
-              <div className="h-11 border-b border-slate-800 bg-slate-900/50 px-4 flex items-center justify-between text-xs gap-4">
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  <span className="text-[11px] text-slate-400 shrink-0">Blueprint Name:</span>
+              <div className="h-11 border-b border-slate-800 bg-slate-900/50 px-3 flex items-center justify-between text-xs gap-3 min-w-0 overflow-x-auto no-scrollbar shrink-0">
+                <div className="flex items-center gap-2 min-w-0 shrink-0">
+                  <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                    Blueprint Name:
+                  </span>
                   <input
                     value={selectedBlueprint.metadata.name}
                     onChange={(e) =>
@@ -2709,7 +2614,7 @@ export default function App() {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") handleSaveBlueprint(false);
                     }}
-                    className="bg-slate-950/90 border border-slate-700 hover:border-indigo-500/70 focus:border-indigo-500 rounded-lg px-2.5 py-1 text-xs font-semibold text-white w-80 max-w-full focus:outline-none"
+                    className="bg-slate-950/90 border border-slate-700 hover:border-indigo-500/70 focus:border-indigo-500 rounded-lg px-2.5 py-1 text-xs font-semibold text-white w-44 xl:w-64 min-w-[110px] focus:outline-none"
                     title="Click to edit Architecture Blueprint Name (press Enter or click Save Blueprint)"
                   />
                   <input
@@ -2720,18 +2625,19 @@ export default function App() {
                         metadata: { ...selectedBlueprint.metadata, version: e.target.value },
                       })
                     }
-                    className="bg-slate-950/90 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono text-indigo-300 w-16 text-center focus:outline-none"
+                    className="bg-slate-950/90 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono text-indigo-300 w-16 text-center focus:outline-none shrink-0"
                     title="Blueprint semantic version"
                   />
                   <button
+                    type="button"
                     onClick={() => openSaveBlueprintModal(false)}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
                     title="Confirm blueprint name or save as a new copy"
                   >
-                    <Save className="w-3 h-3" /> Save
+                    <Save className="w-3 h-3 shrink-0" /> Save
                   </button>
                   <span
-                    className={`text-[10px] font-mono px-2 py-0.5 rounded shrink-0 ${
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded whitespace-nowrap shrink-0 ${
                       saveStatus === "saved"
                         ? "bg-emerald-950/70 text-emerald-300 border border-emerald-800/60"
                         : saveStatus === "saving"
@@ -2742,13 +2648,31 @@ export default function App() {
                     {saveStatus === "saved" ? "Auto-Saved ✓" : saveStatus === "saving" ? "Saving..." : "Unsaved"}
                   </span>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-slate-400 shrink-0">
-                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-indigo-500" /> Orchestrator
-                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-cyan-500 ml-2" /> Subagent
-                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 ml-2" /> Skill
-                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-amber-500 ml-2" /> Hook
-                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-purple-500 ml-2" /> MCP
-                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 ml-2" /> Memory
+                <div className="flex items-center gap-2.5 text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-indigo-500 shrink-0" />
+                    Orchestrator
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-cyan-500 shrink-0" />
+                    Subagent
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                    Skill
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                    Hook
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-purple-500 shrink-0" />
+                    MCP
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
+                    Memory
+                  </span>
                 </div>
               </div>
               <div className="flex-1 min-w-0 min-h-0">
@@ -5434,6 +5358,34 @@ export default function App() {
                             ))}
                           </select>
                         </div>
+                        <div
+                          className={`p-2 rounded-lg border space-y-1 ${
+                            preserveExistingMemory
+                              ? "bg-slate-950/80 border-slate-800"
+                              : "bg-amber-950/35 border-amber-600/60"
+                          }`}
+                        >
+                          <label className="flex items-start gap-2 text-[11px] text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={preserveExistingMemory}
+                              onChange={(e) => setPreserveExistingMemory(e.target.checked)}
+                              className="mt-0.5 rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                            />
+                            <span>
+                              <span className="font-semibold">Preserve existing memory</span>{" "}
+                              <code className="text-[10px] text-slate-400">(preserve_existing_memory)</code>
+                            </span>
+                          </label>
+                          <div className="text-[10px] text-slate-400 pl-5">
+                            Keep existing persistent file-backed memory stores across redeploy; session-only memory stores are always refreshed.
+                          </div>
+                          {!preserveExistingMemory && (
+                            <div className="text-[10px] text-amber-300 pl-5">
+                              Reset warning: Deploying unchecked erases <code className="text-amber-200">.harness-eval/memory/</code> and tracked/untracked blueprint file stores before re-seeding defaults. External MCP stores (e.g. <code className="text-amber-200">memory-kg</code>) are not wiped.
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -5447,13 +5399,14 @@ export default function App() {
                                 targetPath,
                                 selectedTask?.id,
                                 externalDocsDir.trim(),
-                                skipGlobalMcpDuplicates
+                                skipGlobalMcpDuplicates,
+                                preserveExistingMemory
                               );
                               setExportDir(res.target_directory);
                               setDeploymentReceipt(res);
                               setRuns(await api.listRuns());
                               notify(
-                                `Deployed ${res.files_written.length} ${HARNESS_LABELS[previewHarness].name} files to ${res.target_directory} with read access to ${res.discovered_docs.length} external docs!`
+                                `Deployed ${res.files_written.length} ${HARNESS_LABELS[previewHarness].name} files to ${res.target_directory} with read access to ${res.discovered_docs.length} external docs${formatMemoryDeploySuffix(res)}!`
                               );
                             } catch (err: unknown) {
                               notify(err instanceof Error ? err.message : "Export failed", "err");
@@ -5495,10 +5448,12 @@ export default function App() {
                         </button>
                       </div>
 
-                      {deploymentReceipt && (
+                      {deploymentReceipt && (() => {
+                        const receiptHarness = deploymentReceipt.harness || previewHarness;
+                        return (
                         <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-700/50 space-y-1.5 text-[11px]">
                           <div className="font-bold text-emerald-300 flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Deployment &amp; External Docs Verified ({HARNESS_LABELS[previewHarness].name})
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Deployment &amp; External Docs Verified ({HARNESS_LABELS[receiptHarness].name})
                           </div>
                           <div className="text-slate-300">
                             <strong>Agents Installed ({deploymentReceipt.installed_agents.length}):</strong>{" "}
@@ -5507,7 +5462,7 @@ export default function App() {
                             </span>
                           </div>
                           <div className="text-slate-300">
-                            <strong>{previewHarness === "antigravity" ? "Skills Installed:" : "Commands Installed:"}</strong>{" "}
+                            <strong>{receiptHarness === "antigravity" ? "Skills Installed:" : "Commands Installed:"}</strong>{" "}
                             <span className="font-mono text-indigo-300">
                               {deploymentReceipt.installed_commands.join(", ")}
                             </span>
@@ -5518,6 +5473,30 @@ export default function App() {
                               {deploymentReceipt.docs_directory || externalDocsDir || "None"}
                             </span>
                           </div>
+                          <div className="text-slate-300">
+                            <strong>Memory Mode:</strong>{" "}
+                            <span className={deploymentReceipt.preserve_existing_memory === false ? "text-amber-300 font-semibold" : "text-emerald-300"}>
+                              {deploymentReceipt.preserve_existing_memory === false
+                                ? "Purged & Re-seeded (preserve_existing_memory=false)"
+                                : "Preserve Persistent Memory (preserve_existing_memory=true)"}
+                            </span>
+                          </div>
+                          {(deploymentReceipt.preserved_memory_files || []).length > 0 && (
+                            <div className="text-slate-300">
+                              <strong>Preserved Memory Files ({deploymentReceipt.preserved_memory_files!.length}):</strong>{" "}
+                              <span className="font-mono text-emerald-300">
+                                {deploymentReceipt.preserved_memory_files!.join(", ")}
+                              </span>
+                            </div>
+                          )}
+                          {(deploymentReceipt.purged_memory_files || []).length > 0 && (
+                            <div className="text-slate-300">
+                              <strong>Purged Memory Files ({deploymentReceipt.purged_memory_files!.length}):</strong>{" "}
+                              <span className="font-mono text-amber-300">
+                                {deploymentReceipt.purged_memory_files!.join(", ")}
+                              </span>
+                            </div>
+                          )}
                           {(deploymentReceipt.skipped_global_mcps || []).length > 0 && (
                             <div className="text-slate-300">
                               <strong>
@@ -5548,14 +5527,14 @@ export default function App() {
                                 ) || installedList[1];
                               const fmtAction = (rawCmd: string) => {
                                 const slug = rawCmd.replace(/^\/+/, "");
-                                return previewHarness === "antigravity"
+                                return receiptHarness === "antigravity"
                                   ? `"Run the ${slug} skill"`
                                   : rawCmd;
                               };
                               const targetDirText =
                                 exportDir.trim() || deploymentReceipt.target_directory;
 
-                              return previewHarness === "antigravity" ? (
+                              return receiptHarness === "antigravity" ? (
                                 <>
                                   Next: Open <code className="text-cyan-300">Antigravity (agy)</code> in{" "}
                                   <code className="text-slate-200">{targetDirText}</code>
@@ -5577,7 +5556,7 @@ export default function App() {
                                   )}
                                   .
                                 </>
-                              ) : previewHarness === "opencode" ? (
+                              ) : receiptHarness === "opencode" ? (
                                 <>
                                   Next: Run <code className="text-cyan-300">opencode agent list</code>{" "}
                                   or open <code className="text-cyan-300">opencode</code> in{" "}
@@ -5626,7 +5605,8 @@ export default function App() {
                             })()}
                           </div>
                         </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
@@ -7536,13 +7516,17 @@ export default function App() {
                             activeRun.harness,
                             targetFolder,
                             activeRun.task_id,
-                            undefined,
-                            activeRun.harness === "antigravity" ? skipGlobalMcpDuplicates : true
+                            externalDocsDir.trim() || undefined,
+                            activeRun.harness === "antigravity" ? skipGlobalMcpDuplicates : true,
+                            preserveExistingMemory
                           );
+                          setExportDir(exp.target_directory);
+                          setDeploymentReceipt(exp);
+                          setRuns(await api.listRuns());
                           setBlueprints(await api.listBlueprints());
                           await handleSelectBlueprint(applied.metadata.id);
                           notify(
-                            `Applied v${applied.metadata.version} patch AND re-deployed ${exp.files_written.length} updated ${activeRun.harness} files to ${exp.target_directory}!`
+                            `Applied v${applied.metadata.version} patch AND re-deployed ${exp.files_written.length} updated ${activeRun.harness} files to ${exp.target_directory}${formatMemoryDeploySuffix(exp)}!`
                           );
                         } catch (err: unknown) {
                           notify(err instanceof Error ? err.message : "Failed to re-deploy patch", "err");
