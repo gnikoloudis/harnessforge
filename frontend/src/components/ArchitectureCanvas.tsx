@@ -46,6 +46,7 @@ import type {
   MemoryLifetime,
   NativeMemoryScope,
 } from "../types";
+import { canonicalModelHarness } from "../types";
 import {
   DEFAULT_BUILTIN_COMMANDS,
   getAgentAssignedCommands,
@@ -142,6 +143,7 @@ interface CustomNodeData extends Record<string, unknown> {
   memoryMcpServerId?: string | null;
   memoryMcpWriteScope?: string | null;
   onSelectAgentMcp?: (agentCanvasKey: string, mcpId: string) => void;
+  skillBundleBadge?: string | null;
   canvasKey?: string;
   isActive?: boolean;
   isSelected?: boolean;
@@ -218,6 +220,7 @@ function areNodeDataEqual(a: CustomNodeData, b: CustomNodeData): boolean {
     (a.memoryMcpServerId || null) === (b.memoryMcpServerId || null) &&
     (a.memoryMcpWriteScope || null) === (b.memoryMcpWriteScope || null) &&
     a.canvasKey === b.canvasKey &&
+    (a.skillBundleBadge || null) === (b.skillBundleBadge || null) &&
     Boolean(a.isActive) === Boolean(b.isActive) &&
     Boolean(a.isSelected) === Boolean(b.isSelected) &&
     a.onSelectAgentMcp === b.onSelectAgentMcp &&
@@ -435,6 +438,14 @@ function ArchitectureNodeCard({ data }: { data: CustomNodeData }) {
       <div className="text-xs text-slate-300/90 line-clamp-2 mt-0.5 leading-relaxed">
         {data.subtitle}
       </div>
+
+      {data.nodeType === "skill" && data.skillBundleBadge && (
+        <div className="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center gap-1 flex-wrap text-[10px]">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-700/60 font-mono">
+            {data.skillBundleBadge}
+          </span>
+        </div>
+      )}
 
       {(data.nodeType === "orchestrator" || data.nodeType === "subagent") && (
         <>
@@ -699,10 +710,13 @@ export const ArchitectureCanvas: React.FC<Props> = ({
 
   const resolveNodeModel = useCallback(
     (tierOrId: string, overrides?: Record<string, string>) => {
-      if (overrides && overrides[targetHarness]?.trim()) {
-        return overrides[targetHarness].trim();
+      const modelHarness = canonicalModelHarness(targetHarness);
+      const overrideVal =
+        overrides?.[targetHarness]?.trim() || overrides?.[modelHarness]?.trim();
+      if (overrideVal) {
+        return overrideVal;
       }
-      const tierMap = harnessModels?.tier_map?.[targetHarness] || {};
+      const tierMap = harnessModels?.tier_map?.[modelHarness] || {};
       return tierMap[tierOrId] || tierOrId;
     },
     [targetHarness, harnessModels]
@@ -859,6 +873,30 @@ export const ArchitectureCanvas: React.FC<Props> = ({
     // 3. Skills
     blueprint.skills.forEach((sk, idx) => {
       const pos = getNodePosition("skill", sk.id, { x: 140 + idx * 280, y: 430 });
+      const bundleFiles = sk.files || [];
+      let skillBundleBadge: string | null = null;
+      if (bundleFiles.length > 0) {
+        let refs = 0;
+        let scripts = 0;
+        let assets = 0;
+        for (const bf of bundleFiles) {
+          const top = bf.path.split("/")[0]?.toLowerCase() || "";
+          if (top === "references") refs += 1;
+          else if (top === "scripts") scripts += 1;
+          else if (top === "assets" || top === "resources") assets += 1;
+        }
+        const parts: string[] = [];
+        if (refs > 0) parts.push(`${refs} ref${refs === 1 ? "" : "s"}`);
+        if (scripts > 0) parts.push(`${scripts} script${scripts === 1 ? "" : "s"}`);
+        if (assets > 0) parts.push(`${assets} asset${assets === 1 ? "" : "s"}`);
+        skillBundleBadge =
+          parts.length > 0 ? parts.join(" · ") : `${bundleFiles.length} file${bundleFiles.length === 1 ? "" : "s"}`;
+        if (sk.source_dir) {
+          skillBundleBadge += " · linked";
+        }
+      } else if (sk.source_dir) {
+        skillBundleBadge = "folder-linked";
+      }
       flowNodes.push({
         id: makeCanvasNodeKey("skill", sk.id),
         type: "architectureNode",
@@ -867,6 +905,7 @@ export const ArchitectureCanvas: React.FC<Props> = ({
           label: `${sk.name} (/${sk.id})`,
           nodeType: "skill",
           subtitle: sk.description,
+          skillBundleBadge,
           isActive: false,
           isSelected: isNodeSelected("skill", sk.id),
         },

@@ -131,10 +131,34 @@ TEMPLATE_VARIABLES: List[CommandTemplateVariable] = [
         example=" and plugin manifest in `.agents/plugins/demo/plugin.json`",
     ),
     CommandTemplateVariable(
+        token="{{mcp_config_note}}",
+        name="mcp_config_note",
+        description="Authoritative MCP config location note (for OpenCode, flags orphan root mcp.json as stale/conflicting)",
+        example=" (authoritative MCP config in `.mcp.json`)",
+    ),
+    CommandTemplateVariable(
         token="{{harness}}",
         name="harness",
-        description="Target compiler identifier (claude_code, opencode, or antigravity)",
+        description="Target compiler identifier (claude_code, opencode, opencode_v2, or antigravity)",
         example="claude_code",
+    ),
+    CommandTemplateVariable(
+        token="{{agents_dir}}",
+        name="agents_dir",
+        description="Compiled subagent directory for the target harness",
+        example=".claude/agents/",
+    ),
+    CommandTemplateVariable(
+        token="{{commands_dir}}",
+        name="commands_dir",
+        description="Compiled slash-command directory for the target harness",
+        example=".claude/commands/",
+    ),
+    CommandTemplateVariable(
+        token="{{plugins_dir}}",
+        name="plugins_dir",
+        description="Compiled plugins or hooks directory for the target harness",
+        example=".claude/",
     ),
     CommandTemplateVariable(
         token="$ARGUMENTS",
@@ -154,17 +178,27 @@ BUILTIN_COMMANDS: List[BuiltinCommandSpec] = [
         ),
         prompt=(
             "Perform a read-only harness health verification for **{{architecture_name}}** "
-            "(`{{architecture_id}}`) compiled for `{{harness}}`:\n\n"
+            "(`{{architecture_id}}`) compiled for `{{harness}}`, separating **Configuration Integrity** "
+            "from **Workspace Environment Preconditions**:\n\n"
+            "### Configuration Integrity\n"
             "1. Inspect `{{config_file}}`{{plugin_manifest_note}} and verify that all configuration "
-            "files under `{{plugin_prefix}}/` exist cleanly and match the declared architecture.\n"
+            "files under `{{plugin_prefix}}/` (agents in `{{agents_dir}}`, commands in `{{commands_dir}}`, "
+            "plugins/hooks in `{{plugins_dir}}`) exist cleanly and match the declared architecture.\n"
             "2. Confirm that orchestrator {{orchestrator}} and all configured subagents "
             "({{subagents}}) have valid role instructions, tool permissions, and model bindings.\n"
             "3. Confirm that effective skills ({{skills}}) and enabled commands ({{commands}}) "
             "are present on disk without malformed frontmatter.\n"
-            "4. Check that runtime hooks and MCP configuration validate cleanly without executing "
-            "destructive actions or mutating source files.\n"
-            "5. Print a concise PASS/FAIL checklist table covering every check and list any "
-            "remediation steps.\n\n"
+            "4. Check that runtime hooks and MCP configuration validate cleanly{{mcp_config_note}} without executing "
+            "destructive actions or mutating source files.\n\n"
+            "### Workspace Environment Preconditions\n"
+            "5. Separately verify workspace execution preconditions (do NOT fail configuration integrity checks "
+            "on an empty/non-git workspace; report missing preconditions explicitly as `WARN`):\n"
+            "   - Git readiness: run `git rev-parse --is-inside-work-tree` before assuming `git diff`/`git status` are available.\n"
+            "   - Test collection readiness: run `pytest --collect-only` (or `python -m pytest --collect-only`) if Python tests are expected, "
+            "and explicitly report exit code `5` (no tests collected) as a `WARN` precondition gap.\n\n"
+            "### Summary\n"
+            "6. Print concise PASS/FAIL/WARN checklist tables separating **Configuration Integrity** from "
+            "**Workspace Environment Preconditions**, along with any remediation steps.\n\n"
             "Optional focus scope: $ARGUMENTS"
         ),
         default_agent=None,
@@ -179,7 +213,8 @@ BUILTIN_COMMANDS: List[BuiltinCommandSpec] = [
             "Conduct a structured diagnostic evaluation of this workspace for "
             "**{{architecture_name}}** (`{{architecture_id}}`) under `{{harness}}`.\n\n"
             "Reference configuration in `{{config_file}}`{{plugin_manifest_note}} (assets under "
-            "`{{plugin_prefix}}/`), orchestrator {{orchestrator}}, subagents {{subagents}}, "
+            "`{{plugin_prefix}}/`: agents in `{{agents_dir}}`, commands in `{{commands_dir}}`, "
+            "plugins in `{{plugins_dir}}`), orchestrator {{orchestrator}}, subagents {{subagents}}, "
             "skills {{skills}}, and commands {{commands}}.\n\n"
             "Inspect repository layout, active rules/hooks, test readiness, and open risks, then "
             "summarize prioritized findings and recommended next actions cleanly without modifying "
@@ -409,21 +444,47 @@ def render_command_template(
         "claude_code": "CLAUDE.md",
         "antigravity": "GEMINI.md",
         "opencode": "AGENTS.md",
+        "opencode_v2": "AGENTS.md",
     }
     config_file = config_file_map.get(harness_norm, "AGENTS.md")
 
     if harness_norm == "antigravity":
         plugin_prefix = f".agents/plugins/{arch_id}"
         plugin_manifest_note = f" and plugin manifest in `{plugin_prefix}/plugin.json`"
+        mcp_config_note = f" (authoritative plugin MCP config in `{plugin_prefix}/mcp_config.json`)"
+        agents_dir = f"{plugin_prefix}/agents/"
+        commands_dir = f"{plugin_prefix}/skills/"
+        plugins_dir = f"{plugin_prefix}/"
+    elif harness_norm == "opencode_v2":
+        plugin_prefix = ".opencode"
+        plugin_manifest_note = ""
+        mcp_config_note = (
+            " (for OpenCode, `opencode.json` is the sole authoritative MCP configuration — "
+            "flag any orphan root `mcp.json` as stale/conflicting)"
+        )
+        agents_dir = ".opencode/agents/"
+        commands_dir = ".opencode/commands/"
+        plugins_dir = ".opencode/plugins/"
     elif harness_norm == "opencode":
         plugin_prefix = ".opencode"
         plugin_manifest_note = ""
+        mcp_config_note = (
+            " (for OpenCode, `opencode.json` is the sole authoritative MCP configuration — "
+            "flag any orphan root `mcp.json` as stale/conflicting)"
+        )
+        agents_dir = ".opencode/agent/"
+        commands_dir = ".opencode/command/"
+        plugins_dir = ".opencode/plugin/"
     else:
         plugin_prefix = ".claude"
         plugin_manifest_note = ""
+        mcp_config_note = " (authoritative MCP config in `.mcp.json`)"
+        agents_dir = ".claude/agents/"
+        commands_dir = ".claude/commands/"
+        plugins_dir = ".claude/"
 
     orch_id = (blueprint.orchestrator.id or "root_orchestrator").strip()
-    is_oc = harness_norm == "opencode"
+    is_oc = harness_norm in ("opencode", "opencode_v2")
     orchestrator_str = f"`@{orch_id}`" if is_oc else f"`{orch_id}`"
 
     if blueprint.subagents:
@@ -441,7 +502,15 @@ def render_command_template(
             resolve_effective_skills_with_memory,
         )
 
-        eff_skills_list, _ = resolve_effective_skills_with_memory(blueprint)
+        valid_target = (
+            harness_norm
+            if harness_norm in ("claude_code", "antigravity", "opencode", "opencode_v2")
+            else None
+        )
+        eff_skills_list, _ = resolve_effective_skills_with_memory(
+            blueprint,
+            target_harness=valid_target,  # type: ignore[arg-type]
+        )
     else:
         from app.compilers.base import resolve_effective_skill_slug
 
@@ -479,6 +548,10 @@ def render_command_template(
         "config_file": config_file,
         "plugin_prefix": plugin_prefix,
         "plugin_manifest_note": plugin_manifest_note,
+        "mcp_config_note": mcp_config_note,
+        "agents_dir": agents_dir,
+        "commands_dir": commands_dir,
+        "plugins_dir": plugins_dir,
         "harness": harness_norm or "claude_code",
     }
 

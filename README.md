@@ -4,7 +4,7 @@
 
 <h1>HarnessForge</h1>
 
-<p><strong>Design multi-agent architectures visually or in YAML. Compile with dual-mode guardrails across Claude Code, Antigravity, and OpenCode. Benchmark, compare A/B, and evolve specs automatically.</strong></p>
+<p><strong>Design multi-agent architectures visually or in YAML. Compile with dual-mode guardrails across Claude Code, Antigravity, OpenCode v1, and OpenCode v2. Benchmark, compare A/B, and evolve specs automatically.</strong></p>
 
 <p>
   <a href="https://github.com/gnikoloudis/harnessforge/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-38bdf8.svg?style=flat-square" alt="Release v1.0.0" /></a>
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Python-%3E%3D3.10-3776ab.svg?style=flat-square&logo=python&logoColor=white" alt="Python >=3.10" />
   <img src="https://img.shields.io/badge/FastAPI-Pydantic%20v2-009688.svg?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI + Pydantic v2" />
   <img src="https://img.shields.io/badge/React%2018-React%20Flow%2012-61dafb.svg?style=flat-square&logo=react&logoColor=black" alt="React 18 + React Flow" />
-  <img src="https://img.shields.io/badge/FastMCP-20%20Tools-a855f7.svg?style=flat-square" alt="FastMCP 20 Tools" />
+  <img src="https://img.shields.io/badge/FastMCP-21%20Tools-a855f7.svg?style=flat-square" alt="FastMCP 21 Tools" />
   <a href="https://github.com/gnikoloudis/harnessforge/stargazers"><img src="https://img.shields.io/github/stars/gnikoloudis/harnessforge?style=flat-square&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/gnikoloudis/harnessforge/issues"><img src="https://img.shields.io/github/issues/gnikoloudis/harnessforge?style=flat-square&color=ef4444" alt="GitHub Issues" /></a>
   <a href="https://github.com/gnikoloudis/harnessforge/commits/main"><img src="https://img.shields.io/github/last-commit/gnikoloudis/harnessforge?style=flat-square&color=6366f1" alt="Last Commit" /></a>
@@ -42,7 +42,7 @@
 ## Why HarnessForge? & Core Capabilities
 
 Designing production multi-agent systems by hand breaks down for three reasons:
-1. **Fragmented Harness Configs:** **Claude Code** (`CLAUDE.md`, `.claude/`), **Antigravity** (`GEMINI.md`, `.agents/plugins/`), and **OpenCode** (`AGENTS.md`, `opencode.json`, `.opencode/`) each expect different directory layouts, frontmatter, hook payloads, and MCP schemas.
+1. **Fragmented Harness Configs:** **Claude Code** (`CLAUDE.md`, `.claude/`), **Antigravity** (`GEMINI.md`, `.agents/plugins/`), **OpenCode v1** (`opencode`, `.opencode/{agent,command,plugin}/`), and **OpenCode v2** (`opencode_v2`, `.opencode/{agents,commands,plugins}/`) each expect different directory layouts, frontmatter, hook payloads, permissions, and MCP schemas.
 2. **Unenforced Prompt Diagrams:** Drawing an org chart in markdown does not stop a coordinator from bypassing a planner or skipping QA verification under token pressure.
 3. **Guesswork Benchmarking:** Without deterministic outcome checks, per-node telemetry, and A/B baselines, you cannot prove whether a 4-agent team outperforms a solo prompt—or which change fixed a regression.
 
@@ -50,7 +50,7 @@ HarnessForge closes the entire loop in one local-first studio:
 
 ```mermaid
 flowchart LR
-    Design["1. Visual Studio or YAML\n(React Flow + 2-Way Sync)"] --> Compile["2. Multi-Harness Compiler\n(Claude Code / Antigravity / OpenCode\n+ .harness-eval/hook_runner.py)"]
+    Design["1. Visual Studio or YAML\n(React Flow + 2-Way Sync)"] --> Compile["2. Multi-Harness Compiler\n(Claude Code / Antigravity / OpenCode v1 & v2\n+ .harness-eval/hook_runner.py)"]
     Compile --> Execute["3. Isolated Git Sandbox\nor External Workspace\n(Simulated / Headless / Interactive)"]
     Execute --> Evaluate["4. 4-Layer Evaluation Engine\n(45% Det + 20% Topo + 15% Eff + 20% Judge)"]
     Evaluate --> Matrix["5. Tab 5 A/B Matrix &\nTab 6 AI Advisor v2 YAML Diff"]
@@ -85,7 +85,8 @@ HarnessForge models persistent and ephemeral agent memory directly inside `Agent
 - **Shared + Agent-Private Scoping, Memory-to-Memory Flows (`memory_flows`) & Least-Privilege `R` / `RW` Enforcement:** Share stores via `memory_stores` + `memory_access` (`read` [`R`] or `read_write` [`RW`]) or scope private stores inside an agent (`private_memory`). Connect Memory → Memory edges (`MemoryFlowSpec`: `promote`, `summarize`, `sync`, `archive`) with triggers (`on_stop_or_compact`, `on_stop`, `on_compact`, `on_demand`), optional executor assignment, and hard Stop write gates (`require_target_write_on_stop`). Optional `mcp_write_scope` enforces full-store reads alongside fail-closed subfolder-scoped writes across `.harness-eval/hook_runner.py`, OpenCode's TS plugin, and `trajectory.py`.
 - **Auto-Generated `/remember` & `/recall` Skills + Compaction/Stop Flush Lifecycle:** Automatically synthesizes `/recall` and `/remember` skills (including active Memory-to-Memory Flow instructions) when enabled, injects `SessionStart` recall reminders, surfaces active flows in `PreCompact`, and tracks `written_memory_store_ids` at runtime for `Stop` flow verification.
 - **Safe Workspace Persistence vs. Clean Sandbox Seeding:** Re-deploying into an existing workspace preserves persistent memory files by default (`preserve_existing_memory=True`), configurable via Studio **Deploy & Evaluate** (**Preserve existing memory** toggle), REST API (`POST /api/blueprints/{id}/export`), CLI (`--preserve-existing-memory/--no-preserve-existing-memory`), and MCP (`compile_and_deploy_system`). Disabling it safely purges `.harness-eval/memory/` and stale workspace file-backed memory paths (with path-traversal, `.git`, and symlink protections) before re-seeding, while benchmark sandboxes always seed fresh initial state (`preserve_existing_memory=False`) and exclude `track_in_git: false` non-`.harness-eval` memory from task diff scoring.
-- **Studio Canvas & Inspector Integration:** Adds the **Rose/Pink 6th canvas node family (`Memory Store`)** with a unified **Storage / Memory Type** selector, a right-hand **`Memory`** sub-tab with **5 one-click self-contained templates** (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*, *Obsidian Vault MCP*), drag-to-connect **Memory → Memory Flows** edges (click any flow arrow to open the **Memory Flow Editor** in the right panel, or press `Delete`/`Backspace` to remove it), and an **Agent Memory** configuration panel inside the Node Inspector.
+- **Portable Multi-File Skill Bundles (`SkillFileSpec`, `SkillBundleEditor`):** Author skills inline or bundle `references/`, `scripts/`, and `assets/` directly inside blueprints (`SkillSpec.files`, UTF-8 or base64 binary assets up to `1 MB`/file, `5 MB`/bundle, `100` files) via Studio's **Import Skill** browser folder picker, **SkillBundleEditor** (missing-reference `+ Create` stubs, inline editor, link insertion, image previewer), `POST /api/blueprints/parse-skill-upload`, or MCP `import_skill_directory`, with traversal-hardened deployment (`0o755` POSIX executables) and 4-harness stale cleanup.
+- **Studio Canvas & Inspector Integration:** Adds the **Rose/Pink 6th canvas node family (`Memory Store`)** with a unified **Storage / Memory Type** selector, a right-hand **`Memory`** sub-tab with **5 one-click self-contained templates** (*Project Knowledge*, *Episodic Lessons*, *Session Scratchpad*, *Knowledge Graph MCP*, *Obsidian Vault MCP*) and 1-click **Fix Wording** contradiction cleanup (`MemoryManagerPanel`), drag-to-connect **Memory → Memory Flows** edges (click any flow arrow to open the **Memory Flow Editor** in the right panel, or press `Delete`/`Backspace` to remove it), and an **Agent Memory** configuration panel inside the Node Inspector.
 
 ### Unified Built-In & Custom Slash Commands
 
@@ -129,7 +130,7 @@ HarnessForge Studio ships as a 6-tab React 18 + React Flow workspace featuring *
 
 ## Multi-Harness Compilation, Dual-Mode Enforcement & Reverse-Compiler
 
-A single declarative `AgentArchitecture` YAML specification compiles cleanly to native files for all three harnesses while injecting a shared `.harness-eval/` state-machine, memory seed, and telemetry runtime:
+A single declarative `AgentArchitecture` YAML specification compiles cleanly to native files across all four targets (`claude_code`, `antigravity`, `opencode`, `opencode_v2`) while injecting a shared `.harness-eval/` state-machine, memory seed, and telemetry runtime:
 
 ```mermaid
 flowchart TD
@@ -137,26 +138,29 @@ flowchart TD
 
     Mode --> CC["Claude Code Compiler\nCLAUDE.md (@imports), .claude/agents/*.md (memory:),\n.claude/skills/**, .claude/commands/*.md,\n.claude/settings.local.json (SessionStart/PreCompact), .mcp.json"]
     Mode --> AGY["Antigravity Compiler\nGEMINI.md, .agents/plugins/<id>/plugin.json,\nmcp_config.json, hooks.json, rules/AGENTS.md,\nrules/MEMORY.md, agents/*.md, skills/** (incl. /commands), .harness-eval/"]
-    Mode --> OC["OpenCode Compiler\nAGENTS.md, opencode.json (instructions),\n.opencode/agent/*.md, .opencode/command/*.md,\n.opencode/plugin/harness_eval_telemetry.ts (v2.5+ setup(ctx))"]
+    Mode --> OC1["OpenCode v1 (opencode)\nAGENTS.md, opencode.json (agent/permission/mcp),\n.opencode/{agent,command,plugin}/ + HarnessForgeEvalPlugin"]
+    Mode --> OC2["OpenCode v2 (opencode_v2)\nAGENTS.md, opencode.json (default_agent/agents/permissions/mcp.servers),\n.opencode/{agents,commands,plugins}/ + setup(ctx) telemetry"]
 
     CC --> Eval["Shared Runtime Guardrails, Memory & Telemetry (.harness-eval/)\nhook_runner.py | topology_config.json | state.json | telemetry.jsonl | memory/"]
     AGY --> Eval
-    OC --> Eval
+    OC1 --> Eval
+    OC2 --> Eval
 ```
 
 ### Enforcement Modes (`topology.enforcement_mode`) & Native Memory Compilation
 - **`prompt`**: Compiles explicit routing tables, subagent invocation contracts, permission rules, and memory access policies into `CLAUDE.md` / `rules/AGENTS.md` + `rules/MEMORY.md` / `AGENTS.md`.
-- **`hook`**: Enforces tool boundaries, orchestrator write restrictions, edge ordering, retry caps, least-privilege `R`/`RW` memory paths, and dynamic `bypass_stop_gate_commands` Stop-gate bypasses via `.harness-eval/hook_runner.py`, `.harness-eval/topology_config.json`, and `.harness-eval/state.json`.
+- **`hook`**: Enforces tool boundaries, orchestrator write restrictions, edge ordering, retry caps, least-privilege `R`/`RW` memory paths, shell allowlist chaining guards (`SHELL_CHAIN_METACHAR_RE`), and dynamic `bypass_stop_gate_commands` Stop-gate bypasses via `.harness-eval/hook_runner.py`, `.harness-eval/topology_config.json`, and `.harness-eval/state.json`.
 - **`dual`** *(default)*: Combines prompt contracts with deterministic runtime hook enforcement and live telemetry emission to `.harness-eval/telemetry.jsonl` (and HTTP SSE when Studio is running).
-- **Native Harness Memory Targets:** Compiles `CLAUDE.md` `@import` memory references + subagent `memory:` frontmatter + `autoMemoryEnabled` + `SessionStart`/`PreCompact` hooks for **Claude Code**, `.agents/plugins/<id>/rules/MEMORY.md` for **Antigravity**, `opencode.json["instructions"]` + OpenCode v2.5+ compatible `.opencode/plugin/harness_eval_telemetry.ts` (`export default { id, setup(ctx) }`) compaction/write guards for **OpenCode**, and shared `.harness-eval/memory/` seeds with SHA-256 `memory_seed_hashes`.
+- **Selectable OpenCode v1 (`opencode`) vs. OpenCode v2 (`opencode_v2`) & Least-Privilege Hardening:** Both V1 and V2 compile turn budgets as `steps` (never `max_turns`), subagents as `mode: subagent`, path-scoped file-memory `write`/`edit` exceptions (allowing writes solely to authorized `writable_memory_paths` when `allow_write=False`), narrowed read-only MCP tool permissions (`memory-kg` allowlists or generic write-verb denies), portable workspace-root stdio MCP `cwd` handling, `external_directory: "ask"`, `execute` lockdown when restricted, and orphan root `mcp.json` cleanup (`opencode.json` authoritative). V1 emits `HarnessForgeEvalPlugin`, while V2 emits ordered `permissions` rules (`shell` exact + `cmd *` allowlists with metacharacter denies) and `setup(ctx)` (`experimental.stopping` + `session.idle`/`session.execution.*`) wired directly to `.harness-eval/hook_runner.py`.
+- **Native Harness Memory Targets:** Compiles `CLAUDE.md` `@import` memory references + subagent `memory:` frontmatter + `autoMemoryEnabled` + `SessionStart`/`PreCompact` hooks for **Claude Code**, `.agents/plugins/<id>/rules/MEMORY.md` for **Antigravity**, `opencode.json["instructions"]` + OpenCode V1/V2 compaction/write guards for **OpenCode**, and shared `.harness-eval/memory/` seeds with SHA-256 `memory_seed_hashes`.
 - **Antigravity Global MCP Deduplication & Telemetry Attribution:** By default (`skip_global_mcp_duplicates=True`), Antigravity compilation preserves full MCP docs/frontmatter while omitting servers already declared in `~/.gemini/config/mcp_config.json` or enabled `~/.gemini/config/plugins/*` from `.agents/plugins/<id>/mcp_config.json`, emits plugin-local `.agents/plugins/<id>/.harness-eval/` hook runtime files, attributes child conversations per `conversationId`, and overlays real `PLANNER_RESPONSE` token/cost usage from transcripts.
 
 ### Directory-to-Architecture Reverse-Compiler (`Import Folder` / `harnessforge import-dir`)
 Already have agents configured in an existing repository? HarnessForge includes a deterministic + heuristic reverse-compiler (`backend/app/importers/directory_importer.py`):
-- **Auto-detects** Antigravity (`.agents/plugins/*`, `GEMINI.md`), Claude Code (`CLAUDE.md`, `.claude/`, `.mcp.json`), OpenCode (`AGENTS.md`, `opencode.json`, `.opencode/`), or generic `AGENTS.md` / `mcp.json` layouts.
-- **Lossless Round-Trip + Heuristic Memory & Command Detection:** Restores exact topology patterns, `pattern_config`, edge semantics, `commands` (overrides, `assigned_agents`, `bypass_stop_gates`), and shared/private memory configs (including `mcp_write_scope`) when `.harness-eval/topology_config.json` is present—or heuristically detects `MEMORY.md` / `CLAUDE.local.md` / `.claude/MEMORY.md`, subagent `memory:` frontmatter, `autoMemoryEnabled`, OpenCode extra `instructions`, memory MCPs (`memory-kg`, `server-memory`, `mem0`, `obsidian`, `mcpvault`), and Section 5b / `## Assigned Commands` / `# Command: /<slug>` slash commands (preserving customized/disabled built-in overrides while omitting unmodified built-ins).
+- **Auto-detects** Antigravity (`.agents/plugins/*`, `GEMINI.md`), Claude Code (`CLAUDE.md`, `.claude/`, `.mcp.json`), **OpenCode v1** (`.opencode/{agent,command,plugin}` / `opencode.json["agent"]`), **OpenCode v2** (`.opencode/{agents,commands,plugins}` / `opencode.json["agents","permissions","mcp.servers"]`), or generic `AGENTS.md` / `mcp.json` layouts.
+- **Lossless Round-Trip + Heuristic Memory & Command Detection:** Restores exact topology patterns, `pattern_config`, edge semantics, `commands` (overrides, `assigned_agents`, `bypass_stop_gates`), and shared/private memory configs (including `mcp_write_scope`) when `.harness-eval/topology_config.json` is present—or heuristically detects `MEMORY.md` / `CLAUDE.local.md` / `.claude/MEMORY.md`, subagent `memory:` frontmatter, `autoMemoryEnabled`, OpenCode extra `instructions`, memory MCPs (`memory-kg`, `server-memory`, `mem0`, `obsidian`, `mcpvault`), read-only MCP tool allowlists, scoped `allow_write=False` memory permissions, deduplicated `allowed_commands`, and Section 5b / `## Assigned Commands` / `# Command: /<slug>` slash commands (preserving customized/disabled built-in overrides while omitting unmodified built-ins).
 - **Automatic Secret Redaction**: Replaces literal tokens, API keys, passwords, and bearer headers in MCP `env`/`headers` with safe `${ENV_VAR}` placeholders (`--redact` enabled by default).
-- **Skill Bundle Linking**: Preserves multi-file skill folders (`SKILL.md` + `references/`, `scripts/`, `assets/`) via `SkillSpec.source_dir`.
+- **Portable Multi-File Skill Bundles**: Preserves multi-file skill folders (`SKILL.md` + `references/`, `scripts/`, `assets/`) embedded portably inside `SkillSpec.files` (and optionally linked via `SkillSpec.source_dir`).
 
 ---
 
@@ -232,7 +236,7 @@ npm run dev
 You can deploy any blueprint directly into an external project directory, link an external documentation folder without copying files into your repo, and evaluate the real deliverables back inside HarnessForge.
 
 ### Track A — Software Engineering (SDLC + MCP)
-1. In **Tab 1 → `Compile` → `Deploy & Evaluate`**, pick **`Claude Code`**, **`Antigravity (AGY)`**, or **`OpenCode`** and deploy **`planner-coder-verifier`** (or **`security-bugfix-triage`** with `code-graph` MCP) to your target repo folder via **`1. Deploy & Link Docs`** (or `harnessforge compile <id> --harness <harness> --output /path/to/repo`, adding `--no-preserve-existing-memory` when a clean workspace memory reset is needed).
+1. In **Tab 1 → `Compile` → `Deploy & Evaluate`**, pick **`Claude Code`**, **`Antigravity (AGY)`**, **`OpenCode v1`** (`opencode`), or **`OpenCode v2`** (`opencode_v2`) and deploy **`planner-coder-verifier`** (or **`security-bugfix-triage`** with `code-graph` MCP) to your target repo folder via **`1. Deploy & Link Docs`** (or `harnessforge compile <id> --harness <harness> --output /path/to/repo`, adding `--no-preserve-existing-memory` when a clean workspace memory reset is needed).
 2. Inside the target workspace, verify installation with the universal built-in **`/verify-setup`** command (Claude Code / OpenCode) or *"Run the `verify-setup` skill"* (Antigravity), run your engineering prompt (or any custom slash command configured in **`Cmds`**), and wrap up with built-in **`/evaluate-project`** if desired.
 3. Click **`2. Evaluate Project`** in Studio (or run `harnessforge evaluate-dir /path/to/repo`) to ingest `.harness-eval/telemetry.jsonl`, auto-synthesize or run task verifiers (`pytest_pass`, `command_exit_code`, `git_diff_*`), and generate AI Advisor diagnoses.
 
@@ -325,8 +329,8 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 | :--- | :--- |
 | `harnessforge serve [--host 127.0.0.1] [--port 8765] [--reload]` | Start the FastAPI backend server and initialize SQLite storage |
 | `harnessforge list` | Print Rich tables of all blueprints (`blueprints/*.yaml`) and benchmark tasks (`tasks/*.yaml`) |
-| `harnessforge compile <arch_id> [--harness claude_code\|antigravity\|opencode] [--output DIR] [--skip-global-mcp-duplicates/--include-global-mcp-duplicates] [--preserve-existing-memory/--no-preserve-existing-memory]` | Compile native harness files and optionally deploy directly into `DIR` (omitting global Antigravity MCP duplicates and preserving persistent memory files by default; pass `--no-preserve-existing-memory` to purge and re-seed) |
-| `harnessforge import-dir <dir> [--harness auto\|antigravity\|claude_code\|opencode\|generic] [--plugin ID] [--id SLUG] [--name TITLE] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` | Reverse-compile an existing directory into a validated blueprint YAML with secret redaction |
+| `harnessforge compile <arch_id> [--harness claude_code\|antigravity\|opencode\|opencode_v2] [--output DIR] [--skip-global-mcp-duplicates/--include-global-mcp-duplicates] [--preserve-existing-memory/--no-preserve-existing-memory]` | Compile native harness files and optionally deploy directly into `DIR` (omitting global Antigravity MCP duplicates and preserving persistent memory files by default; pass `--no-preserve-existing-memory` to purge and re-seed) |
+| `harnessforge import-dir <dir> [--harness auto\|antigravity\|claude_code\|opencode\|opencode_v2\|generic] [--plugin ID] [--id SLUG] [--name TITLE] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` | Reverse-compile an existing directory into a validated blueprint YAML with secret redaction and portable skill embedding |
 | `harnessforge run <arch_id> <task_id> [--harness ...] [--mode simulated_benchmark\|headless\|interactive] [--advisor/--no-advisor]` | Execute a benchmark in an isolated Git sandbox, score across 4 layers, and print AI Advisor v2 diff summary |
 | `harnessforge evaluate-dir <project_dir> [--task TASK_ID]` | Evaluate a deployed project directory using `.harness-eval/` telemetry & deliverables + AI Advisor |
 | `harnessforge mcp start [--transport stdio\|sse] [--port 8766]` | Start the FastMCP server (`stdio` default or `sse`) |
@@ -340,7 +344,7 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 | Group | Endpoints |
 | :--- | :--- |
 | **Health & Config** | `GET /api/health`, `GET /api/config`, `PUT /api/config`, `POST /api/config/reset-pricing` |
-| **Blueprints, Patterns & Import** | `GET /api/blueprints`, `GET /api/blueprints/patterns`, `POST /api/blueprints/from-pattern`, `GET /api/blueprints/mcp-catalog`, `GET /api/blueprints/builtin-commands`, `POST /api/blueprints/import-directory/preview`, `POST /api/blueprints/import-directory`, `GET /api/blueprints/{id}`, `POST /api/blueprints`, `POST /api/blueprints/inspect-skill-dir`, `POST /api/blueprints/convert-yaml`, `DELETE /api/blueprints/{id}`, `POST /api/blueprints/compile-preview`, `GET /api/blueprints/{id}/compile/{harness}`, `POST /api/blueprints/{id}/export` *(accepts `preserve_existing_memory`; returns `installed_commands`, `preserved_memory_files`, `purged_memory_files`)* |
+| **Blueprints, Patterns & Import** | `GET /api/blueprints`, `GET /api/blueprints/patterns`, `POST /api/blueprints/from-pattern`, `GET /api/blueprints/mcp-catalog`, `GET /api/blueprints/builtin-commands`, `POST /api/blueprints/import-directory/preview`, `POST /api/blueprints/import-directory`, `GET /api/blueprints/{id}`, `POST /api/blueprints`, `POST /api/blueprints/inspect-skill-dir`, `POST /api/blueprints/parse-skill-upload`, `POST /api/blueprints/convert-yaml`, `DELETE /api/blueprints/{id}`, `POST /api/blueprints/compile-preview`, `GET /api/blueprints/{id}/compile/{harness}`, `POST /api/blueprints/{id}/export` *(accepts `preserve_existing_memory`; returns `installed_commands`, `preserved_memory_files`, `purged_memory_files`)* |
 | **Benchmark Tasks** | `GET /api/tasks`, `GET /api/tasks/{id}`, `POST /api/tasks`, `DELETE /api/tasks/{id}` |
 | **Runs, Models & Telemetry** | `GET /api/runs/harnesses/status`, `GET /api/runs/harnesses/models`, `PUT /api/runs/harnesses/models`, `POST /api/runs/harnesses/models/sync`, `GET /api/runs`, `GET /api/runs/active`, `POST /api/runs/preflight`, `DELETE /api/runs/stale`, `GET /api/runs/{id}`, `POST /api/runs`, `POST /api/runs/{id}/stop`, `POST /api/runs/evaluate-directory`, `POST /api/runs/{id}/complete-interactive`, `GET /api/runs/{id}/telemetry`, `GET /api/runs/{id}/log`, `POST /api/runs/{id}/telemetry`, `GET /api/runs/{id}/stream` (SSE), `DELETE /api/runs/{id}`, `DELETE /api/runs` |
 | **Evaluation, A/B & Advisor** | `POST /api/evaluations/runs/{id}/evaluate`, `POST /api/evaluations/runs/{id}/human-grade`, `POST /api/evaluations/compare`, `GET /api/evaluations/runs/{id}/advisor`, `POST /api/evaluations/runs/{id}/advisor/apply`, `GET /api/evaluations/settings/judge`, `PUT /api/evaluations/settings/judge` |
@@ -348,14 +352,14 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 </details>
 
 <details>
-<summary><strong>5. FastMCP Server (20 Tools, 13 Presets, Cross-Platform Config &amp; 3 Demos)</strong></summary>
+<summary><strong>5. FastMCP Server (21 Tools, 13 Presets, Cross-Platform Config &amp; 3 Demos)</strong></summary>
 
-#### All 20 Exposed FastMCP Tools (`app.mcp.server`)
+#### All 21 Exposed FastMCP Tools (`app.mcp.server`)
 
 | Category | Tools |
 | :--- | :--- |
 | **Discovery (4)** | `list_architecture_patterns`, `list_mcp_catalog`, `list_blueprints_and_tasks`, `inspect_blueprint` |
-| **Authoring & Import (6)** | `describe_and_build_system` *(accepts `commands_json` & command agent validation)*, `save_blueprint`, `update_blueprint`, `delete_blueprint`, `validate_and_save_blueprint` *(warns on unknown command `agent` / `assigned_agents`)*, `import_blueprint_from_directory` |
+| **Authoring & Import (7)** | `describe_and_build_system` *(accepts `commands_json`, skill `files`, & contradiction/command agent warnings)*, `save_blueprint`, `update_blueprint`, `delete_blueprint`, `validate_and_save_blueprint` *(warns on memory grant contradictions and unknown command `agent` / `assigned_agents`)*, `import_blueprint_from_directory`, `import_skill_directory` *(imports multi-file skill folder bundles into `SkillSpec.files`)* |
 | **MCP Scope Management (3)** | `upsert_blueprint_mcp_server`, `convert_blueprint_mcp_scope`, `remove_blueprint_mcp_server` |
 | **Memory Management (2)** | `upsert_blueprint_memory`, `remove_blueprint_memory` |
 | **Deploy & Benchmark (3)** | `compile_and_deploy_system` *(supports `skip_global_mcp_duplicates=True` and `preserve_existing_memory=True`)*, `create_benchmark_task`, `run_benchmark_task` |
@@ -469,11 +473,11 @@ npm run build
 │   ├── app/
 │   │   ├── api/            # FastAPI routers (blueprints, tasks, runs, evaluations)
 │   │   ├── commands/       # Universal built-in slash command catalog, {{var}} renderer & scope resolver
-│   │   ├── compilers/      # Claude Code, Antigravity, OpenCode compilers + hook_templates.py
+│   │   ├── compilers/      # Claude Code, Antigravity, OpenCode v1 & v2 compilers + hook_templates.py
 │   │   ├── db/             # SQLite run/telemetry DB & YAML storage
 │   │   ├── evaluator/      # 4-layer engine: deterministic, trajectory, judge, advisor + A/B matrix
 │   │   ├── importers/      # Directory-to-architecture reverse-compiler + secret redaction
-│   │   ├── mcp/            # FastMCP server (20 tools) & 13-preset catalog
+│   │   ├── mcp/            # FastMCP server (21 tools) & 13-preset catalog
 │   │   ├── patterns/       # 7 canonical + 6 legacy pattern registry & scaffolder
 │   │   ├── runner/         # Isolated Git sandbox runner & transcript parsers
 │   │   ├── schemas/        # Pydantic v2 models (blueprint, task, evaluation)

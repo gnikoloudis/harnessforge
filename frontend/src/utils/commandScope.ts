@@ -65,7 +65,7 @@ export const DEFAULT_TEMPLATE_VARIABLES: CommandTemplateVariable[] = [
   {
     token: "{{harness}}",
     name: "harness",
-    description: "Target compiler identifier (claude_code, opencode, or antigravity)",
+    description: "Target compiler identifier (claude_code, opencode, opencode_v2, or antigravity)",
     example: "claude_code",
   },
   {
@@ -518,16 +518,40 @@ export function renderClientCommandPreview(
   const archName = (bp.metadata.name || archId || "this architecture").trim();
   const configFile =
     harness === "claude_code" ? "CLAUDE.md" : harness === "antigravity" ? "GEMINI.md" : "AGENTS.md";
+  const isOc = harness === "opencode" || harness === "opencode_v2";
   const pluginPrefix =
     harness === "claude_code"
       ? ".claude"
-      : harness === "opencode"
+      : isOc
         ? ".opencode"
         : `.agents/plugins/${archId}`;
   const pluginManifestNote =
     harness === "antigravity" ? ` and plugin manifest in \`${pluginPrefix}/plugin.json\`` : "";
+  const agentsDir =
+    harness === "claude_code"
+      ? ".claude/agents/"
+      : harness === "opencode_v2"
+        ? ".opencode/agents/"
+        : harness === "opencode"
+          ? ".opencode/agent/"
+          : `.agents/plugins/${archId}/agents/`;
+  const commandsDir =
+    harness === "claude_code"
+      ? ".claude/commands/"
+      : harness === "opencode_v2"
+        ? ".opencode/commands/"
+        : harness === "opencode"
+          ? ".opencode/command/"
+          : `.agents/plugins/${archId}/skills/`;
+  const pluginsDir =
+    harness === "claude_code"
+      ? ".claude/"
+      : harness === "opencode_v2"
+        ? ".opencode/plugins/"
+        : harness === "opencode"
+          ? ".opencode/plugin/"
+          : `.agents/plugins/${archId}/`;
 
-  const isOc = harness === "opencode";
   const orchId = (bp.orchestrator.id || "root_orchestrator").trim();
   const orchestrator = isOc ? `\`@${orchId}\`` : `\`${orchId}\``;
   const subagents =
@@ -552,6 +576,9 @@ export function renderClientCommandPreview(
     config_file: configFile,
     plugin_prefix: pluginPrefix,
     plugin_manifest_note: pluginManifestNote,
+    agents_dir: agentsDir,
+    commands_dir: commandsDir,
+    plugins_dir: pluginsDir,
     harness,
   };
 

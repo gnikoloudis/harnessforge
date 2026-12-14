@@ -1,4 +1,8 @@
-export type HarnessType = "claude_code" | "antigravity" | "opencode";
+export type HarnessType = "claude_code" | "antigravity" | "opencode" | "opencode_v2";
+export type ModelHarnessFamily = "claude_code" | "antigravity" | "opencode";
+export function canonicalModelHarness(h: HarnessType): ModelHarnessFamily {
+  return h === "opencode_v2" ? "opencode" : h;
+}
 export type RunMode = "headless" | "interactive" | "simulated_benchmark";
 
 export interface AgentPermissions {
@@ -122,10 +126,19 @@ export interface EnterpriseProviderConfig {
 }
 
 export interface HarnessModelsConfig {
-  tier_map: Record<HarnessType, Record<string, string>>;
-  native_models: Record<HarnessType, Array<{ id: string; label: string; tier: string }>>;
+  tier_map: Record<ModelHarnessFamily, Record<string, string>>;
+  native_models: Record<ModelHarnessFamily, Array<{ id: string; label: string; tier: string }>>;
   custom_providers?: EnterpriseProviderConfig[];
   best_practices: Record<string, string>;
+}
+
+export type SkillFileEncoding = "utf-8" | "base64";
+
+export interface SkillFileSpec {
+  path: string;
+  content: string;
+  encoding?: SkillFileEncoding;
+  executable?: boolean | null;
 }
 
 export interface SkillSpec {
@@ -135,6 +148,7 @@ export interface SkillSpec {
   instructions: string;
   source_dir?: string | null;
   trigger_command?: string | null;
+  files?: SkillFileSpec[];
 }
 
 export interface CommandSpec {
@@ -342,6 +356,7 @@ export interface CompiledFile {
   description: string;
   executable: boolean;
   preserve_if_exists?: boolean;
+  encoding?: SkillFileEncoding;
 }
 
 export interface CompilationResult {
@@ -615,7 +630,7 @@ export interface AppUserConfig {
   token_pricing: TokenPricingConfig;
 }
 
-export type ImportHarnessOption = "auto" | "antigravity" | "claude_code" | "opencode" | "generic";
+export type ImportHarnessOption = "auto" | "antigravity" | "claude_code" | "opencode" | "opencode_v2" | "generic";
 
 export interface DetectedPluginInfo {
   id: string;
@@ -636,7 +651,7 @@ export interface RedactedSecretEntry {
 export interface DirectoryImportDiagnostics {
   source_directory: string;
   detected_harnesses: string[];
-  selected_harness: "antigravity" | "claude_code" | "opencode" | "generic";
+  selected_harness: "antigravity" | "claude_code" | "opencode" | "opencode_v2" | "generic";
   available_plugins: DetectedPluginInfo[];
   selected_plugin?: string | null;
   used_topology_config: boolean;

@@ -6,6 +6,7 @@ import type {
   HarnessType,
   RoleSpec,
 } from "../types";
+import { canonicalModelHarness } from "../types";
 import {
   AVAILABLE_AGENT_TOOLS,
   createDefaultPermissions,
@@ -182,13 +183,13 @@ export const RoleEditorForm: React.FC<Props> = ({
                   (tier) => (
                     <option key={tier} value={tier}>
                       {tier} →{" "}
-                      {harnessModels?.tier_map?.[targetHarness]?.[tier] || tier}
+                      {harnessModels?.tier_map?.[canonicalModelHarness(targetHarness)]?.[tier] || tier}
                     </option>
                   )
                 )}
               </optgroup>
               <optgroup label="Native Models">
-                {(harnessModels?.native_models?.[targetHarness] || []).map(
+                {(harnessModels?.native_models?.[canonicalModelHarness(targetHarness)] || []).map(
                   (m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}

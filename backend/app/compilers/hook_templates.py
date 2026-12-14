@@ -108,17 +108,21 @@ def generate_harness_eval_bundle(
         for pm in ag.private_memory:
             _register_file_store(pm, ag.id)
 
-    from app.compilers.base import resolve_compiled_mcp_registry
+    from app.compilers.base import reconcile_memory_binding_instructions, resolve_compiled_mcp_registry
 
     compiled_mcp_registry = resolve_compiled_mcp_registry(blueprint)
     agent_memories: Dict[str, Dict[str, Any]] = {}
     for ag in all_agents:
         bindings = effective_memory_bindings_for_agent(blueprint, ag.id)
+        reconciled_instr_by_store: Dict[str, str] = {}
         readable_paths: List[str] = []
         writable_paths: List[str] = []
         readonly_paths: List[str] = []
         mcp_memory_stores: List[Dict[str, Any]] = []
         for b in bindings:
+            eff_instr, _ = reconcile_memory_binding_instructions(b, agent_id=ag.id)
+            if not b.is_private:
+                reconciled_instr_by_store[b.store.id] = eff_instr
             if b.resolved_path:
                 if b.resolved_path not in readable_paths:
                     readable_paths.append(b.resolved_path)
@@ -146,9 +150,16 @@ def generate_harness_eval_bundle(
                     if raw_mcp_id and compiled_mcp_id and raw_mcp_id != compiled_mcp_id:
                         entry["raw_mcp_server_id"] = raw_mcp_id
                     mcp_memory_stores.append(entry)
+        reconciled_access_payload: List[Dict[str, Any]] = []
+        for mb in ag.memory_access:
+            mb_dict = mb.model_dump(mode="json")
+            if mb.memory_id in reconciled_instr_by_store:
+                mb_dict["instructions"] = reconciled_instr_by_store[mb.memory_id]
+            reconciled_access_payload.append(mb_dict)
+
         agent_memories[ag.id] = {
             "native_memory_scope": ag.native_memory_scope,
-            "memory_access": [b.model_dump(mode="json") for b in ag.memory_access],
+            "memory_access": reconciled_access_payload,
             "private_memory": [pm.model_dump(mode="json") for pm in ag.private_memory],
             "readable_paths": readable_paths,
             "writable_paths": writable_paths,
@@ -156,7 +167,7 @@ def generate_harness_eval_bundle(
             "mcp_memory_stores": mcp_memory_stores,
         }
 
-    from app.commands.catalog import resolve_bypass_stop_gate_commands
+    from app.commands.catalog import resolve_bypass_stop_gate_commands, resolve_effective_commands
 
     pattern_cfg_dict = blueprint.topology.pattern_config.model_dump(mode="json")
     topology_config = {
@@ -170,7 +181,7 @@ def generate_harness_eval_bundle(
         "entry_node": blueprint.topology.entry_node,
         "context_compaction_threshold_pct": blueprint.orchestrator.budgets.context_compaction_threshold_pct,
         "auto_generate_memory_skills": blueprint.auto_generate_memory_skills,
-        "commands": [c.model_dump(mode="json") for c in blueprint.commands],
+        "commands": [c.model_dump(mode="json") for c in resolve_effective_commands(blueprint, include_disabled=False)],
         "bypass_stop_gate_commands": resolve_bypass_stop_gate_commands(blueprint),
         "orchestrator": {
             "id": blueprint.orchestrator.id,
@@ -255,6 +266,7 @@ READ_TOOL_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 SHELL_TOOL_PATTERNS = re.compile(r"^(Bash|run_command|shell|terminal|exec)$", re.IGNORECASE)
+SHELL_CHAIN_METACHAR_RE = re.compile(r"&&|\\|\\||[;|`\\r\\n]|\\$\\(")
 SUBAGENT_TOOL_PATTERNS = re.compile(r"^(Task|Agent|invoke_subagent|subagent|dispatch_agent)$", re.IGNORECASE)
 MCP_WRITE_VERBS = frozenset({
     "save", "write", "add", "create", "upsert", "update", "delete", "remove",
@@ -379,10 +391,24 @@ def detect_target_subagent(tool_name: str, tool_input: dict, subagents: dict) ->
     """Detect if a tool invocation is actually invoking/delegating to a subagent (not merely defining or reading it)."""
     t_lower = (tool_name or "").lower()
     if SUBAGENT_TOOL_PATTERNS.match(t_lower):
-        for key in ("subagent_type", "agent", "name", "Name", "TypeName", "recipient", "target", "Role"):
+        for key in (
+            "subagent_type",
+            "agent",
+            "agent_id",
+            "subagent",
+            "name",
+            "Name",
+            "TypeName",
+            "recipient",
+            "target",
+            "target_agent",
+            "Role",
+        ):
             val = tool_input.get(key)
-            if isinstance(val, str) and val in subagents:
-                return val
+            if isinstance(val, str):
+                cleaned = val.strip().lstrip("@")
+                if cleaned in subagents:
+                    return cleaned
         raw = json.dumps(tool_input).lower()
         for sa_id in subagents:
             if sa_id.lower() in raw:
@@ -397,7 +423,7 @@ def estimate_tool_tokens(tool_name: str, tool_input: dict) -> tuple[int, int, fl
     t_lower = (tool_name or "").lower()
     if t_lower in ("write_file", "edit_file", "write", "edit", "createfile"):
         out_tok = max(450, min(6500, 300 + raw_len // 4))
-    elif t_lower in ("invoke_subagent", "task", "agent"):
+    elif t_lower in ("invoke_subagent", "task", "agent", "subagent"):
         out_tok = 620
     else:
         out_tok = 210
@@ -463,6 +489,7 @@ def _extract_target_path(tool_input: dict, workspace_roots: Path | list[Path]) -
     raw_path = None
     for key in (
         "file_path",
+        "filePath",
         "Path",
         "path",
         "target_file",
@@ -928,6 +955,7 @@ def main() -> int:
         or "hookEventName" in stdin_data
         or "conversationId" in stdin_data
     )
+    is_opencode = config.get("harness") in ("opencode", "opencode_v2")
 
     # Support both Claude Code (`tool_name`, `tool_input`) and Antigravity (`toolCall.name`, `toolCall.args`)
     tool_call_obj = stdin_data.get("toolCall") if isinstance(stdin_data.get("toolCall"), dict) else {}
@@ -1029,6 +1057,15 @@ def main() -> int:
             save_json(STATE_PATH, state)
 
     subagents = config.get("subagents", {})
+    raw_agent_hint = stdin_data.get("agent")
+    if (
+        not is_antigravity
+        and isinstance(raw_agent_hint, str)
+        and raw_agent_hint.strip()
+    ):
+        trimmed_agent = raw_agent_hint.strip().lstrip("@")
+        if trimmed_agent == orch_id or trimmed_agent in subagents:
+            active_agent = trimmed_agent
     enforce = config.get("enforcement_mode", "dual") in ("hook", "dual")
 
     if hook_event == "SessionStart":
@@ -1142,7 +1179,9 @@ def main() -> int:
             },
         )
         if not is_antigravity:
-            sys.stdout.write(json.dumps({"systemMessage": compact_msg}) + "\\n")
+            sys.stdout.write(
+                json.dumps({"systemMessage": compact_msg, "additionalContext": compact_msg}) + "\\n"
+            )
             sys.stdout.flush()
         return 0
 
@@ -1438,15 +1477,43 @@ def main() -> int:
                     config, state, is_antigravity, "PreToolUse", active_agent, tool_name, tool_input, elapsed_ms, msg
                 )
 
-            cmd_str = str(tool_input.get("command") or tool_input.get("CommandLine") or "")
+            cmd_str = str(
+                tool_input.get("command")
+                or tool_input.get("CommandLine")
+                or tool_input.get("cmd")
+                or tool_input.get("script")
+                or ""
+            ).strip()
             for blocked_sub in agent_cfg.get("blocked_commands", []):
                 if blocked_sub and blocked_sub in cmd_str:
                     msg = f"[HarnessForge Guardrail] Blocked dangerous command substring: `{blocked_sub}`"
-                    if is_antigravity:
-                        print_hook_stdout(True, "PreToolUse", decision="deny", reason=msg)
-                        return 0
-                    sys.stderr.write(msg + "\\n")
-                    return 2
+                    return _block_violation(
+                        config, state, is_antigravity, "PreToolUse", active_agent, tool_name, tool_input, elapsed_ms, msg
+                    )
+
+            allowed_cmds = [str(c).strip() for c in (agent_cfg.get("allowed_commands") or []) if str(c).strip()]
+            if allowed_cmds and cmd_str:
+                if SHELL_CHAIN_METACHAR_RE.search(cmd_str):
+                    msg = (
+                        f"[HarnessForge Guardrail] Agent `{active_agent}` command contains disallowed "
+                        "shell chaining/subshell metacharacters under allowed_commands allowlist."
+                    )
+                    return _block_violation(
+                        config, state, is_antigravity, "PreToolUse", active_agent, tool_name, tool_input, elapsed_ms, msg
+                    )
+                if not any(
+                    cmd_str == prefix
+                    or cmd_str.startswith(prefix + " ")
+                    or cmd_str.startswith(prefix + "\\t")
+                    for prefix in allowed_cmds
+                ):
+                    msg = (
+                        f"[HarnessForge Guardrail] Agent `{active_agent}` command `{cmd_str}` "
+                        f"is not in allowed_commands ({', '.join(allowed_cmds)})."
+                    )
+                    return _block_violation(
+                        config, state, is_antigravity, "PreToolUse", active_agent, tool_name, tool_input, elapsed_ms, msg
+                    )
 
         for hook in config.get("hooks", []):
             if hook.get("event") == "PreToolUse" and hook.get("action") == "block":
@@ -1504,7 +1571,7 @@ def main() -> int:
             return 0
 
         visited = set(state.get("visited_nodes", []))
-        last_input = str(stdin_data.get("lastUserInput") or "")
+        last_input = str(stdin_data.get("lastUserInput") or stdin_data.get("prompt") or "")
         is_health_check_turn = _is_bypass_command_turn(last_input, config)
 
         if enforce and not is_health_check_turn:
@@ -1701,7 +1768,7 @@ def main() -> int:
             if is_antigravity and (tool_name or "").lower() == "invoke_subagent":
                 print_hook_stdout(True, "PostToolUse", decision="allow")
                 return 0
-            finished_agent = state.get("active_agent", orch_id)
+            finished_agent = detect_target_subagent(tool_name, tool_input, subagents) or state.get("active_agent", orch_id)
             state["active_agent"] = orch_id
             save_json(STATE_PATH, state)
             emit_telemetry(

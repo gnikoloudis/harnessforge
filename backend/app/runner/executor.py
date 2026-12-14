@@ -450,6 +450,7 @@ def check_harness_cli_available(harness: HarnessType) -> Tuple[bool, str]:
         "claude_code": settings.claude_binary,
         "antigravity": settings.antigravity_binary,
         "opencode": settings.opencode_binary,
+        "opencode_v2": settings.opencode_binary,
     }
     binary = binary_map[harness]
     found = shutil.which(binary)
@@ -923,6 +924,7 @@ async def _run_architecture_simulation(
         "claude_code": "Task",
         "antigravity": "invoke_subagent",
         "opencode": "subagent",
+        "opencode_v2": "subagent",
     }[harness]
 
     def _model_perf_multipliers(resolved_model: str) -> Tuple[float, float]:
@@ -1377,7 +1379,7 @@ async def _execute_headless_or_simulated_run(
                     "--max-turns",
                     str(blueprint.orchestrator.budgets.max_turns),
                 ]
-            elif harness == "opencode":
+            elif harness in ("opencode", "opencode_v2"):
                 cmd = [binary_path, "run", single_line_prompt, "-m", orch_resolved_model, "--format", "json"]
             else:
                 # Antigravity (agy.EXE) uses -p <prompt> [--model <model>] --output-format stream-json --dangerously-skip-permissions

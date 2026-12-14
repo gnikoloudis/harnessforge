@@ -3,7 +3,7 @@ kind: AgentArchitecture
 metadata:
   id: memory-augmented-sdlc-react-python
   name: Memory-Augmented SDLC (React+Python)
-  version: 1.0.0
+  version: 1.0.1
   description: Memory-augmented 3-subagent SDLC pipeline combining shared semantic project memory, session
     working memory JSON, Knowledge Graph MCP memory, private per-agent scratchpads, least-privilege read/read_write
     enforcement, and auto-generated /recall + /remember skills.
@@ -100,6 +100,7 @@ subagents:
     native_scope: null
     auto_memory_enabled: null
     mcp_server_id: null
+    mcp_write_scope: null
     max_entries: null
     retention_policy: null
     flush_on_compact: false
@@ -158,6 +159,7 @@ subagents:
     native_scope: null
     auto_memory_enabled: null
     mcp_server_id: null
+    mcp_write_scope: null
     max_entries: null
     retention_policy: null
     flush_on_compact: true
@@ -179,8 +181,12 @@ subagents:
   model: fast
   harness_models: {}
   system_prompt: 'You are the independent QA & Verification Critic (`verifier`). Never modify project
-    source files or shared memory. Run `pytest -v` and `git diff`, record test regression trends in private
-    `verifier_history`, and conclude with `VERDICT: PASS` or `VERDICT: FAIL`.'
+    source files or shared memory. Before running `git diff` or `git status`, verify `git rev-parse --is-inside-work-tree`
+    (if not a git repository, report an explicit environment precondition `WARN`, or `VERDICT: FAIL` if diff
+    verification is required). Run `pytest -v` (and support `python -m pytest --collect-only` for test readiness);
+    treat pytest exit code `5` ("no tests collected") as a reportable `WARN` / precondition gap rather than
+    silently returning `VERDICT: PASS`. Record test regression trends in private `verifier_history` and conclude
+    with `VERDICT: PASS` or `VERDICT: FAIL`.'
   tools:
   - read
   - grep
@@ -224,6 +230,7 @@ subagents:
     native_scope: null
     auto_memory_enabled: null
     mcp_server_id: null
+    mcp_write_scope: null
     max_entries: null
     retention_policy: null
     flush_on_compact: false
@@ -239,6 +246,7 @@ subagents:
     - python -m pytest
     - git diff
     - git status
+    - git rev-parse
     blocked_commands:
     - rm -rf /
   max_turns: 12
@@ -289,14 +297,7 @@ skills:
     \ algorithms=[ALGORITHM])\n        subject: str | None = data.get(\"sub\")\n        if subject is\
     \ None:\n            raise ValueError\n        return subject\n    except (JWTError, ValueError):\n\
     \        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=\"Invalid credentials\"\
-    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Reference Guide\n\nLoad detailed\
-    \ guidance based on context:\n\n| Topic | Reference | Load When |\n|-------|-----------|-----------|\n\
-    | Pydantic V2 | `references/pydantic-v2.md` | Creating schemas, validation, model_config |\n| SQLAlchemy\
-    \ | `references/async-sqlalchemy.md` | Async database, models, CRUD operations |\n| Endpoints | `references/endpoints-routing.md`\
-    \ | APIRouter, dependencies, routing |\n| Authentication | `references/authentication.md` | JWT, OAuth2,\
-    \ get_current_user |\n| Testing | `references/testing-async.md` | pytest-asyncio, httpx, fixtures\
-    \ |\n| Django Migration | `references/migration-from-django.md` | Migrating from Django/DRF to FastAPI\
-    \ |\n\n## Constraints\n\n### MUST DO\n- Use type hints everywhere (FastAPI requires them)\n- Use Pydantic\
+    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Constraints\n\n### MUST DO\n- Use type hints everywhere (FastAPI requires them)\n- Use Pydantic\
     \ V2 syntax (`field_validator`, `model_validator`, `model_config`)\n- Use `Annotated` pattern for\
     \ dependency injection\n- Use async/await for all I/O operations\n- Use `X | None` instead of `Optional[X]`\n\
     - Return proper HTTP status codes\n- Document endpoints (auto-generated OpenAPI)\n\n### MUST NOT DO\n\
@@ -323,14 +324,7 @@ skills:
     \ review reported errors, fix all type issues, and re-run until clean before proceeding\n5. **Optimize**\
     \ - Apply memoization where needed, ensure accessibility; if new type errors are introduced, return\
     \ to step 4\n6. **Test** - Write tests with React Testing Library; if any assertions fail, debug and\
-    \ fix before submitting\n\n## Reference Guide\n\nLoad detailed guidance based on context:\n\n| Topic\
-    \ | Reference | Load When |\n|-------|-----------|-----------|\n| Server Components | `references/server-components.md`\
-    \ | RSC patterns, Next.js App Router |\n| React 19 | `references/react-19-features.md` | use() hook,\
-    \ useActionState, forms |\n| State Management | `references/state-management.md` | Context, Zustand,\
-    \ Redux, TanStack |\n| Hooks | `references/hooks-patterns.md` | Custom hooks, useEffect, useCallback\
-    \ |\n| Performance | `references/performance.md` | memo, lazy, virtualization |\n| Testing | `references/testing-react.md`\
-    \ | Testing Library, mocking |\n| Class Migration | `references/migration-class-to-modern.md` | Converting\
-    \ class components to hooks/RSC |\n\n## Key Patterns\n\n### Server Component (Next.js App Router)\n\
+    \ fix before submitting\n\n## Key Patterns\n\n### Server Component (Next.js App Router)\n\
     ```tsx\n// app/users/page.tsx — Server Component, no \"use client\"\nimport { db } from '@/lib/db';\n\
     \ninterface User {\n  id: string;\n  name: string;\n}\n\nexport default async function UsersPage()\
     \ {\n  const users: User[] = await db.user.findMany();\n\n  return (\n    <ul>\n      {users.map((user)\
@@ -479,13 +473,6 @@ skills:
     /api/users?version=1
 
     ```
-
-
-    ## Detailed patterns and worked examples
-
-
-    Detailed pattern documentation lives in `references/details.md`. Read that file when the navigation
-    tier above is insufficient.
 
 
     ## Best Practices
@@ -645,6 +632,17 @@ mcp_servers:
     MCP_MODE: stdio
     LOG_LEVEL: error
     DISABLE_CONSOLE_OUTPUT: 'true'
+- id: harnessforge
+  description: Harnessgforge MCP
+  transport: stdio
+  command: ${WORKSPACE}/.venv/Scripts/python.exe
+  args:
+  - -m
+  - app.mcp.server
+  cwd: ${WORKSPACE}
+  url: null
+  headers: {}
+  env: {}
 memory_stores:
 - id: project_memory
   name: Shared Project Memory
@@ -659,6 +657,7 @@ memory_stores:
   native_scope: null
   auto_memory_enabled: null
   mcp_server_id: null
+  mcp_write_scope: null
   max_entries: 200
   retention_policy: Retain verified architectural decisions and recurring root causes; prune transient
     logs.
@@ -678,6 +677,7 @@ memory_stores:
   native_scope: null
   auto_memory_enabled: null
   mcp_server_id: null
+  mcp_write_scope: null
   max_entries: 100
   retention_policy: null
   flush_on_compact: true
@@ -695,7 +695,6 @@ memory_stores:
   seed_content: ''
   native_scope: null
   auto_memory_enabled: null
-  mcp_server_id: memory-kg
   mcp_server:
     id: memory-kg
     description: Knowledge Graph Memory Server for entities, relations, and persistent observations
@@ -708,6 +707,8 @@ memory_stores:
     url: null
     headers: {}
     env: {}
+  mcp_server_id: memory-kg
+  mcp_write_scope: null
   max_entries: null
   retention_policy: null
   flush_on_compact: false
@@ -830,3 +831,6 @@ visual_layout:
     hook_guard_2:
       x: 594.0
       y: -242.0
+    harnessforge:
+      x: 546.0
+      y: -18.0

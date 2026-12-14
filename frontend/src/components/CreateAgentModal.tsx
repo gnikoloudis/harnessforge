@@ -9,6 +9,7 @@ import type {
   RoleSpec,
   SubagentSpec,
 } from "../types";
+import { canonicalModelHarness } from "../types";
 import { parseMcpServersPayload } from "../utils/mcpJson";
 import { AVAILABLE_AGENT_TOOLS } from "../utils/roles";
 
@@ -516,12 +517,12 @@ export const CreateAgentModal: React.FC<Props> = ({
                   <optgroup label="Abstract Tiers">
                     {(["reasoning", "coding", "fast", "default"] as const).map((tier) => (
                       <option key={tier} value={tier}>
-                        {tier} → {harnessModels?.tier_map?.[targetHarness]?.[tier] || tier}
+                        {tier} → {harnessModels?.tier_map?.[canonicalModelHarness(targetHarness)]?.[tier] || tier}
                       </option>
                     ))}
                   </optgroup>
                   <optgroup label="Native Models">
-                    {(harnessModels?.native_models?.[targetHarness] || []).map((m) => (
+                    {(harnessModels?.native_models?.[canonicalModelHarness(targetHarness)] || []).map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.label}
                       </option>

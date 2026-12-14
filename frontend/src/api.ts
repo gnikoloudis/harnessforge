@@ -126,19 +126,38 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  inspectSkillDir: (sourceDir: string) =>
+  inspectSkillDir: (sourceDir: string, includeContents = true) =>
     request<{
       source_dir: string;
       has_skill_md: boolean;
       id: string;
       name: string;
       description: string;
+      instructions?: string;
       instructions_preview: string;
       files: string[];
+      bundle_files?: import("./types").SkillFileSpec[];
+      skipped_files?: string[];
       counts: { references: number; scripts: number; assets: number; resources: number; other: number };
     }>("/blueprints/inspect-skill-dir", {
       method: "POST",
-      body: JSON.stringify({ source_dir: sourceDir }),
+      body: JSON.stringify({ source_dir: sourceDir, include_contents: includeContents }),
+    }),
+  parseSkillUpload: (files: import("./types").SkillFileSpec[], fallbackName?: string) =>
+    request<{
+      has_skill_md: boolean;
+      id: string;
+      name: string;
+      description: string;
+      instructions: string;
+      instructions_preview: string;
+      files: string[];
+      bundle_files: import("./types").SkillFileSpec[];
+      skipped_files: string[];
+      counts: { references: number; scripts: number; assets: number; resources: number; other: number };
+    }>("/blueprints/parse-skill-upload", {
+      method: "POST",
+      body: JSON.stringify({ files, fallback_name: fallbackName }),
     }),
   compilePreview: (
     architectureId: string,

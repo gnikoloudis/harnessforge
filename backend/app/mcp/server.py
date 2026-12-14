@@ -22,8 +22,14 @@ from mcp.server.mcpserver import MCPServer
 from app.compilers import compile_architecture, deploy_compiled_files
 from app.compilers.base import (
     DEFAULT_MODEL_TIER_MAP,
+    detect_memory_grant_contradictions,
     discover_and_inject_external_docs,
+    find_missing_skill_references,
+    inspect_skill_directory,
+    load_skill_bundle_files,
     resolve_compiled_mcp_registry,
+    resolve_effective_skill_slug,
+    resolve_skill_source_dir,
 )
 from app.config import BLUEPRINTS_DIR, ROOT_DIR, TASKS_DIR, ensure_directories, settings
 from app.db.database import get_run, init_db
@@ -61,6 +67,8 @@ from app.schemas.blueprint import (
     MemoryFlowSpec,
     MemoryStoreSpec,
     NodePosition,
+    SkillFileSpec,
+    SkillSpec,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
@@ -71,6 +79,7 @@ from app.schemas.blueprint import (
     TopologyEdge,
     TopologySpec,
     VisualLayout,
+    canonical_model_harness,
     compact_pattern_config_dict,
     validate_safe_slug_id,
 )
@@ -623,6 +632,21 @@ def _collect_blueprint_warnings(
         if tgt and tgt != "*" and tgt not in agent_ids:
             warnings.append(f"Hook '{hk.id}' targets unknown agent '{hk.target_agent}'.")
 
+    for sk in bp.skills:
+        sk_slug = resolve_effective_skill_slug(sk)
+        if sk.source_dir and sk.source_dir.strip():
+            resolved_dir = resolve_skill_source_dir(sk.source_dir)
+            if resolved_dir is None and not sk.files:
+                warnings.append(
+                    f"Skill '{sk.id}' has unresolved source_dir '{sk.source_dir}' and no embedded files."
+                )
+        bundle_files, effective_body = load_skill_bundle_files(sk, f"skills/{sk_slug}")
+        missing_refs = find_missing_skill_references(bundle_files, effective_body)
+        if missing_refs:
+            warnings.append(
+                f"Skill '{sk.id}' references missing bundled file(s): {', '.join(missing_refs)}."
+            )
+
     if raw_edges:
         kept_ids = {e.id for e in bp.topology.edges}
         for idx, raw_e in enumerate(raw_edges):
@@ -641,6 +665,7 @@ def _collect_blueprint_warnings(
                     f"Topology edge '{eid}' ({src} -> {tgt}) was pruned or deduplicated during normalization."
                 )
 
+    warnings.extend(detect_memory_grant_contradictions(bp))
     return warnings
 
 
@@ -1135,7 +1160,7 @@ def describe_and_build_system(
 
     Args:
         description: Plain-English description of the multi-agent system, its purpose, roles, and workflow.
-        target_harness: Primary target harness ('antigravity', 'claude_code', or 'opencode').
+        target_harness: Primary target harness ('antigravity', 'claude_code', 'opencode', or 'opencode_v2').
         topology_pattern: Workflow pattern (7 canonical patterns or 6 classic patterns).
         mcp_servers: Comma-separated list of independent MCP server IDs (e.g. 'code-graph, sqlite, yahoofinance').
         system_id: Optional safe slug ID for the architecture. If empty, derived from description/spec.
@@ -1148,7 +1173,7 @@ def describe_and_build_system(
         orchestrator_json: Optional custom orchestrator configuration dict/JSON.
         subagents_json: Optional list/JSON array of custom SubagentSpec dicts.
         roles_json: Optional list/JSON array of RoleSpec dicts.
-        skills_json: Optional list/JSON array of SkillSpec dicts.
+        skills_json: Optional list/JSON array of SkillSpec dicts (each may include optional `files`: [{"path", "content", "encoding", "executable"}]).
         commands_json: Optional list/JSON array of CommandSpec dicts.
         hooks_json: Optional list/JSON array of HookSpec dicts.
         edges_json: Optional list/JSON array of TopologyEdge dicts.
@@ -1166,7 +1191,7 @@ def describe_and_build_system(
     """
     _ensure_backend_ready()
 
-    valid_harnesses = ("antigravity", "claude_code", "opencode")
+    valid_harnesses = ("antigravity", "claude_code", "opencode", "opencode_v2")
     if target_harness not in valid_harnesses:
         return json.dumps(
             {
@@ -1299,19 +1324,22 @@ def describe_and_build_system(
     default_orch_models = {
         "antigravity": "gemini-4-argon-medium",
         "claude_code": "claude-3-5-sonnet-20241022",
-        "opencode": "deepseek-v4.1-flash-free",
+        "opencode": DEFAULT_MODEL_TIER_MAP["opencode"]["default"],
+        "opencode_v2": DEFAULT_MODEL_TIER_MAP["opencode"]["default"],
     }
     default_subagent_models = {
         "antigravity": "gemini-4-argon-high",
         "claude_code": "claude-3-5-sonnet-20241022",
-        "opencode": "big-pickle",
+        "opencode": DEFAULT_MODEL_TIER_MAP["opencode"]["coding"],
+        "opencode_v2": DEFAULT_MODEL_TIER_MAP["opencode"]["coding"],
     }
     default_verifier_models = {
         "antigravity": "gemini-4-neon-high",
         "claude_code": "claude-3-5-sonnet-20241022",
-        "opencode": "deepseek-v4.1-flash-free",
+        "opencode": DEFAULT_MODEL_TIER_MAP["opencode"]["reasoning"],
+        "opencode_v2": DEFAULT_MODEL_TIER_MAP["opencode"]["reasoning"],
     }
-    harness_tier_defaults = DEFAULT_MODEL_TIER_MAP.get(target_harness, {})  # type: ignore[arg-type]
+    harness_tier_defaults = DEFAULT_MODEL_TIER_MAP.get(canonical_model_harness(target_harness), {})  # type: ignore[arg-type]
 
     # Resolve topology pattern & enforcement mode
     topo_raw: Dict[str, Any] = copy.deepcopy(base_spec.get("topology")) if isinstance(base_spec.get("topology"), dict) else {}
@@ -3026,7 +3054,7 @@ def compile_and_deploy_system(
 
     Args:
         blueprint_id: Blueprint ID (optional when `blueprint_yaml` or `blueprint_spec` is provided).
-        harness: Target harness ('antigravity', 'claude_code', or 'opencode').
+        harness: Target harness ('antigravity', 'claude_code', 'opencode', or 'opencode_v2').
         target_workspace_dir: Directory where the system should be deployed.
         external_docs_dir: Optional path to external reference documentation directory.
         blueprint_yaml: Optional inline YAML string of the AgentArchitecture blueprint.
@@ -3039,7 +3067,7 @@ def compile_and_deploy_system(
     """
     _ensure_backend_ready()
 
-    valid_harnesses = ["antigravity", "claude_code", "opencode"]
+    valid_harnesses = ["antigravity", "claude_code", "opencode", "opencode_v2"]
     if harness not in valid_harnesses:
         return json.dumps(
             {"status": "error", "message": f"Invalid harness `{harness}`. Must be one of {valid_harnesses}."}
@@ -3175,7 +3203,7 @@ def import_blueprint_from_directory(
 
     Args:
         directory_path: Path to the directory to reverse-compile (absolute or relative to repo root).
-        harness: Harness mode ('auto', 'antigravity', 'claude_code', 'opencode', or 'generic').
+        harness: Harness mode ('auto', 'antigravity', 'claude_code', 'opencode', 'opencode_v2', or 'generic').
         plugin_id: Optional Antigravity plugin ID under .agents/plugins/ when multiple plugins exist.
         blueprint_id: Optional slug ID override for the imported blueprint.
         name: Optional human-readable display name override for the imported blueprint.
@@ -3343,7 +3371,7 @@ def run_benchmark_task(
     Args:
         blueprint_id: Architecture blueprint ID.
         task_id: Benchmark task ID.
-        harness: Target harness ('antigravity', 'claude_code', or 'opencode').
+        harness: Target harness ('antigravity', 'claude_code', 'opencode', or 'opencode_v2').
         mode: Execution mode ('simulated_benchmark', 'headless', 'interactive').
         custom_prompt_override: Optional override for the benchmark task prompt.
 
@@ -3364,7 +3392,7 @@ def run_benchmark_task(
     if not found_task:
         return json.dumps({"status": "error", "message": f"Task `{clean_task_id}` not found."})
 
-    harness_val = harness if harness in ["antigravity", "claude_code", "opencode"] else "antigravity"
+    harness_val = harness if harness in ["antigravity", "claude_code", "opencode", "opencode_v2"] else "antigravity"
     mode_val = mode if mode in ["simulated_benchmark", "headless", "interactive"] else "simulated_benchmark"
 
     try:
@@ -3488,6 +3516,113 @@ def get_advisor_recommendations(run_id: str) -> str:
         )
     except Exception as exc:
         return json.dumps({"status": "error", "message": f"Failed to generate advisor suggestions: {exc}"})
+
+
+@mcp_server.tool()
+def import_skill_directory(
+    architecture_id: str,
+    source_dir: str,
+    embed_files: bool = True,
+    link_source_dir: bool = False,
+    assign_to_agents: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Load a multi-file skill folder (SKILL.md + references/, scripts/, assets/, resources/) and upsert it into a blueprint.
+
+    Args:
+        architecture_id: Saved target blueprint ID.
+        source_dir: Path to the local skill folder containing SKILL.md and supporting files.
+        embed_files: When True (default), embed supporting files portably inside SkillSpec.files.
+        link_source_dir: When True, keep source_dir linked on disk in addition to any embedded files.
+        assign_to_agents: Optional list of orchestrator/subagent IDs to bind to this skill via skill edges.
+
+    Returns:
+        Structured dictionary with status, skill_id, embedded_file_count, counts, skipped_files, and warnings.
+    """
+    _ensure_backend_ready()
+    try:
+        clean_bp_id = validate_safe_slug_id(architecture_id, "blueprint")
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+
+    found = _storage_get_blueprint(clean_bp_id)
+    if not found:
+        return {"status": "error", "message": f"Blueprint `{clean_bp_id}` not found."}
+
+    bp = found[0].model_copy(deep=True)
+    try:
+        inspected = inspect_skill_directory(source_dir, include_contents=embed_files)
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+    skill_id = str(inspected["id"]).strip()
+    embedded: List[SkillFileSpec] = (
+        [SkillFileSpec.model_validate(item) for item in inspected.get("bundle_files", [])]
+        if embed_files
+        else []
+    )
+    new_skill = SkillSpec(
+        id=skill_id,
+        name=str(inspected["name"]),
+        description=str(inspected["description"]),
+        instructions=str(inspected.get("instructions") or inspected.get("instructions_preview") or ""),
+        source_dir=str(inspected["source_dir"]) if link_source_dir else None,
+        files=embedded,
+    )
+
+    existing_idx = next((idx for idx, s in enumerate(bp.skills) if s.id == skill_id), None)
+    action = "updated" if existing_idx is not None else "added"
+    if existing_idx is not None:
+        bp.skills[existing_idx] = new_skill
+    else:
+        bp.skills.append(new_skill)
+
+    valid_agent_ids = {bp.orchestrator.id} | {sa.id for sa in bp.subagents}
+    assigned_ok: List[str] = []
+    unknown_agents: List[str] = []
+    existing_skill_edges = {(e.source, e.target) for e in bp.topology.edges}
+    next_order = max((e.order for e in bp.topology.edges), default=0) + 1
+
+    for raw_ag in assign_to_agents or []:
+        ag_id = str(raw_ag).strip()
+        if not ag_id:
+            continue
+        if ag_id not in valid_agent_ids:
+            unknown_agents.append(ag_id)
+            continue
+        assigned_ok.append(ag_id)
+        if (ag_id, skill_id) not in existing_skill_edges:
+            bp.topology.edges.append(
+                TopologyEdge(
+                    id=f"e_{ag_id}_{skill_id}",
+                    source=ag_id,
+                    target=skill_id,
+                    condition=f"Applies /{skill_id}",
+                    order=next_order,
+                    required=False,
+                    max_loops=1,
+                )
+            )
+            existing_skill_edges.add((ag_id, skill_id))
+            next_order += 1
+
+    saved_bp, _yaml, _path = _storage_save_blueprint(bp)
+    warnings = _collect_blueprint_warnings(saved_bp)
+    warnings.extend(inspected.get("skipped_files") or [])
+    if unknown_agents:
+        warnings.append(f"Ignored unknown agent ID(s) in assign_to_agents: {', '.join(unknown_agents)}")
+
+    return {
+        "status": "success",
+        "action": action,
+        "architecture_id": saved_bp.metadata.id,
+        "skill_id": skill_id,
+        "embedded_file_count": len(embedded),
+        "source_dir": new_skill.source_dir,
+        "assigned_agents": assigned_ok,
+        "counts": inspected.get("counts", {}),
+        "skipped_files": inspected.get("skipped_files", []),
+        "warnings": warnings,
+    }
 
 
 def main() -> None:

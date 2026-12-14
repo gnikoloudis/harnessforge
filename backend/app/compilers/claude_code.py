@@ -70,6 +70,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
         )
         from app.compilers.base import (
             build_standard_mcp_servers_map,
+            find_missing_skill_references,
             load_skill_bundle_files,
             normalize_single_line,
             render_subagent_system_prompt_body,
@@ -81,7 +82,9 @@ class ClaudeCodeAdapter(HarnessAdapter):
 
         blueprint.normalize_topology_edges()
         registry = resolve_compiled_mcp_registry(blueprint)
-        effective_skills, _ = resolve_effective_skills_with_memory(blueprint)
+        effective_skills, _ = resolve_effective_skills_with_memory(
+            blueprint, target_harness=self.harness_type
+        )
 
         # 1. CLAUDE.md (Root Orchestrator & Topology Routing Contract)
         claude_md_content = self.render_routing_contract_markdown(blueprint, compiled_registry=registry)
@@ -142,10 +145,16 @@ class ClaudeCodeAdapter(HarnessAdapter):
 
         # 3. Skills & Slash Commands -> .claude/skills/<slug>/** (including references/scripts/assets) and .claude/commands/<slug>.md
 
+        skill_notes: List[str] = []
         for sk in effective_skills:
             slug = resolve_effective_skill_slug(sk)
             bundle_files, effective_body = load_skill_bundle_files(sk, f".claude/skills/{slug}")
             files.extend(bundle_files)
+            missing_refs = find_missing_skill_references(bundle_files, effective_body)
+            if missing_refs:
+                skill_notes.append(
+                    f"Warning: skill `{slug}` references missing bundled file(s): {', '.join(missing_refs)}"
+                )
             files.append(
                 CompiledFile(
                     relative_path=f".claude/commands/{slug}.md",
@@ -379,6 +388,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
                 "Compiled root orchestrator and topology matrix into CLAUDE.md",
                 f"Generated {len(blueprint.subagents)} subagent(s) under .claude/agents/",
                 "Injected dual-mode PreToolUse/PostToolUse/SubagentStop/Stop hooks in .claude/settings.local.json",
+                *skill_notes,
             ],
             memory_excludes=memory_excludes,
         )

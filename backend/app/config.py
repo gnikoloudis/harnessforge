@@ -62,17 +62,28 @@ def build_default_provider_pricing() -> Dict[str, Dict[str, TokenPriceRate]]:
     }
 
 
+def resolve_pricing_provider_id(provider_id: str) -> str:
+    """Normalize provider/harness aliases (e.g. 'opencode_v2' -> 'opencode') for pricing lookups."""
+    cleaned = (provider_id or "").strip().lower()
+    return "opencode" if cleaned in ("opencode", "opencode_v2") else cleaned
+
+
 class TokenPricingConfig(SanitizedBaseModel):
     """Configurable token pricing per LLM provider & tier, plus optional per-model ID overrides."""
 
     providers: Dict[str, Dict[str, TokenPriceRate]] = Field(default_factory=build_default_provider_pricing)
     model_overrides: Dict[str, TokenPriceRate] = Field(default_factory=dict)
 
+    def get_provider_tiers(self, provider_id: str) -> Optional[Dict[str, TokenPriceRate]]:
+        """Look up tier rates for a provider ID, falling back 'opencode_v2' -> 'opencode'."""
+        cleaned = (provider_id or "").strip().lower()
+        return self.providers.get(cleaned) or self.providers.get(resolve_pricing_provider_id(cleaned))
+
 
 class AppUserConfig(SanitizedBaseModel):
     """User-configurable application settings persisted to .harness-data/app_config.json."""
 
-    target_harness: Literal["claude_code", "antigravity", "opencode"] = Field(
+    target_harness: Literal["claude_code", "antigravity", "opencode", "opencode_v2"] = Field(
         default="claude_code",
         description="Selected target harness for the session.",
     )
@@ -127,7 +138,7 @@ class JudgeProviderConfig(SanitizedBaseModel):
         default="harness_cli",
         description="Whether to use an installed harness CLI (claude/opencode/agy) or direct LLM API key.",
     )
-    harness_cli: Literal["claude_code", "opencode", "antigravity"] = Field(
+    harness_cli: Literal["claude_code", "opencode", "opencode_v2", "antigravity"] = Field(
         default="claude_code",
         description="Which harness CLI to invoke when mode == 'harness_cli'.",
     )

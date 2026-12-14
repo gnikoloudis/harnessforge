@@ -96,6 +96,21 @@ def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
 
     _compact_command_list(data.get("commands"))
 
+    if isinstance(data.get("skills"), list):
+        for sk_item in data["skills"]:
+            if not isinstance(sk_item, dict):
+                continue
+            raw_files = sk_item.get("files")
+            if not raw_files:
+                sk_item.pop("files", None)
+            elif isinstance(raw_files, list):
+                for bf in raw_files:
+                    if isinstance(bf, dict):
+                        if bf.get("encoding") == "utf-8":
+                            bf.pop("encoding", None)
+                        if bf.get("executable") is None:
+                            bf.pop("executable", None)
+
     if not data.get("memory_stores"):
         data.pop("memory_stores", None)
     else:

@@ -412,7 +412,7 @@ def test_compilers_claude_antigravity_opencode_emit_memory_artifacts(tmp_path: P
     )
     assert agy_paths.count("docs/scratch_memory.md") == 1
 
-    # 3. OpenCode
+    # 3. OpenCode V1
     oc_res = compile_architecture(bp, "opencode")
     oc_map = {f.relative_path: f.content for f in oc_res.files}
     oc_cfg = json.loads(oc_map["opencode.json"])
@@ -429,17 +429,42 @@ def test_compilers_claude_antigravity_opencode_emit_memory_artifacts(tmp_path: P
         "ALL_MEMORY_PATHS",
         "COMPACTION_FLUSH_STORES",
         "CONTEXT_COMPACTION_PCT",
+        "export const HarnessForgeEvalPlugin",
+        '"tool.execute.before"',
+        '"tool.execute.after"',
+        '"experimental.session.compacting"',
+        '"session.idle"',
+        "output.context.push",
+        "runHookRunner",
+    ):
+        assert ident in ts_plugin
+    assert "ctx.session.hook(" not in ts_plugin
+
+    # 3b. OpenCode V2
+    oc2_res = compile_architecture(bp, "opencode_v2")
+    oc2_map = {f.relative_path: f.content for f in oc2_res.files}
+    oc2_cfg = json.loads(oc2_map["opencode.json"])
+    assert oc2_cfg["instructions"] == oc_cfg["instructions"]
+    ts2_plugin = oc2_map[".opencode/plugins/harness_eval_telemetry.ts"]
+    for ident in (
+        "READONLY_MEMORY_BY_AGENT",
+        "WRITABLE_MEMORY_BY_AGENT",
+        "ALL_MEMORY_PATHS",
+        "COMPACTION_FLUSH_STORES",
+        "CONTEXT_COMPACTION_PCT",
         "export default {",
         'id: "harness-eval-telemetry"',
         "async setup(",
         'ctx.tool.hook("execute.before"',
         'ctx.tool.hook("execute.after"',
         'ctx.session.hook("compaction"',
-        'ctx.session.hook("experimental.idle"',
-        '{ type: "text", text: summaryMsg }',
+        "experimental.stopping",
+        "session.execution.succeeded",
+        '{ type: "text", text: ctxText }',
+        "runHookRunner",
     ):
-        assert ident in ts_plugin
-    assert "export const HarnessForgeEvalPlugin" not in ts_plugin
+        assert ident in ts2_plugin
+    assert "experimental.idle" not in ts2_plugin
 
     # 4. deploy_compiled_files preserve_existing_memory behavior & return summary
     ws = tmp_path / "deploy_ws"

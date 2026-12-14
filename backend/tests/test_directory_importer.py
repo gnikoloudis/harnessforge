@@ -321,7 +321,7 @@ def test_error_cases_and_malformed_json_warning(tmp_path: Path):
     assert any("Skipped malformed JSON file" in w and "settings.local.json" in w for w in prev.diagnostics.warnings)
 
 
-@pytest.mark.parametrize("harness", ["claude_code", "antigravity", "opencode"])
+@pytest.mark.parametrize("harness", ["claude_code", "antigravity", "opencode", "opencode_v2"])
 def test_lossless_roundtrip_compile_and_import_all_harnesses(tmp_path: Path, harness: str):
     """Compile a rich blueprint (canonical pattern, roles, skill bundles, commands, hooks, dual MCP scopes) and import back losslessly."""
     orig = _build_rich_blueprint(tmp_path, bp_id=f"roundtrip-{harness.replace('_', '-')}")
@@ -887,8 +887,9 @@ def test_mcp_tool_import_and_18_tools_registered(tmp_path: Path, isolated_bluepr
     """MCP import_blueprint_from_directory works in dry_run and commit modes, and FastMCP exposes all 20 tools."""
     tools = asyncio.run(mcp_server.list_tools())
     tool_names = {t.name for t in tools}
-    assert len(tool_names) == 20
+    assert len(tool_names) == 21
     assert "import_blueprint_from_directory" in tool_names
+    assert "import_skill_directory" in tool_names
     assert "upsert_blueprint_memory" in tool_names
     assert "remove_blueprint_memory" in tool_names
 
@@ -1051,7 +1052,7 @@ def test_unified_commands_roundtrip_topology_and_heuristic_across_harnesses(tmp_
         ),
     ]
 
-    for harness in ("claude_code", "opencode", "antigravity"):
+    for harness in ("claude_code", "opencode", "opencode_v2", "antigravity"):
         ws = tmp_path / f"ws_cmd_{harness}"
         compiled = compile_architecture(orig, harness=harness, workspace_dir=str(ws))
         deploy_compiled_files(compiled, ws)

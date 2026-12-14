@@ -116,6 +116,13 @@ def test_describe_and_build_system_financial():
         insp = json.loads(inspect_blueprint(bp_id))
         assert insp["status"] == "success"
         assert insp["id"] == bp_id
+        # Verify opencode tier models use valid opencode/ prefixes (matching DEFAULT_MODEL_TIER_MAP)
+        assert insp["blueprint"]["orchestrator"]["model"] in ("default", "reasoning", "coding", "fast") or str(
+            insp["blueprint"]["orchestrator"]["model"]
+        ).startswith("opencode/")
+        oc_hm = insp["blueprint"]["orchestrator"].get("harness_models", {})
+        if "opencode" in oc_hm:
+            assert oc_hm["opencode"].startswith("opencode/")
 
         bp = yaml_to_blueprint(res["yaml"])
         assert bp.hooks == []
@@ -151,6 +158,13 @@ def test_describe_and_build_system_tdd():
         insp = json.loads(inspect_blueprint(bp_id))
         assert insp["status"] == "success"
         assert insp["id"] == bp_id
+        # Verify opencode tier models use valid opencode/ prefixes (matching DEFAULT_MODEL_TIER_MAP)
+        assert insp["blueprint"]["orchestrator"]["model"] in ("default", "reasoning", "coding", "fast") or str(
+            insp["blueprint"]["orchestrator"]["model"]
+        ).startswith("opencode/")
+        oc_hm = insp["blueprint"]["orchestrator"].get("harness_models", {})
+        if "opencode" in oc_hm:
+            assert oc_hm["opencode"].startswith("opencode/")
     finally:
         _storage_delete_blueprint(bp_id)
 
@@ -176,6 +190,13 @@ def test_describe_and_build_system_security():
         insp = json.loads(inspect_blueprint(bp_id))
         assert insp["status"] == "success"
         assert insp["id"] == bp_id
+        # Verify opencode tier models use valid opencode/ prefixes (matching DEFAULT_MODEL_TIER_MAP)
+        assert insp["blueprint"]["orchestrator"]["model"] in ("default", "reasoning", "coding", "fast") or str(
+            insp["blueprint"]["orchestrator"]["model"]
+        ).startswith("opencode/")
+        oc_hm = insp["blueprint"]["orchestrator"].get("harness_models", {})
+        if "opencode" in oc_hm:
+            assert oc_hm["opencode"].startswith("opencode/")
     finally:
         _storage_delete_blueprint(bp_id)
 
@@ -233,6 +254,18 @@ def test_validate_save_inspect_and_compile(tmp_path: Path):
         mcp_json_content = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
         assert "mcpServers" in mcp_json_content
         assert "sqlite" in mcp_json_content["mcpServers"]
+
+        # 5b. Compile and deploy OpenCode V2 to isolated target dir
+        oc2_dir = tmp_path / "oc2_deploy"
+        oc2_deploy_raw = compile_and_deploy_system(
+            blueprint_id=bp_id,
+            harness="opencode_v2",
+            target_workspace_dir=str(oc2_dir),
+        )
+        oc2_deploy_res = json.loads(oc2_deploy_raw)
+        assert oc2_deploy_res["status"] == "success"
+        assert (oc2_dir / "opencode.json").exists()
+        assert (oc2_dir / ".opencode" / "plugins" / "harness_eval_telemetry.ts").exists()
     finally:
         # 6. Cleanup test blueprint
         _storage_delete_blueprint(bp_id)
@@ -1320,9 +1353,10 @@ def test_mcp_server_v2_registration_and_tool_dispatch(monkeypatch: pytest.Monkey
     # a. Server instance is mcp>=2.0.0 MCPServer
     assert isinstance(mcp_server, MCPServer)
 
-    # b. All 20 tools are registered with valid schema metadata
+    # b. All 21 tools are registered with valid schema metadata
     tools = asyncio.run(mcp_server.list_tools())
-    assert len(tools) == 20
+    assert len(tools) == 21
+    assert any(t.name == "import_skill_directory" for t in tools)
     for tool in tools:
         assert isinstance(tool.name, str) and tool.name.strip()
         assert isinstance(tool.description, str) and tool.description.strip()

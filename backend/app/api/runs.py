@@ -41,7 +41,7 @@ from app.runner.executor import (
     stop_active_run,
 )
 from app.runner.sandbox import prune_repo_worktrees, remove_isolated_sandbox
-from app.schemas.blueprint import HarnessType
+from app.schemas.blueprint import HarnessType, canonical_model_harness
 from app.schemas.evaluation import (
     ActiveRunStatusResponse,
     ClearStaleRunsResponse,
@@ -67,7 +67,7 @@ router = APIRouter(prefix="/api/runs", tags=["runs"])
 def api_harness_cli_status() -> Dict[str, Any]:
     """Check whether claude, antigravity (agy), and opencode CLIs are installed on the host."""
     result = {}
-    for h in ("claude_code", "antigravity", "opencode"):
+    for h in ("claude_code", "antigravity", "opencode", "opencode_v2"):
         avail, path_or_name = check_harness_cli_available(h)  # type: ignore[arg-type]
         result[h] = {"available": avail, "binary": path_or_name}
     return result
@@ -84,8 +84,23 @@ def api_update_harness_models(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Save updated per-harness tier mappings, custom native models, and enterprise OpenAI-compatible providers."""
     payload = sanitize_unicode_data(payload)
     curr = get_harness_models_config()
-    tier_map = payload.get("tier_map") or curr["tier_map"]
-    native_models = payload.get("native_models") or curr["native_models"]
+    raw_tier_map = payload.get("tier_map") or curr["tier_map"]
+    raw_native_models = payload.get("native_models") or curr["native_models"]
+    tier_map: Dict[str, Dict[str, str]] = {}
+    for hk, tv in raw_tier_map.items():
+        canon = canonical_model_harness(hk)
+        if isinstance(tv, dict):
+            tier_map.setdefault(canon, {}).update(tv)
+    native_models: Dict[str, List[Dict[str, str]]] = {}
+    for hk, nl in raw_native_models.items():
+        canon = canonical_model_harness(hk)
+        if isinstance(nl, list):
+            existing_bucket = native_models.setdefault(canon, [])
+            seen_ids = {m.get("id") for m in existing_bucket if isinstance(m, dict)}
+            for entry in nl:
+                if isinstance(entry, dict) and entry.get("id") not in seen_ids:
+                    existing_bucket.append(entry)
+                    seen_ids.add(entry.get("id"))
     custom_providers = payload.get("custom_providers") if "custom_providers" in payload else curr.get("custom_providers", [])
     return save_harness_models_config(tier_map, native_models, custom_providers)
 

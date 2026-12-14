@@ -814,6 +814,15 @@ export function updateSharedMemoryStore(
   return nextBp;
 }
 
+export const READONLY_MEMORY_GUIDANCE_RE =
+  /\b(?:never\s+(?:mutate|modify|write\s+to)|without\s+modifying|read[- ]only|read\s+graph\s+context\s+only|do\s+not\s+(?:mutate|modify|write\s+to))\b/i;
+
+export const SHARED_MEMORY_READONLY_ROLE_RE =
+  /\b(?:read[- ]only\s+shared\s+memory|never\s+modify[^.\n]*shared\s+memory|never\s+mutate[^.\n]*shared\s+memory)\b/i;
+
+const WRITE_MEMORY_GUIDANCE_RE =
+  /\b(?:persist|record|promote|append|write|update|add\s+or\s+update)\b/i;
+
 export function setAgentMemoryAccess(
   bp: AgentArchitecture,
   agentKind: AgentKind,
@@ -822,13 +831,42 @@ export function setAgentMemoryAccess(
   access: MemoryAccessMode | "none",
   instructions?: string
 ): AgentArchitecture {
+  const store =
+    getAgentPrivateMemories(bp, agentKind, agentId).find((pm) => pm.id === memoryId) ||
+    (bp.memory_stores || []).find((m) => m.id === memoryId);
+
   let nextBp = updateAgentMemoryAccessList(bp, agentKind, agentId, (curr) => {
     const existing = curr.find((b) => b.memory_id === memoryId);
     if (access === "none") {
       return curr.filter((b) => b.memory_id !== memoryId);
     }
-    const nextInstructions =
-      instructions !== undefined ? instructions : existing?.instructions || "";
+    let nextInstructions: string;
+    if (instructions !== undefined) {
+      nextInstructions = instructions;
+    } else if (existing) {
+      const prevInstr = existing.instructions || "";
+      if (
+        existing.access === "read" &&
+        access === "read_write" &&
+        READONLY_MEMORY_GUIDANCE_RE.test(prevInstr)
+      ) {
+        nextInstructions =
+          store?.backend === "mcp"
+            ? "Query existing graph/MCP context and record only verified, concise, deduplicated entries."
+            : "Recall prior context and persist only verified, concise, deduplicated decisions and findings.";
+      } else if (
+        existing.access === "read_write" &&
+        access === "read" &&
+        !READONLY_MEMORY_GUIDANCE_RE.test(prevInstr) &&
+        WRITE_MEMORY_GUIDANCE_RE.test(prevInstr)
+      ) {
+        nextInstructions = "Consult prior context without modifying this read-only store.";
+      } else {
+        nextInstructions = prevInstr;
+      }
+    } else {
+      nextInstructions = "";
+    }
     if (existing) {
       return curr.map((b) =>
         b.memory_id === memoryId
@@ -1782,4 +1820,148 @@ export function blueprintHasMemoryConfig(bp: AgentArchitecture | null | undefine
       (sa.private_memory || []).length > 0 ||
       Boolean(sa.native_memory_scope)
   );
+}
+
+export interface MemoryGrantContradiction {
+  kind: "binding" | "role_prompt";
+  agentId: string;
+  storeId?: string;
+  message: string;
+}
+
+function reconciledWriteGuidanceForStore(store?: MemoryStoreSpec): string {
+  return store?.backend === "mcp"
+    ? "Query existing graph/MCP context and record only verified, concise, deduplicated entries."
+    : "Recall prior context and persist only verified, concise, deduplicated decisions and findings.";
+}
+
+export function findMemoryGrantContradictions(
+  bp: AgentArchitecture
+): MemoryGrantContradiction[] {
+  const issues: MemoryGrantContradiction[] = [];
+  const sharedById = new Map((bp.memory_stores || []).map((m) => [m.id, m]));
+  const roleById = new Map((bp.roles || []).map((r) => [r.id, r]));
+
+  const inspectAgent = (
+    agentId: string,
+    roleText: string,
+    promptText: string,
+    bindings: AgentMemoryBinding[] | undefined,
+    privateMemories: MemoryStoreSpec[] | undefined
+  ) => {
+    const privIds = new Set((privateMemories || []).map((pm) => pm.id));
+    const rwSharedIds: string[] = [];
+
+    for (const b of bindings || []) {
+      if (
+        b.access === "read_write" &&
+        READONLY_MEMORY_GUIDANCE_RE.test(b.instructions || "")
+      ) {
+        issues.push({
+          kind: "binding",
+          agentId,
+          storeId: b.memory_id,
+          message: `Agent '@${agentId}' has read_write access on '${b.memory_id}' but read-only binding guidance: "${b.instructions}"`,
+        });
+      }
+      if (b.access === "read_write" && !privIds.has(b.memory_id)) {
+        rwSharedIds.push(b.memory_id);
+      }
+    }
+
+    if (rwSharedIds.length > 0) {
+      const combined = `${roleText}\n${promptText}`;
+      if (SHARED_MEMORY_READONLY_ROLE_RE.test(combined)) {
+        issues.push({
+          kind: "role_prompt",
+          agentId,
+          storeId: rwSharedIds[0],
+          message: `Agent '@${agentId}' has read_write shared memory grant(s) (${rwSharedIds.join(", ")}) conflicting with read-only shared memory wording in role/prompt.`,
+        });
+      }
+    }
+  };
+
+  inspectAgent(
+    bp.orchestrator.id,
+    bp.orchestrator.role || "",
+    bp.orchestrator.system_prompt || "",
+    bp.orchestrator.memory_access,
+    bp.orchestrator.private_memory
+  );
+
+  for (const sa of bp.subagents || []) {
+    const roleDesc = (sa.role_id && roleById.get(sa.role_id)?.description) || sa.role || "";
+    inspectAgent(
+      sa.id,
+      `${sa.role || ""}\n${roleDesc}`,
+      sa.system_prompt || "",
+      sa.memory_access,
+      sa.private_memory
+    );
+  }
+
+  void sharedById;
+  return issues;
+}
+
+function scrubSharedMemoryReadonlyText(text: string): string {
+  return text
+    .replace(/\bread[- ]only\s+shared\s+memory\s+access\b/gi, "scoped shared memory access")
+    .replace(/\bread[- ]only\s+shared\s+memory\b/gi, "scoped shared memory")
+    .replace(
+      /\bnever\s+(?:modify|mutate)([^.\n]*)\bshared\s+memory\b/gi,
+      "only persist verified findings to authorized$1 shared memory"
+    );
+}
+
+export function fixMemoryGrantContradictions(
+  bp: AgentArchitecture
+): AgentArchitecture {
+  const sharedById = new Map((bp.memory_stores || []).map((m) => [m.id, m]));
+
+  const fixAgentFields = <
+    T extends {
+      role: string;
+      system_prompt: string;
+      memory_access?: AgentMemoryBinding[];
+      private_memory?: MemoryStoreSpec[];
+    },
+  >(
+    ag: T
+  ): T => {
+    const privMap = new Map((ag.private_memory || []).map((pm) => [pm.id, pm]));
+    let hasRwShared = false;
+    const nextBindings = (ag.memory_access || []).map((b) => {
+      if (!privMap.has(b.memory_id) && b.access === "read_write") {
+        hasRwShared = true;
+      }
+      if (
+        b.access === "read_write" &&
+        READONLY_MEMORY_GUIDANCE_RE.test(b.instructions || "")
+      ) {
+        const store = privMap.get(b.memory_id) || sharedById.get(b.memory_id);
+        return { ...b, instructions: reconciledWriteGuidanceForStore(store) };
+      }
+      return b;
+    });
+
+    const nextRole = hasRwShared ? scrubSharedMemoryReadonlyText(ag.role || "") : ag.role;
+    const nextPrompt = hasRwShared
+      ? scrubSharedMemoryReadonlyText(ag.system_prompt || "")
+      : ag.system_prompt;
+
+    return {
+      ...ag,
+      role: nextRole,
+      system_prompt: nextPrompt,
+      memory_access: nextBindings,
+    };
+  };
+
+  return {
+    ...bp,
+    orchestrator: fixAgentFields(bp.orchestrator),
+    subagents: (bp.subagents || []).map(fixAgentFields),
+  };
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Literal, Optional
@@ -10,7 +11,17 @@ from pydantic import Field, field_validator, model_validator
 from app.utils.unicode import SanitizedBaseModel, sanitize_unicode_data
 
 
-HarnessType = Literal["claude_code", "antigravity", "opencode"]
+HarnessType = Literal["claude_code", "antigravity", "opencode", "opencode_v2"]
+
+
+def is_opencode_harness(harness: str) -> bool:
+    """Return True if the harness identifier targets OpenCode V1 or V2."""
+    return harness in ("opencode", "opencode_v2")
+
+
+def canonical_model_harness(harness: str) -> str:
+    """Normalize OpenCode variants ('opencode_v2' -> 'opencode') for shared model/pricing catalogs."""
+    return "opencode" if is_opencode_harness(harness) else harness
 
 LegacyTopologyPattern = Literal[
     "solo",
@@ -425,7 +436,7 @@ class OrchestratorSpec(SanitizedBaseModel):
     )
     harness_models: Dict[str, str] = Field(
         default_factory=dict,
-        description="Optional explicit model ID per harness ('claude_code', 'antigravity', 'opencode') for the root orchestrator",
+        description="Optional explicit model ID per harness ('claude_code', 'antigravity', 'opencode', 'opencode_v2') for the root orchestrator",
     )
     system_prompt: str = Field(
         default="You are the Lead Orchestrator. Coordinate subagents according to the workflow topology.",
@@ -517,7 +528,7 @@ class SubagentSpec(SanitizedBaseModel):
     )
     harness_models: Dict[str, str] = Field(
         default_factory=dict,
-        description="Optional explicit model ID per harness ('claude_code', 'antigravity', 'opencode') for this subagent",
+        description="Optional explicit model ID per harness ('claude_code', 'antigravity', 'opencode', 'opencode_v2') for this subagent",
     )
     system_prompt: str = Field(..., description="Detailed system instructions for this subagent")
     tools: List[str] = Field(
@@ -588,6 +599,83 @@ class SubagentSpec(SanitizedBaseModel):
         return cleaned if cleaned else None
 
 
+SkillFileEncoding = Literal["utf-8", "base64"]
+
+MAX_SKILL_FILE_BYTES = 1_048_576
+MAX_SKILL_BUNDLE_BYTES = 5_242_880
+MAX_SKILL_FILES = 100
+_IGNORED_SKILL_PATH_PARTS = {".git", "__pycache__", "node_modules", ".venv", ".pytest_cache"}
+
+
+def _validate_safe_skill_relative_path(raw: Any) -> str:
+    """Validate and normalize a relative POSIX path inside a skill bundle directory."""
+    if not isinstance(raw, str):
+        raise ValueError("Skill file path must be a string.")
+    normalized = raw.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if not normalized or "\x00" in normalized:
+        raise ValueError(f"Invalid skill file path {raw!r}: path cannot be empty or contain NUL bytes.")
+    if (
+        normalized.startswith("/")
+        or normalized.startswith("~")
+        or re.match(r"^[A-Za-z]:", normalized)
+        or ":" in normalized
+        or PurePosixPath(normalized).is_absolute()
+    ):
+        raise ValueError(
+            f"Invalid skill file path {raw!r}: must be a relative POSIX path without drive letters or colons."
+        )
+    parts = [p.strip() for p in normalized.split("/")]
+    if any(p in ("", ".", "..") for p in parts):
+        raise ValueError(f"Invalid skill file path {raw!r}: empty, '.', or '..' segments are disallowed.")
+    if any(p in _IGNORED_SKILL_PATH_PARTS for p in parts):
+        raise ValueError(f"Invalid skill file path {raw!r}: ignored directory segment is not allowed.")
+    parts[-1] = re.sub(r"\s+\.", ".", parts[-1])
+    clean = "/".join(parts)
+    if clean.lower() == "skill.md":
+        raise ValueError("Skill bundle path 'SKILL.md' is reserved and must be stored in SkillSpec.instructions.")
+    return clean
+
+
+class SkillFileSpec(SanitizedBaseModel):
+    path: str = Field(..., description="Relative POSIX path inside the skill folder (e.g. 'references/guide.md')")
+    content: str = Field(default="", description="UTF-8 text or base64-encoded binary content")
+    encoding: SkillFileEncoding = Field(default="utf-8")
+    executable: Optional[bool] = Field(default=None)
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _validate_path(cls, v: Any) -> str:
+        return _validate_safe_skill_relative_path(v)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _coerce_content(cls, v: Any) -> str:
+        return "" if v is None else str(v)
+
+    def decoded_byte_size(self) -> int:
+        if self.encoding == "base64":
+            return len(base64.b64decode(self.content, validate=True))
+        return len(self.content.encode("utf-8"))
+
+    @model_validator(mode="after")
+    def _validate_size_and_encoding(self) -> "SkillFileSpec":
+        if self.encoding == "base64":
+            try:
+                raw_bytes = base64.b64decode(self.content, validate=True)
+            except Exception as exc:
+                raise ValueError(f"Invalid base64 content for skill file '{self.path}': {exc}") from exc
+            byte_len = len(raw_bytes)
+        else:
+            byte_len = len(self.content.encode("utf-8"))
+        if byte_len > MAX_SKILL_FILE_BYTES:
+            raise ValueError(
+                f"Skill file '{self.path}' is {byte_len} bytes, exceeding per-file cap of {MAX_SKILL_FILE_BYTES} bytes."
+            )
+        return self
+
+
 class SkillSpec(SanitizedBaseModel):
     id: str = Field(..., description="Skill or slash command slug")
     name: str = Field(..., description="Human-readable skill name")
@@ -601,6 +689,32 @@ class SkillSpec(SanitizedBaseModel):
         default=None,
         description="Optional slash command trigger (e.g. '/tdd-check')",
     )
+    files: List[SkillFileSpec] = Field(
+        default_factory=list,
+        description="Embedded skill bundle files (references/, scripts/, assets/, resources/) persisted portably inside the blueprint",
+    )
+
+    @model_validator(mode="after")
+    def _validate_bundle_files(self) -> "SkillSpec":
+        if len(self.files) > MAX_SKILL_FILES:
+            raise ValueError(
+                f"Skill '{self.id}' contains {len(self.files)} embedded files, exceeding limit of {MAX_SKILL_FILES}."
+            )
+        seen_paths: set[str] = set()
+        total_bytes = 0
+        for bf in self.files:
+            lowered = bf.path.lower()
+            if lowered in seen_paths:
+                raise ValueError(
+                    f"Skill '{self.id}' contains duplicate bundle file path '{bf.path}' (case-insensitive)."
+                )
+            seen_paths.add(lowered)
+            total_bytes += bf.decoded_byte_size()
+        if total_bytes > MAX_SKILL_BUNDLE_BYTES:
+            raise ValueError(
+                f"Skill '{self.id}' embedded bundle total size is {total_bytes} bytes, exceeding cap of {MAX_SKILL_BUNDLE_BYTES} bytes."
+            )
+        return self
 
 
 class CommandSpec(SanitizedBaseModel):
@@ -1424,6 +1538,7 @@ class CompiledFile(SanitizedBaseModel):
     description: str
     executable: bool = False
     preserve_if_exists: bool = False
+    encoding: SkillFileEncoding = Field(default="utf-8")
 
 
 class CompilationResult(SanitizedBaseModel):

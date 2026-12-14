@@ -127,7 +127,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 Antigravity (AGY)
               </option>
               <option value="opencode" className="bg-slate-950 text-slate-100">
-                OpenCode
+                OpenCode v1
+              </option>
+              <option value="opencode_v2" className="bg-slate-950 text-slate-100">
+                OpenCode v2
               </option>
             </select>
             <button

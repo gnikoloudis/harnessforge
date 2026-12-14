@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
 import sys
@@ -12,7 +14,7 @@ from typing import Any, Dict, List, Optional, Type
 from app.compilers.antigravity import AntigravityAdapter
 from app.compilers.base import HarnessAdapter
 from app.compilers.claude_code import ClaudeCodeAdapter
-from app.compilers.opencode import OpenCodeAdapter
+from app.compilers.opencode import OpenCodeAdapter, OpenCodeV2Adapter
 from app.schemas.blueprint import (
     AgentArchitecture,
     CompilationResult,
@@ -25,6 +27,7 @@ _ADAPTERS: Dict[HarnessType, Type[HarnessAdapter]] = {
     "claude_code": ClaudeCodeAdapter,
     "antigravity": AntigravityAdapter,
     "opencode": OpenCodeAdapter,
+    "opencode_v2": OpenCodeV2Adapter,
 }
 
 
@@ -151,13 +154,61 @@ def _resolve_safe_workspace_memory_path(workspace_root: Path, raw_rel: Any) -> O
 
     if _is_reparse_link(candidate):
         return candidate
-
     try:
         resolved_cand = candidate.resolve()
     except OSError:
         return None
     if not resolved_cand.is_relative_to(resolved_root) or resolved_cand == resolved_root:
         return None
+    return candidate
+
+
+def _resolve_safe_workspace_output_path(workspace_root: Path, rel_path: str) -> Path:
+    """Validate and resolve a compiled output file path strictly inside `workspace_root`."""
+    if not isinstance(rel_path, str):
+        raise ValueError(f"Invalid compiled output path {rel_path!r}: expected string.")
+    cleaned = rel_path.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or cleaned.startswith("/")
+        or cleaned.startswith("~")
+        or re.match(r"^[A-Za-z]:", cleaned)
+        or ":" in cleaned
+        or PurePosixPath(cleaned).is_absolute()
+    ):
+        raise ValueError(
+            f"Unsafe compiled output path {rel_path!r}: must be a relative path inside the workspace."
+        )
+    parts = cleaned.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise ValueError(
+            f"Unsafe compiled output path {rel_path!r}: empty, '.', or '..' segments are disallowed."
+        )
+
+    resolved_root = workspace_root.resolve()
+    probe = resolved_root
+    for part in parts[:-1]:
+        probe = probe / part
+        if _is_reparse_link(probe):
+            raise ValueError(f"Unsafe compiled output path {rel_path!r}: traverses symlink/reparse directory.")
+        try:
+            if probe.exists() and not probe.resolve().is_relative_to(resolved_root):
+                raise ValueError(f"Unsafe compiled output path {rel_path!r}: parent escapes workspace root.")
+        except OSError as exc:
+            raise ValueError(f"Unsafe compiled output path {rel_path!r}: {exc}") from exc
+
+    candidate = resolved_root / cleaned
+    if _is_reparse_link(candidate):
+        return candidate
+    try:
+        resolved_cand = candidate.resolve()
+    except OSError as exc:
+        raise ValueError(f"Unsafe compiled output path {rel_path!r}: {exc}") from exc
+    if not resolved_cand.is_relative_to(resolved_root) or resolved_cand == resolved_root:
+        raise ValueError(f"Unsafe compiled output path {rel_path!r}: resolves outside workspace root.")
     return candidate
 
 
@@ -202,6 +253,7 @@ def deploy_compiled_files(
             workspace_dir / ".agents" / "hooks.json",
             workspace_dir / ".agents" / "mcp_config.json",
             workspace_dir / ".agents" / ".harness-eval",
+            workspace_dir / ".agents" / "plugins" / compilation.architecture_id / "skills",
             workspace_dir / "mcp.json",
         ):
             _cleanup_path(stale_path)
@@ -213,14 +265,19 @@ def deploy_compiled_files(
             )
             _cleanup_path(stale_plugin_mcp)
     elif compilation.harness == "claude_code":
-        for stale_rel in (".claude/agents", ".claude/commands", ".agent"):
+        for stale_rel in (".claude/agents", ".claude/commands", ".claude/skills", ".agent"):
             _cleanup_path(workspace_dir / stale_rel)
-    elif compilation.harness == "opencode":
+    elif compilation.harness in ("opencode", "opencode_v2"):
         for stale_rel in (
             ".opencode/agent",
             ".opencode/agents",
             ".opencode/command",
+            ".opencode/commands",
+            ".opencode/plugin",
+            ".opencode/plugins",
+            ".opencode/skills",
             ".agent",
+            "mcp.json",
         ):
             _cleanup_path(workspace_dir / stale_rel)
 
@@ -284,7 +341,7 @@ def deploy_compiled_files(
                 _cleanup_path(cand)
 
     for compiled_file in compilation.files:
-        dest = workspace_dir / compiled_file.relative_path
+        dest = _resolve_safe_workspace_output_path(workspace_root, compiled_file.relative_path)
         if (
             preserve_existing_memory
             and compiled_file.preserve_if_exists
@@ -296,17 +353,31 @@ def deploy_compiled_files(
         if _is_reparse_link(dest) or dest.is_dir():
             _cleanup_path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        is_binary = getattr(compiled_file, "encoding", "utf-8") == "base64"
+        raw_bytes = base64.b64decode(compiled_file.content, validate=True) if is_binary else None
+
+        def _write_dest() -> None:
+            if raw_bytes is not None:
+                dest.write_bytes(raw_bytes)
+            else:
+                dest.write_text(compiled_file.content, encoding="utf-8")
+
         try:
-            dest.write_text(compiled_file.content, encoding="utf-8")
+            _write_dest()
         except PermissionError:
             if dest.exists() and not _is_reparse_link(dest):
                 try:
                     os.chmod(dest, stat.S_IWRITE | stat.S_IREAD)
                 except OSError:
                     pass
-                dest.write_text(compiled_file.content, encoding="utf-8")
+                _write_dest()
             else:
                 raise
+        if os.name != "nt" and compiled_file.executable:
+            try:
+                os.chmod(dest, 0o755)
+            except OSError:
+                pass
         _record_written(compiled_file.relative_path)
 
     return {

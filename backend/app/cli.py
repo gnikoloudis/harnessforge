@@ -79,7 +79,7 @@ def cmd_list() -> None:
 @app.command("compile")
 def cmd_compile(
     architecture_id: str = typer.Argument(..., help="Blueprint ID (e.g. planner-coder-verifier)"),
-    harness: str = typer.Option("claude_code", "--harness", "-t", help="claude_code | antigravity | opencode"),
+    harness: str = typer.Option("claude_code", "--harness", "-t", help="claude_code | antigravity | opencode | opencode_v2"),
     output_dir: Optional[str] = typer.Option(None, "--output", "-o", help="Optional target directory to deploy files"),
     skip_global_mcp_duplicates: bool = typer.Option(
         True,
@@ -147,7 +147,7 @@ def cmd_import_dir(
         "auto",
         "--harness",
         "-t",
-        help="auto | antigravity | claude_code | opencode | generic",
+        help="auto | antigravity | claude_code | opencode | opencode_v2 | generic",
     ),
     plugin: Optional[str] = typer.Option(
         None,
@@ -252,7 +252,7 @@ def cmd_import_dir(
 def cmd_run(
     architecture_id: str = typer.Argument(..., help="Architecture blueprint ID"),
     task_id: str = typer.Argument(..., help="Benchmark task ID"),
-    harness: str = typer.Option("claude_code", "--harness", "-t", help="claude_code | antigravity | opencode"),
+    harness: str = typer.Option("claude_code", "--harness", "-t", help="claude_code | antigravity | opencode | opencode_v2"),
     mode: str = typer.Option("simulated_benchmark", "--mode", "-m", help="headless | interactive | simulated_benchmark"),
     advisor: bool = typer.Option(True, "--advisor/--no-advisor", help="Generate AI Architecture Advisor v2 diff"),
 ) -> None:

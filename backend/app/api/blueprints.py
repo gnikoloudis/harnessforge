@@ -298,6 +298,7 @@ def api_save_blueprint(req: SaveBlueprintRequest) -> BlueprintWithYamlResponse:
 
 class InspectSkillDirRequest(SanitizedBaseModel):
     source_dir: str
+    include_contents: bool = True
 
 
 @router.post("/inspect-skill-dir")
@@ -306,7 +307,33 @@ def api_inspect_skill_dir(req: InspectSkillDirRequest) -> Dict[str, Any]:
     from app.compilers.base import inspect_skill_directory
 
     try:
-        return inspect_skill_directory(req.source_dir)
+        return inspect_skill_directory(req.source_dir, include_contents=req.include_contents)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class ParseSkillUploadFileItem(SanitizedBaseModel):
+    path: str
+    content: str = ""
+    encoding: Literal["utf-8", "base64"] = "utf-8"
+    executable: Optional[bool] = None
+
+
+class ParseSkillUploadRequest(SanitizedBaseModel):
+    files: List[ParseSkillUploadFileItem]
+    fallback_name: Optional[str] = None
+
+
+@router.post("/parse-skill-upload")
+def api_parse_skill_upload(req: ParseSkillUploadRequest) -> Dict[str, Any]:
+    """Parse browser-uploaded skill bundle files into metadata, instructions, and validated SkillFileSpec items."""
+    from app.compilers.base import parse_uploaded_skill_bundle
+
+    try:
+        return parse_uploaded_skill_bundle(
+            [f.model_dump(mode="json") for f in req.files],
+            fallback_name=req.fallback_name,
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -452,7 +479,9 @@ def api_export_to_directory(architecture_id: str, req: ExportToDirectoryRequest)
         resolve_effective_skills_with_memory,
     )
 
-    effective_skills, _ = resolve_effective_skills_with_memory(bp)
+    effective_skills, _ = resolve_effective_skills_with_memory(
+        bp, target_harness=req.harness
+    )
     effective_commands = resolve_effective_commands(bp, include_disabled=False)
     installed_commands: List[str] = []
     seen_commands: set[str] = set()

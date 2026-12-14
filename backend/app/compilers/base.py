@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import base64
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -19,14 +20,22 @@ from app.schemas.blueprint import (
     CompilationResult,
     CompiledFile,
     HarnessType,
+    MAX_SKILL_BUNDLE_BYTES,
+    MAX_SKILL_FILE_BYTES,
+    MAX_SKILL_FILES,
     MCPServerSpec,
     OrchestratorSpec,
     ResolvedMemoryBinding,
     RoleSpec,
+    SkillFileSpec,
     SkillSpec,
     SubagentSpec,
     TopologyEdge,
+    _IGNORED_SKILL_PATH_PARTS,
+    _validate_safe_skill_relative_path,
+    canonical_model_harness,
     effective_memory_bindings_for_agent,
+    is_opencode_harness,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
 )
@@ -266,7 +275,191 @@ def sync_models_from_installed_clis() -> Dict[str, Any]:
     return save_harness_models_config(cfg["tier_map"], native)
 
 
-_IGNORED_SKILL_DIRS = {".git", "__pycache__", "node_modules", ".venv", ".pytest_cache"}
+_IGNORED_SKILL_DIRS = _IGNORED_SKILL_PATH_PARTS
+_SKILL_REF_RE = re.compile(
+    r"`(?:\./)?((?:references|scripts|assets|resources)/[^`\s]+)`"
+    r"|\]\(\s*(?:\./)?((?:references|scripts|assets|resources)/[^)\s#?]+)"
+)
+
+
+def _count_skill_file_category(rel_path: str, counts: Dict[str, int]) -> None:
+    parts = PurePosixPath(rel_path).parts
+    top = parts[0].lower() if len(parts) > 1 else "other"
+    if top in counts:
+        counts[top] += 1
+    else:
+        counts["other"] += 1
+
+
+def read_skill_file_spec(fpath: Path, rel_posix: str) -> tuple[Optional[SkillFileSpec], Optional[str]]:
+    """Read a supporting skill file as UTF-8 or base64 SkillFileSpec, enforcing path safety and size limits."""
+    raw_clean = sanitize_surrogates(rel_posix or "").strip().replace("\\", "/")
+    while raw_clean.startswith("./"):
+        raw_clean = raw_clean[2:]
+    if not raw_clean:
+        return None, None
+    raw_parts = raw_clean.split("/")
+    if any(p in _IGNORED_SKILL_DIRS for p in raw_parts) or raw_clean.lower() == "skill.md":
+        return None, None
+
+    try:
+        normalized = _validate_safe_skill_relative_path(raw_clean)
+    except ValueError as exc:
+        return None, f"Skipped '{raw_clean}': {exc}"
+
+    try:
+        raw_bytes = fpath.read_bytes()
+    except OSError as exc:
+        return None, f"Skipped '{normalized}': {exc}"
+
+    if len(raw_bytes) > MAX_SKILL_FILE_BYTES:
+        return None, f"Skipped '{normalized}' ({len(raw_bytes)} bytes exceeds 1 MB limit)"
+
+    if b"\x00" not in raw_bytes:
+        try:
+            decoded = raw_bytes.decode("utf-8")
+            encoding: Literal["utf-8", "base64"] = "utf-8"
+            content = sanitize_surrogates(decoded)
+        except UnicodeDecodeError:
+            encoding = "base64"
+            content = base64.b64encode(raw_bytes).decode("ascii")
+    else:
+        encoding = "base64"
+        content = base64.b64encode(raw_bytes).decode("ascii")
+
+    norm_parts = PurePosixPath(normalized).parts
+    is_exec = norm_parts[0].lower() == "scripts" or fpath.suffix.lower() in (".sh", ".py", ".ps1")
+    spec = SkillFileSpec(
+        path=normalized,
+        content=content,
+        encoding=encoding,
+        executable=True if is_exec else None,
+    )
+    return spec, None
+
+
+def parse_uploaded_skill_bundle(
+    raw_files: List[Dict[str, Any]],
+    fallback_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Parse browser/uploaded multi-file skill entries (stripping shared root prefix) into SkillSpec + bundle metadata."""
+    normalized_entries: List[tuple[str, str, Optional[str], Optional[bool]]] = []
+    skipped_files: List[str] = []
+
+    for item in raw_files or []:
+        if not isinstance(item, dict):
+            continue
+        raw_p = str(item.get("path") or "").strip().replace("\\", "/")
+        while raw_p.startswith("./"):
+            raw_p = raw_p[2:]
+        if not raw_p:
+            continue
+        raw_c = "" if item.get("content") is None else str(item.get("content"))
+        raw_enc = str(item.get("encoding")).strip().lower() if item.get("encoding") else None
+        raw_exec = item.get("executable") if isinstance(item.get("executable"), bool) else None
+        normalized_entries.append((raw_p, raw_c, raw_enc, raw_exec))
+
+    # Detect and strip a single shared wrapper root directory (e.g. "react-expert/SKILL.md")
+    first_segments = {p.split("/")[0] for p, _, _, _ in normalized_entries if "/" in p}
+    shared_root: Optional[str] = None
+    if normalized_entries and all("/" in p for p, _, _, _ in normalized_entries) and len(first_segments) == 1:
+        cand_root = next(iter(first_segments))
+        has_root_skill_md = any(p.lower() == f"{cand_root.lower()}/skill.md" for p, _, _, _ in normalized_entries)
+        if cand_root not in _IGNORED_SKILL_DIRS and (
+            has_root_skill_md or cand_root.lower() not in {"references", "scripts", "assets", "resources"}
+        ):
+            shared_root = cand_root
+            normalized_entries = [
+                (p[len(cand_root) + 1 :], c, enc, ex)
+                for p, c, enc, ex in normalized_entries
+            ]
+
+    has_skill_md = False
+    meta: Dict[str, Any] = {}
+    body = ""
+    supporting_candidates: List[tuple[str, str, Optional[str], Optional[bool]]] = []
+
+    for rel_p, raw_c, raw_enc, raw_exec in normalized_entries:
+        parts = rel_p.split("/")
+        if any(seg in _IGNORED_SKILL_DIRS for seg in parts):
+            continue
+        if rel_p.lower() == "skill.md":
+            has_skill_md = True
+            if raw_enc == "base64":
+                try:
+                    raw_md = base64.b64decode(raw_c, validate=True).decode("utf-8", errors="replace")
+                except Exception:
+                    raw_md = raw_c
+            else:
+                raw_md = raw_c
+            meta, body = _parse_skill_frontmatter(raw_md)
+        else:
+            supporting_candidates.append((rel_p, raw_c, raw_enc, raw_exec))
+
+    counts = {"references": 0, "scripts": 0, "assets": 0, "resources": 0, "other": 0}
+    bundle_specs: List[SkillFileSpec] = []
+    discovered_files: List[str] = ["SKILL.md"] if has_skill_md else []
+    seen_lower: set[str] = set()
+    total_bytes = 0
+
+    for rel_p, raw_c, raw_enc, raw_exec in sorted(supporting_candidates, key=lambda x: x[0].lower()):
+        try:
+            clean_p = _validate_safe_skill_relative_path(rel_p)
+        except ValueError as exc:
+            skipped_files.append(f"Skipped '{rel_p}': {exc}")
+            continue
+
+        if clean_p.lower() in seen_lower:
+            skipped_files.append(f"Skipped duplicate '{clean_p}'")
+            continue
+
+        enc: Literal["utf-8", "base64"] = "base64" if raw_enc == "base64" else "utf-8"
+        content_val = raw_c if enc == "base64" else sanitize_surrogates(raw_c)
+        parts = PurePosixPath(clean_p).parts
+        is_exec = (
+            raw_exec
+            if raw_exec is not None
+            else (True if (parts[0].lower() == "scripts" or PurePosixPath(clean_p).suffix.lower() in (".sh", ".py", ".ps1")) else None)
+        )
+        try:
+            spec = SkillFileSpec(path=clean_p, content=content_val, encoding=enc, executable=is_exec)
+        except Exception as exc:
+            skipped_files.append(f"Skipped '{clean_p}': {exc}")
+            continue
+
+        if len(bundle_specs) >= MAX_SKILL_FILES:
+            skipped_files.append(f"Skipped '{clean_p}' (exceeds {MAX_SKILL_FILES} file limit)")
+            continue
+        f_bytes = spec.decoded_byte_size()
+        if total_bytes + f_bytes > MAX_SKILL_BUNDLE_BYTES:
+            skipped_files.append(f"Skipped '{clean_p}' (would exceed 5 MB bundle limit)")
+            continue
+
+        seen_lower.add(clean_p.lower())
+        total_bytes += f_bytes
+        bundle_specs.append(spec)
+        discovered_files.append(clean_p)
+        _count_skill_file_category(clean_p, counts)
+
+    root_label = shared_root or (fallback_name or "").strip() or "uploaded-skill"
+    skill_slug = _sanitize_skill_slug(str(meta.get("name") or root_label))
+    raw_title = str(meta.get("title") or meta.get("name") or root_label).strip()
+    skill_title = sanitize_surrogates(raw_title).replace("-", " ").title() if raw_title else skill_slug.replace("-", " ").title()
+    skill_desc = sanitize_surrogates(str(meta.get("description") or f"Skill bundle loaded from {root_label}")).strip()
+    full_instructions = sanitize_surrogates(body).strip()
+
+    return {
+        "has_skill_md": has_skill_md,
+        "id": skill_slug,
+        "name": skill_title,
+        "description": skill_desc,
+        "instructions": full_instructions,
+        "instructions_preview": full_instructions[:6000],
+        "files": discovered_files,
+        "bundle_files": [bf.model_dump(mode="json") for bf in bundle_specs],
+        "skipped_files": skipped_files,
+        "counts": counts,
+    }
 
 
 def _parse_skill_frontmatter(raw_md: str) -> tuple[Dict[str, Any], str]:
@@ -293,7 +486,7 @@ def resolve_skill_source_dir(source_dir: str) -> Optional[Path]:
     return resolved if resolved.exists() and resolved.is_dir() else None
 
 
-def inspect_skill_directory(source_dir: str) -> Dict[str, Any]:
+def inspect_skill_directory(source_dir: str, include_contents: bool = True) -> Dict[str, Any]:
     """Inspect a local skill folder containing SKILL.md + references/, scripts/, assets/, resources/."""
     resolved = resolve_skill_source_dir(source_dir)
     if not resolved:
@@ -306,6 +499,9 @@ def inspect_skill_directory(source_dir: str) -> Dict[str, Any]:
         meta, body = _parse_skill_frontmatter(read_text_sanitized(skill_md_path))
 
     discovered_files: List[str] = []
+    bundle_specs: List[SkillFileSpec] = []
+    skipped_files: List[str] = []
+    total_bytes = 0
     counts = {"references": 0, "scripts": 0, "assets": 0, "resources": 0, "other": 0}
     for fpath in sorted(resolved.rglob("*")):
         if not fpath.is_file():
@@ -314,18 +510,32 @@ def inspect_skill_directory(source_dir: str) -> Dict[str, Any]:
         if any(p in _IGNORED_SKILL_DIRS for p in rel_parts):
             continue
         rel_posix = sanitize_surrogates("/".join(rel_parts))
-        discovered_files.append(rel_posix)
         if rel_posix.lower() == "skill.md":
+            discovered_files.append(rel_posix)
             continue
-        top = rel_parts[0].lower() if len(rel_parts) > 1 else "other"
-        if top in counts:
-            counts[top] += 1
-        else:
-            counts["other"] += 1
+
+        spec, skip_reason = read_skill_file_spec(fpath, rel_posix)
+        if spec is None:
+            if skip_reason:
+                skipped_files.append(skip_reason)
+            continue
+        if len(bundle_specs) >= MAX_SKILL_FILES:
+            skipped_files.append(f"Skipped '{spec.path}' (exceeds {MAX_SKILL_FILES} file limit)")
+            continue
+        f_bytes = spec.decoded_byte_size()
+        if total_bytes + f_bytes > MAX_SKILL_BUNDLE_BYTES:
+            skipped_files.append(f"Skipped '{spec.path}' (would exceed 5 MB bundle limit)")
+            continue
+
+        total_bytes += f_bytes
+        discovered_files.append(spec.path)
+        _count_skill_file_category(spec.path, counts)
+        bundle_specs.append(spec)
 
     skill_slug = sanitize_surrogates(str(meta.get("name") or resolved.name)).strip().lower().replace(" ", "-")
     skill_title = sanitize_surrogates(str(meta.get("title") or meta.get("name") or resolved.name)).replace("-", " ").title()
     skill_desc = sanitize_surrogates(str(meta.get("description") or f"Folder-backed skill loaded from {resolved.name}")).strip()
+    full_instructions = sanitize_surrogates(body).strip()
 
     return {
         "source_dir": sanitize_surrogates(str(resolved).replace("\\", "/")),
@@ -333,8 +543,11 @@ def inspect_skill_directory(source_dir: str) -> Dict[str, Any]:
         "id": skill_slug,
         "name": skill_title,
         "description": skill_desc,
-        "instructions_preview": sanitize_surrogates(body).strip()[:6000],
+        "instructions": full_instructions,
+        "instructions_preview": full_instructions[:6000],
         "files": discovered_files,
+        "bundle_files": [bf.model_dump(mode="json") for bf in bundle_specs] if include_contents else [],
+        "skipped_files": skipped_files,
         "counts": counts,
     }
 
@@ -365,16 +578,53 @@ def resolve_effective_skill_slug(sk: SkillSpec) -> str:
     return current_slug
 
 
+def find_missing_skill_references(bundle_files: List[CompiledFile], body: str) -> List[str]:
+    """Scan backtick and Markdown link `references|scripts|assets|resources/...` paths in skill instructions and return any missing from `bundle_files`."""
+    referenced: List[str] = []
+    seen_refs: set[str] = set()
+    for match in _SKILL_REF_RE.findall(body or ""):
+        raw_match = match[0] or match[1]
+        cleaned = raw_match.lstrip("./")
+        if cleaned and cleaned not in seen_refs:
+            seen_refs.add(cleaned)
+            referenced.append(cleaned)
+    if not referenced:
+        return []
+
+    emitted_paths = [f.relative_path.replace("\\", "/") for f in bundle_files]
+    missing: List[str] = []
+    for ref_path in referenced:
+        if not any(p == ref_path or p.endswith(f"/{ref_path}") for p in emitted_paths):
+            missing.append(ref_path)
+    return missing
+
+
+def find_skill_filename_warnings(bundle_files: List[CompiledFile]) -> List[str]:
+    """Return non-blocking hygiene warnings for bundled skill filenames containing spaces."""
+    warnings: List[str] = []
+    for cf in bundle_files:
+        norm_path = cf.relative_path.replace("\\", "/")
+        fname = PurePosixPath(norm_path).name
+        if fname.lower() == "skill.md":
+            continue
+        if " " in fname:
+            warnings.append(
+                f"Hygiene note: bundled skill file `{norm_path}` contains spaces in its filename; consider kebab-case or snake_case."
+            )
+    return warnings
+
+
 def load_skill_bundle_files(sk: SkillSpec, target_skill_root: str) -> tuple[List[CompiledFile], str]:
-    """Compile a SkillSpec into one or more CompiledFiles (including references/, scripts/, resources/, assets/ if source_dir is set)."""
+    """Compile a SkillSpec into CompiledFiles, layering optional `source_dir` with portable embedded `sk.files`."""
     root = target_skill_root.rstrip("/")
     slug = resolve_effective_skill_slug(sk)
     resolved = resolve_skill_source_dir(sk.source_dir or "")
-    compiled: List[CompiledFile] = []
+
+    supporting_by_lower: Dict[str, CompiledFile] = {}
+    disk_skill_raw: Optional[str] = None
+    disk_body = ""
 
     if resolved:
-        has_skill_md = False
-        effective_body = sanitize_surrogates(sk.instructions or "")
         for fpath in sorted(resolved.rglob("*")):
             if not fpath.is_file():
                 continue
@@ -382,60 +632,91 @@ def load_skill_bundle_files(sk: SkillSpec, target_skill_root: str) -> tuple[List
             if any(p in _IGNORED_SKILL_DIRS for p in rel_parts):
                 continue
             rel_posix = sanitize_surrogates("/".join(rel_parts))
-            try:
-                text_content = read_text_sanitized(fpath)
-            except Exception:
-                continue
             if rel_posix.lower() == "skill.md":
-                has_skill_md = True
-                _, parsed_body = _parse_skill_frontmatter(text_content)
-                if parsed_body.strip():
-                    effective_body = parsed_body
-            is_exec = rel_parts[0].lower() == "scripts" or fpath.suffix.lower() in (".sh", ".py", ".ps1")
-            compiled.append(
-                CompiledFile(
-                    relative_path=f"{root}/{rel_posix}",
-                    content=text_content,
-                    description=f"Bundled skill file `{rel_posix}` for skill `{slug}`",
-                    executable=is_exec,
-                )
+                try:
+                    disk_skill_raw = read_text_sanitized(fpath)
+                    _, disk_body = _parse_skill_frontmatter(disk_skill_raw)
+                except Exception:
+                    disk_skill_raw = None
+                    disk_body = ""
+                continue
+
+            spec, _skip = read_skill_file_spec(fpath, rel_posix)
+            if spec is None:
+                continue
+            supporting_by_lower[spec.path.lower()] = CompiledFile(
+                relative_path=f"{root}/{spec.path}",
+                content=spec.content,
+                encoding=spec.encoding,
+                description=f"Bundled skill file `{spec.path}` for skill `{slug}`",
+                executable=bool(spec.executable),
             )
-        if not has_skill_md:
-            fallback_md = (
+
+    for sf in sk.files:
+        parts = PurePosixPath(sf.path).parts
+        is_exec = (
+            bool(sf.executable)
+            if sf.executable is not None
+            else (parts[0].lower() == "scripts" or PurePosixPath(sf.path).suffix.lower() in (".sh", ".py", ".ps1"))
+        )
+        supporting_by_lower[sf.path.lower()] = CompiledFile(
+            relative_path=f"{root}/{sf.path}",
+            content=sf.content,
+            encoding=sf.encoding,
+            description=f"Bundled skill file `{sf.path}` for skill `{slug}`",
+            executable=is_exec,
+        )
+
+    instr_clean = sanitize_surrogates(sk.instructions or "").strip()
+    preserve_disk_skill = (
+        resolved is not None
+        and not sk.files
+        and disk_skill_raw is not None
+        and (not instr_clean or instr_clean == disk_body.strip())
+    )
+
+    if preserve_disk_skill and disk_skill_raw is not None:
+        skill_md_file = CompiledFile(
+            relative_path=f"{root}/SKILL.md",
+            content=disk_skill_raw,
+            description=f"Bundled skill file `SKILL.md` for skill `{slug}`",
+        )
+        effective_body = disk_body if disk_body.strip() else instr_clean
+    else:
+        effective_source = instr_clean or disk_body.strip()
+        if effective_source.startswith("---") and re.match(
+            r"^---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)",
+            effective_source,
+        ):
+            skill_md_content = f"{effective_source}\n"
+            _, fm_body = _parse_skill_frontmatter(effective_source)
+            effective_body = fm_body.strip() or effective_source
+        else:
+            body_section = (
+                effective_source
+                if re.match(r"^#\s+", effective_source)
+                else f"# {sk.name}\n\n{effective_source}".rstrip()
+            )
+            skill_md_content = (
                 "---\n"
                 f"name: {slug}\n"
                 f"description: {json_dumps_sanitized(sk.description)}\n"
                 "---\n\n"
-                f"# {sk.name}\n\n"
-                f"{effective_body.strip()}\n"
+                f"{body_section}\n"
             )
-            compiled.insert(
-                0,
-                CompiledFile(
-                    relative_path=f"{root}/SKILL.md",
-                    content=fallback_md,
-                    description=f"Skill definition `SKILL.md` for `{slug}`",
-                ),
-            )
-        return compiled, effective_body
+            effective_body = effective_source
 
-    # Standard inline skill (single SKILL.md)
-    skill_md = (
-        "---\n"
-        f"name: {slug}\n"
-        f"description: {json_dumps_sanitized(sk.description)}\n"
-        "---\n\n"
-        f"# {sk.name}\n\n"
-        f"{sk.instructions.strip()}\n"
-    )
-    compiled.append(
-        CompiledFile(
+        skill_md_file = CompiledFile(
             relative_path=f"{root}/SKILL.md",
-            content=skill_md,
-            description=f"Skill definition for `{slug}`",
+            content=skill_md_content,
+            description=f"Skill definition `SKILL.md` for `{slug}`",
         )
-    )
-    return compiled, sk.instructions
+
+    compiled: List[CompiledFile] = [
+        skill_md_file,
+        *sorted(supporting_by_lower.values(), key=lambda cf: cf.relative_path.lower()),
+    ]
+    return compiled, effective_body
 
 
 _MCP_WORKSPACE_PLACEHOLDER_RE = re.compile(
@@ -499,9 +780,12 @@ def build_standard_mcp_servers_map(
             entry: Dict[str, Any] = {}
             if include_remote_type:
                 entry["type"] = srv.transport
-            entry["url"] = srv.url
+            entry["url"] = resolve_mcp_placeholder(srv.url, workspace_dir)
             if srv.headers:
-                entry["headers"] = srv.headers
+                entry["headers"] = {
+                    k: resolve_mcp_placeholder(v, workspace_dir)
+                    for k, v in srv.headers.items()
+                }
             if srv.env:
                 entry["env"] = resolve_mcp_env(srv.env, workspace_dir)
             mcp_servers_map[srv.id] = entry
@@ -884,12 +1168,70 @@ def _is_obsidian_mcp_store(
     return False
 
 
+def _rerender_builtin_command_skills(
+    bp: AgentArchitecture,
+    skills: List[SkillSpec],
+    target_harness: Optional[HarnessType],
+) -> List[SkillSpec]:
+    """Re-render built-in command skills (`evaluate-project`, `verify-setup`) for `target_harness`."""
+    if target_harness is None:
+        return skills
+    from app.commands.catalog import (
+        BUILTIN_COMMANDS_BY_ID,
+        render_command_template,
+        resolve_effective_commands,
+    )
+
+    eff_commands = resolve_effective_commands(bp, include_disabled=False)
+    eff_cmds_by_id = {cmd.id: cmd for cmd in eff_commands}
+    base_skills_snapshot = list(skills)
+    rerendered: List[SkillSpec] = []
+    for sk in skills:
+        slug = resolve_effective_skill_slug(sk)
+        if slug in BUILTIN_COMMANDS_BY_ID:
+            builtin_cmd = BUILTIN_COMMANDS_BY_ID[slug]
+            active_cmd = eff_cmds_by_id.get(slug)
+            raw_desc = active_cmd.description if active_cmd else builtin_cmd.description
+            raw_prompt = active_cmd.prompt if active_cmd else builtin_cmd.prompt
+            rendered_desc = render_command_template(
+                raw_desc,
+                bp,
+                target_harness,
+                effective_commands=eff_commands,
+                effective_skills=base_skills_snapshot,
+            )
+            rendered_instr = render_command_template(
+                raw_prompt,
+                bp,
+                target_harness,
+                effective_commands=eff_commands,
+                effective_skills=base_skills_snapshot,
+            )
+            rerendered.append(
+                sk.model_copy(
+                    update={
+                        "id": slug,
+                        "description": rendered_desc,
+                        "instructions": rendered_instr,
+                        "source_dir": None,
+                    }
+                )
+            )
+        else:
+            rerendered.append(sk)
+    return rerendered
+
+
 def resolve_effective_skills_with_memory(
     bp: AgentArchitecture,
+    target_harness: Optional[HarnessType] = None,
 ) -> tuple[List[SkillSpec], List[TopologyEdge]]:
     """Return effective skills and agent->skill edges, synthesizing /recall and /remember when enabled.
 
     Never mutates `bp` in place. Preserves any user-defined skill with id/slug `'recall'` or `'remember'`.
+    When `target_harness` is provided, built-in command skills (`evaluate-project`, `verify-setup`) are
+    dynamically re-rendered for that target harness with `source_dir=None` so descriptions and SKILL.md
+    instructions always stay synchronized with the active harness, orchestrator, subagents, and skills.
     """
     skills = list(bp.skills)
     skill_edges = list(bp.skill_binding_edges())
@@ -900,7 +1242,7 @@ def resolve_effective_skills_with_memory(
         for pm in ag.private_memory
     )
     if not bp.auto_generate_memory_skills and not any_store_auto:
-        return skills, skill_edges
+        return _rerender_builtin_command_skills(bp, skills, target_harness), skill_edges
 
     all_agents: List[Union[OrchestratorSpec, SubagentSpec]] = [bp.orchestrator, *bp.subagents]
     read_agents: List[str] = []
@@ -962,7 +1304,7 @@ def resolve_effective_skills_with_memory(
             write_agents.append(ag.id)
 
     if not read_agents and not write_agents:
-        return skills, skill_edges
+        return _rerender_builtin_command_skills(bp, skills, target_harness), skill_edges
 
     existing_slugs = {sk.id for sk in skills} | {resolve_effective_skill_slug(sk) for sk in skills}
     next_order = (max((e.order for e in skill_edges), default=0)) + 1
@@ -1068,7 +1410,62 @@ def resolve_effective_skills_with_memory(
             next_order += 1
 
     skill_edges.sort(key=lambda e: (e.source.lower(), e.target.lower()))
-    return skills, skill_edges
+    return _rerender_builtin_command_skills(bp, skills, target_harness), skill_edges
+
+
+_READONLY_MEMORY_GUIDANCE_RE = re.compile(
+    r"\b(?:never\s+(?:mutate|modify|write\s+to)|without\s+modifying|read[- ]only|read\s+graph\s+context\s+only|do\s+not\s+(?:mutate|modify|write\s+to))\b",
+    re.IGNORECASE,
+)
+_SHARED_MEMORY_READONLY_ROLE_RE = re.compile(
+    r"\b(?:read[- ]only\s+shared\s+memory|never\s+modify[^.\n]*shared\s+memory|never\s+mutate[^.\n]*shared\s+memory)\b",
+    re.IGNORECASE,
+)
+
+
+def reconcile_memory_binding_instructions(
+    binding: ResolvedMemoryBinding,
+    agent_id: Optional[str] = None,
+) -> tuple[str, Optional[str]]:
+    """Reconcile read-only prohibition wording when a binding grants `read_write` access."""
+    raw = (binding.instructions or "").strip()
+    if binding.access == "read_write" and _READONLY_MEMORY_GUIDANCE_RE.search(raw):
+        reconciled = (
+            "Query existing graph/MCP context and record only verified, concise, deduplicated entries."
+            if binding.store.backend == "mcp"
+            else "Recall prior context and persist only verified, concise, deduplicated decisions and findings."
+        )
+        owner = agent_id or binding.owner_agent_id or "shared"
+        warn = (
+            f"Memory binding '{binding.store.id}' on agent '{owner}' grants read_write "
+            f"access with read-only guidance wording ({raw!r}); reconciled to write-enabled guidance."
+        )
+        return reconciled, warn
+    return raw, None
+
+
+def detect_memory_grant_contradictions(blueprint: AgentArchitecture) -> List[str]:
+    """Detect conflicting read-only wording in bindings, roles, or prompts when `read_write` is granted."""
+    warnings: List[str] = []
+    for ag in (blueprint.orchestrator, *blueprint.subagents):
+        bindings = effective_memory_bindings_for_agent(blueprint, ag.id)
+        rw_shared_ids: List[str] = []
+        for b in bindings:
+            _, warn = reconcile_memory_binding_instructions(b, agent_id=ag.id)
+            if warn:
+                warnings.append(warn)
+            if not b.is_private and b.access == "read_write":
+                rw_shared_ids.append(b.store.id)
+
+        if rw_shared_ids:
+            eff_role = blueprint.effective_role_description(ag) if isinstance(ag, SubagentSpec) else ag.role
+            haystack = "\n".join(part for part in (ag.role, eff_role, ag.system_prompt) if part)
+            if _SHARED_MEMORY_READONLY_ROLE_RE.search(haystack):
+                warnings.append(
+                    f"Agent '{ag.id}' has authorized read_write shared memory grant(s) ({', '.join(rw_shared_ids)}) "
+                    "that conflict with read-only shared memory wording in its role or system_prompt."
+                )
+    return warnings
 
 
 def render_agent_memory_access_markdown(
@@ -1100,12 +1497,15 @@ def render_agent_memory_access_markdown(
     if native_scope:
         lines.append(f"- **Native Memory Scope**: `{native_scope}`")
     has_readonly = False
+    has_rw_shared = False
     scoped_rw_rules: List[str] = []
     has_obsidian_binding = False
     for b in bindings:
         mode_badge = "READ-WRITE" if b.access == "read_write" else "READ-ONLY (writes blocked)"
         if b.access == "read":
             has_readonly = True
+        elif not b.is_private:
+            has_rw_shared = True
         scope_badge = "private" if b.is_private else "shared"
         if b.store.backend == "file" and b.resolved_path:
             target_part = f"path `{b.resolved_path}` (`{b.store.format}`)"
@@ -1132,8 +1532,9 @@ def render_agent_memory_access_markdown(
         lines.append(
             f"- **`{b.store.id}`** (`{b.access}` — {mode_badge}): {desc} | {target_part} [{', '.join(lifecycle_flags)}]"
         )
-        if b.instructions.strip():
-            lines.append(f"  - *Guidance*: {b.instructions.strip()}")
+        effective_instr, _ = reconcile_memory_binding_instructions(b, agent_id=agent_id)
+        if effective_instr:
+            lines.append(f"  - *Guidance*: {effective_instr}")
     if relevant_flows:
         lines.append("- **Memory Flows**:")
         for fl in relevant_flows:
@@ -1145,6 +1546,14 @@ def render_agent_memory_access_markdown(
             )
     if has_readonly:
         lines.append("- **Constraint**: Do NOT modify or overwrite read-only memory stores; writes to them are blocked.")
+    if has_rw_shared:
+        eff_role = bp.effective_role_description(agent_spec) if isinstance(agent_spec, SubagentSpec) else agent_spec.role
+        haystack = "\n".join(part for part in (agent_spec.role, eff_role, agent_spec.system_prompt) if part)
+        if _SHARED_MEMORY_READONLY_ROLE_RE.search(haystack):
+            lines.append(
+                "- **Shared Memory Write Precedence**: Authorized `read_write` shared memory grants take precedence "
+                "over general read-only source-code wording; persist only verified, concise, deduplicated entries."
+            )
     for rule_txt in scoped_rw_rules:
         lines.append(f"- **Scoped MCP Write Constraint**: {rule_txt}")
     if has_obsidian_binding:
@@ -1179,9 +1588,22 @@ def render_agent_runtime_constraints_markdown(
     tools_str = ", ".join(f"`{t}`" for t in agent_spec.tools) if agent_spec.tools else "None"
     lines.append(f"- **Tools**: {tools_str}")
     perms = agent_spec.permissions
-    lines.append(
-        f"- **Permissions**: `allow_write={perms.allow_write}`, `allow_shell={perms.allow_shell}`, `allow_network={perms.allow_network}`"
-    )
+    writable_file_paths: List[str] = []
+    if not perms.allow_write and blueprint is not None:
+        for b in effective_memory_bindings_for_agent(blueprint, agent_spec.id):
+            if b.access == "read_write" and b.resolved_path and b.resolved_path not in writable_file_paths:
+                writable_file_paths.append(b.resolved_path)
+    if not perms.allow_write and writable_file_paths:
+        paths_fmt = ", ".join(f"`{p}`" for p in writable_file_paths)
+        lines.append(
+            f"- **Permissions**: `allow_write={perms.allow_write}` "
+            f"(source/workspace files read-only; writes permitted ONLY to declared `read_write` memory paths: {paths_fmt}), "
+            f"`allow_shell={perms.allow_shell}`, `allow_network={perms.allow_network}`"
+        )
+    else:
+        lines.append(
+            f"- **Permissions**: `allow_write={perms.allow_write}`, `allow_shell={perms.allow_shell}`, `allow_network={perms.allow_network}`"
+        )
     if perms.allowed_commands:
         lines.append(
             "- **Allowed Shell Commands**: " + ", ".join(f"`{c}`" for c in perms.allowed_commands)
@@ -1384,7 +1806,10 @@ def render_subagent_system_prompt_body(
     registry = compiled_registry or resolve_compiled_mcp_registry(blueprint)
     linked_role = blueprint.role_for_subagent(sa)
     eff_role = blueprint.effective_role_description(sa)
-    effective_skills, effective_skill_edges = resolve_effective_skills_with_memory(blueprint)
+    effective_skills, effective_skill_edges = resolve_effective_skills_with_memory(
+        blueprint,
+        target_harness=harness if harness in ("claude_code", "antigravity", "opencode", "opencode_v2") else None,  # type: ignore[arg-type]
+    )
     bound_skill_ids = {e.target for e in effective_skill_edges if e.source == sa.id}
     sa_skills = sorted(
         [sk for sk in effective_skills if sk.id in bound_skill_ids],
@@ -1462,7 +1887,7 @@ def discover_and_inject_external_docs(compilation: CompilationResult, docs_path:
                 ".agents/rules/orchestrator.md",
             )
             or rel_path.endswith("/rules/AGENTS.md")
-            or rel_path.startswith((".opencode/agent/", ".claude/agents/", ".agent/agents/", ".agents/agents/"))
+            or rel_path.startswith((".opencode/agent/", ".opencode/agents/", ".claude/agents/", ".agent/agents/", ".agents/agents/"))
             or (rel_path.startswith(".agents/plugins/") and "/agents/" in rel_path)
         )
         if is_target:
@@ -1478,11 +1903,26 @@ class HarnessAdapter(ABC):
 
     def resolve_model(self, model_tier_or_id: str, harness_overrides: Optional[Dict[str, str]] = None) -> str:
         """Resolve an agent's model for this harness: checks explicit per-harness override first, then tier_map."""
-        if harness_overrides and self.harness_type in harness_overrides and harness_overrides[self.harness_type].strip():
-            return harness_overrides[self.harness_type].strip()
+        canonical = canonical_model_harness(self.harness_type)
+        if harness_overrides:
+            exact_override = harness_overrides.get(self.harness_type)
+            if exact_override and exact_override.strip():
+                return exact_override.strip()
+            if canonical != self.harness_type:
+                canon_override = harness_overrides.get(canonical)
+                if canon_override and canon_override.strip():
+                    return canon_override.strip()
         cfg = get_harness_models_config()
-        tier_map = cfg.get("tier_map", DEFAULT_MODEL_TIER_MAP).get(self.harness_type, {})
-        return tier_map.get(model_tier_or_id, model_tier_or_id)
+        tier_maps = cfg.get("tier_map", DEFAULT_MODEL_TIER_MAP)
+        tier_map = tier_maps.get(self.harness_type) or {}
+        if model_tier_or_id in tier_map:
+            return tier_map[model_tier_or_id]
+        if canonical != self.harness_type:
+            canon_map = tier_maps.get(canonical) or DEFAULT_MODEL_TIER_MAP.get(canonical, {})  # type: ignore[arg-type]
+            if model_tier_or_id in canon_map:
+                return canon_map[model_tier_or_id]
+        default_canon_map = DEFAULT_MODEL_TIER_MAP.get(canonical, {})  # type: ignore[arg-type]
+        return default_canon_map.get(model_tier_or_id, model_tier_or_id)
 
     def resolve_agent_model(self, agent_spec: Union[OrchestratorSpec, SubagentSpec]) -> str:
         return self.resolve_model(agent_spec.model, getattr(agent_spec, "harness_models", None))
@@ -1495,7 +1935,9 @@ class HarnessAdapter(ABC):
         """Compile the visual graph topology, subagent roster, permissions, and hooks into an explicit routing contract."""
         bp.normalize_topology_edges()
         registry = compiled_registry or resolve_compiled_mcp_registry(bp)
-        effective_skills, skill_edges = resolve_effective_skills_with_memory(bp)
+        effective_skills, skill_edges = resolve_effective_skills_with_memory(
+            bp, target_harness=self.harness_type
+        )
         orch_resolved_model = self.resolve_agent_model(bp.orchestrator)
         orch_tools_str = ", ".join(f"`{t}`" for t in bp.orchestrator.tools) if bp.orchestrator.tools else "None"
         orch_mcp_badges = _format_agent_mcp_badges(bp.orchestrator, registry)
@@ -1620,6 +2062,11 @@ class HarnessAdapter(ABC):
 
         if effective_skills:
             lines.append("## 5. Available Skills & Workflows")
+            if is_opencode_harness(self.harness_type):
+                cmd_mirror_dir = ".opencode/commands/" if self.harness_type == "opencode_v2" else ".opencode/command/"
+                lines.append(
+                    f"> Note: Skills below are also mirrored as `/<slug>` slash commands under `{cmd_mirror_dir}`."
+                )
             for sk in effective_skills:
                 slug = resolve_effective_skill_slug(sk)
                 cmd = f" (`/{slug}`)"
@@ -1637,7 +2084,7 @@ class HarnessAdapter(ABC):
 
         effective_commands = resolve_effective_commands(bp, include_disabled=False)
         if effective_commands:
-            eff_skills_for_tpl, _ = resolve_effective_skills_with_memory(bp)
+            eff_skills_for_tpl = effective_skills
             lines.append("## 5b. Executable Slash Commands")
             for cmd in effective_commands:
                 rendered_desc = render_command_template(

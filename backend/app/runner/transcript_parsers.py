@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from app.schemas.blueprint import HarnessType
+from app.schemas.blueprint import HarnessType, canonical_model_harness, is_opencode_harness
 from app.schemas.evaluation import TelemetryEvent
 from app.utils.unicode import json_loads_sanitized, read_text_sanitized
 
@@ -21,7 +21,7 @@ def _detect_provider_and_tier(model: str, explicit_provider: Optional[str] = Non
 
     # 1. Detect provider
     if explicit_provider and explicit_provider.strip():
-        provider = explicit_provider.strip().lower()
+        provider = canonical_model_harness(explicit_provider.strip().lower())
     elif "/" in m:
         provider = m.split("/", 1)[0]
     elif "claude" in m or "opus" in m or "sonnet" in m or "haiku" in m:
@@ -74,7 +74,7 @@ def estimate_cost_usd(
     # 2. Provider + tier lookup
     if rate is None:
         prov_id, tier_key = _detect_provider_and_tier(m_raw, provider)
-        prov_tiers = pricing.providers.get(prov_id)
+        prov_tiers = pricing.get_provider_tiers(prov_id)
         if prov_tiers:
             rate = prov_tiers.get(tier_key) or prov_tiers.get("default")
         if rate is None:
@@ -333,13 +333,22 @@ def parse_stream_json_line(
             )
 
     # 3. OpenCode JSON event format
-    if harness == "opencode" or "part" in payload or "tokens" in payload:
-        tokens = payload.get("tokens") or {}
+    if is_opencode_harness(harness) or "part" in payload or "tokens" in payload:
+        part = payload.get("part") if isinstance(payload.get("part"), dict) else {}
+        tokens = payload.get("tokens") or part.get("tokens") or {}
         in_tok = int(tokens.get("input", 0) or 0)
         out_tok = int(tokens.get("output", 0) or 0)
-        cache_read = int(tokens.get("cache", {}).get("read", 0) if isinstance(tokens.get("cache"), dict) else 0)
-        cost = float(payload.get("cost") or estimate_cost_usd(in_tok, out_tok, cache_read))
-        event_text = payload.get("text") or payload.get("content") or ""
+        cache_obj = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+        cache_read = int(cache_obj.get("read", 0) or 0)
+        raw_cost = payload.get("cost") if payload.get("cost") is not None else part.get("cost")
+        cost = float(raw_cost if raw_cost is not None else estimate_cost_usd(in_tok, out_tok, cache_read))
+        event_text = (
+            payload.get("text")
+            or part.get("text")
+            or payload.get("content")
+            or part.get("content")
+            or ""
+        )
         if event_text or in_tok or out_tok:
             return TelemetryEvent(
                 run_id=run_id,

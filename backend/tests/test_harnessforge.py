@@ -784,6 +784,7 @@ def test_generated_agent_files_match_canvas_details_and_omit_tba_for_non_tba():
         ("antigravity", "GEMINI.md", f".agents/plugins/{sdlc_bp.metadata.id}/agents/verifier.md"),
         ("claude_code", "CLAUDE.md", ".claude/agents/verifier.md"),
         ("opencode", "AGENTS.md", ".opencode/agent/verifier.md"),
+        ("opencode_v2", "AGENTS.md", ".opencode/agents/verifier.md"),
     ):
         comp = compile_architecture(sdlc_bp, harness=harness, run_id="canvas-align-test")
         files_map = {f.relative_path: f.content for f in comp.files}
@@ -802,9 +803,14 @@ def test_generated_agent_files_match_canvas_details_and_omit_tba_for_non_tba():
         assert "`git status`" in root_md
         assert "Max Turns" in root_md
 
-        # 3. Verifier subagent file includes max_turns, tools, allowed_commands (`pytest`), and assigned skills
+        # 3. Verifier subagent file includes turn limit, tools, allowed_commands (`pytest`), and assigned skills
         ver_md = files_map[verifier_path]
-        assert "max_turns: 12" in ver_md
+        if harness in ("opencode", "opencode_v2"):
+            assert "steps: 12" in ver_md
+            assert "max_turns:" not in ver_md
+            assert "mode: subagent" in ver_md
+        else:
+            assert "max_turns: 12" in ver_md
         assert "`pytest`" in ver_md
         assert "`/diff-audit`" in ver_md
 
@@ -815,9 +821,20 @@ def test_generated_agent_files_match_canvas_details_and_omit_tba_for_non_tba():
             assert "Bash(rm -rf /*)" in settings_json["permissions"]["deny"]
         elif harness == "opencode":
             oc_json = json.loads(files_map["opencode.json"])
-            assert oc_json["agent"]["verifier"]["max_turns"] == 12
+            assert oc_json["agent"]["verifier"]["steps"] == 12
+            assert "max_turns" not in oc_json["agent"]["verifier"]
+            assert oc_json["agent"]["verifier"]["mode"] == "subagent"
             assert oc_json["agent"]["verifier"]["tools"]["read"] is True
-            assert "const orchId = cfg.orchestrator?.id" in files_map[".opencode/plugin/harness_eval_telemetry.ts"]
+            assert "export const HarnessForgeEvalPlugin" in files_map[".opencode/plugin/harness_eval_telemetry.ts"]
+        elif harness == "opencode_v2":
+            oc_json = json.loads(files_map["opencode.json"])
+            assert oc_json["default_agent"] == "sdlc_lead"
+            assert oc_json["agents"]["verifier"]["steps"] == 12
+            assert "max_turns" not in oc_json["agents"]["verifier"]
+            assert oc_json["agents"]["verifier"]["mode"] == "subagent"
+            assert "tools" not in oc_json["agents"]["verifier"]
+            assert isinstance(oc_json["agents"]["verifier"]["permissions"], list)
+            assert "experimental.idle" not in files_map[".opencode/plugins/harness_eval_telemetry.ts"]
         elif harness == "antigravity":
             assert "allow_shell: true" in ver_md
             assert "`/diff-audit`" in root_md  # Included inside GEMINI.md define_subagent SystemPrompt too
@@ -1239,6 +1256,14 @@ def test_mcp_cwd_workspace_placeholder_and_remote_headers(tmp_path: Path):
             cwd="${WORKSPACE}",
         ),
         MCPServerSpec(
+            id="ws-sub-mcp",
+            description="Subdir workspace-scoped MCP",
+            transport="stdio",
+            command="python",
+            args=["sub_server.py"],
+            cwd="${WORKSPACE}/backend",
+        ),
+        MCPServerSpec(
             id="remote-api",
             description="Authenticated remote MCP",
             transport="sse",
@@ -1251,7 +1276,8 @@ def test_mcp_cwd_workspace_placeholder_and_remote_headers(tmp_path: Path):
     # YAML round-trip preserves cwd placeholder and headers
     reloaded = yaml_to_blueprint(blueprint_to_yaml(bp))
     assert reloaded.mcp_servers[0].cwd == "${WORKSPACE}"
-    assert reloaded.mcp_servers[1].headers == {"Authorization": "Bearer ${MCP_TOKEN}", "X-Tenant": "acme"}
+    assert reloaded.mcp_servers[1].cwd == "${WORKSPACE}/backend"
+    assert reloaded.mcp_servers[2].headers == {"Authorization": "Bearer ${MCP_TOKEN}", "X-Tenant": "acme"}
 
     target_dir = tmp_path / "Workspace Target"
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -1286,7 +1312,9 @@ def test_mcp_cwd_workspace_placeholder_and_remote_headers(tmp_path: Path):
     oc_exp = compile_architecture(reloaded, harness="opencode", run_id="exp-ph", workspace_dir=str(target_dir))
     oc_exp_mcp = json.loads(next(f.content for f in oc_exp.files if f.relative_path == "opencode.json"))["mcp"]
     assert "cwd" not in oc_exp_mcp["ws-mcp"]
-    assert expected_posix in " ".join(oc_exp_mcp["ws-mcp"]["command"])
+    assert oc_exp_mcp["ws-mcp"]["command"] == ["python", "server.py"]
+    assert "cwd" not in oc_exp_mcp["ws-sub-mcp"]
+    assert f"{expected_posix}/backend" in " ".join(oc_exp_mcp["ws-sub-mcp"]["command"])
     assert oc_exp_mcp["remote-api"] == {
         "type": "remote",
         "url": "https://mcp.example.com/sse",

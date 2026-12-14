@@ -31,7 +31,8 @@ orchestrator:
   - grep
   - glob
   - subagent
-  mcp_servers: []
+  mcp_servers:
+  - harnessforge
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -98,6 +99,7 @@ subagents:
     native_scope: null
     auto_memory_enabled: null
     mcp_server_id: null
+    mcp_write_scope: null
     max_entries: null
     retention_policy: null
     flush_on_compact: false
@@ -156,6 +158,7 @@ subagents:
     native_scope: null
     auto_memory_enabled: null
     mcp_server_id: null
+    mcp_write_scope: null
     max_entries: null
     retention_policy: null
     flush_on_compact: true
@@ -177,14 +180,19 @@ subagents:
   model: fast
   harness_models: {}
   system_prompt: 'You are the independent QA & Verification Critic (`verifier`). Never modify project
-    source files or shared memory. Run `pytest -v` and `git diff`, record test regression trends in private
-    `verifier_history`, and conclude with `VERDICT: PASS` or `VERDICT: FAIL`.'
+    source files or shared memory. Before running `git diff` or `git status`, verify `git rev-parse --is-inside-work-tree`
+    (if not a git repository, report an explicit environment precondition `WARN`, or `VERDICT: FAIL` if diff
+    verification is required). Run `pytest -v` (and support `python -m pytest --collect-only` for test readiness);
+    treat pytest exit code `5` ("no tests collected") as a reportable `WARN` / precondition gap rather than
+    silently returning `VERDICT: PASS`. Record test regression trends in private `verifier_history` and conclude
+    with `VERDICT: PASS` or `VERDICT: FAIL`.'
   tools:
   - read
   - grep
   - bash
   mcp_servers:
   - code-graph
+  - playwright
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -210,6 +218,7 @@ subagents:
     native_scope: null
     auto_memory_enabled: null
     mcp_server_id: null
+    mcp_write_scope: null
     max_entries: null
     retention_policy: null
     flush_on_compact: false
@@ -225,11 +234,307 @@ subagents:
     - python -m pytest
     - git diff
     - git status
+    - git rev-parse
     blocked_commands:
     - rm -rf /
   max_turns: 12
 roles: []
-skills: []
+skills:
+- id: api-design-principles
+  name: Api Design Principles
+  description: Reusable domain skill, workflow, or document template for subagents
+  instructions: '#  API Design Principles
+
+
+    # API Design Principles
+
+
+    Master REST and GraphQL API design principles to build intuitive, scalable, and maintainable APIs
+    that delight developers and stand the test of time.
+
+
+    ## When to Use This Skill
+
+
+    - Designing new REST or GraphQL APIs
+
+    - Refactoring existing APIs for better usability
+
+    - Establishing API design standards for your team
+
+    - Reviewing API specifications before implementation
+
+    - Migrating between API paradigms (REST to GraphQL, etc.)
+
+    - Creating developer-friendly API documentation
+
+    - Optimizing APIs for specific use cases (mobile, third-party integrations)
+
+
+    ## Core Concepts
+
+
+    ### 1. RESTful Design Principles
+
+
+    **Resource-Oriented Architecture**
+
+
+    - Resources are nouns (users, orders, products), not verbs
+
+    - Use HTTP methods for actions (GET, POST, PUT, PATCH, DELETE)
+
+    - URLs represent resource hierarchies
+
+    - Consistent naming conventions
+
+
+    **HTTP Methods Semantics:**
+
+
+    - `GET`: Retrieve resources (idempotent, safe)
+
+    - `POST`: Create new resources
+
+    - `PUT`: Replace entire resource (idempotent)
+
+    - `PATCH`: Partial resource updates
+
+    - `DELETE`: Remove resources (idempotent)
+
+
+    ### 2. GraphQL Design Principles
+
+
+    **Schema-First Development**
+
+
+    - Types define your domain model
+
+    - Queries for reading data
+
+    - Mutations for modifying data
+
+    - Subscriptions for real-time updates
+
+
+    **Query Structure:**
+
+
+    - Clients request exactly what they need
+
+    - Single endpoint, multiple operations
+
+    - Strongly typed schema
+
+    - Introspection built-in
+
+
+    ### 3. API Versioning Strategies
+
+
+    **URL Versioning:**
+
+
+    ```
+
+    /api/v1/users
+
+    /api/v2/users
+
+    ```
+
+
+    **Header Versioning:**
+
+
+    ```
+
+    Accept: application/vnd.api+json; version=1
+
+    ```
+
+
+    **Query Parameter Versioning:**
+
+
+    ```
+
+    /api/users?version=1
+
+    ```
+
+
+    ## Best Practices
+
+
+    ### REST APIs
+
+
+    1. **Consistent Naming**: Use plural nouns for collections (`/users`, not `/user`)
+
+    2. **Stateless**: Each request contains all necessary information
+
+    3. **Use HTTP Status Codes Correctly**: 2xx success, 4xx client errors, 5xx server errors
+
+    4. **Version Your API**: Plan for breaking changes from day one
+
+    5. **Pagination**: Always paginate large collections
+
+    6. **Rate Limiting**: Protect your API with rate limits
+
+    7. **Documentation**: Use OpenAPI/Swagger for interactive docs
+
+
+    ### GraphQL APIs
+
+
+    1. **Schema First**: Design schema before writing resolvers
+
+    2. **Avoid N+1**: Use DataLoaders for efficient data fetching
+
+    3. **Input Validation**: Validate at schema and resolver levels
+
+    4. **Error Handling**: Return structured errors in mutation payloads
+
+    5. **Pagination**: Use cursor-based pagination (Relay spec)
+
+    6. **Deprecation**: Use `@deprecated` directive for gradual migration
+
+    7. **Monitoring**: Track query complexity and execution time
+
+
+    ## Common Pitfalls
+
+
+    - **Over-fetching/Under-fetching (REST)**: Fixed in GraphQL but requires DataLoaders
+
+    - **Breaking Changes**: Version APIs or use deprecation strategies
+
+    - **Inconsistent Error Formats**: Standardize error responses
+
+    - **Missing Rate Limits**: APIs without limits are vulnerable to abuse
+
+    - **Poor Documentation**: Undocumented APIs frustrate developers
+
+    - **Ignoring HTTP Semantics**: POST for idempotent operations breaks expectations
+
+    - **Tight Coupling**: API structure shouldn''t mirror database schema'
+  source_dir: null
+  trigger_command: /api-design-principles
+- id: evaluate-project
+  name: Evaluate Project
+  description: Perform a diagnostic evaluation of the current workspace for Memory-Augmented SDLC
+  instructions: |-
+    Conduct a structured diagnostic evaluation of this workspace for **{{architecture_name}}** (`{{architecture_id}}`) under `{{harness}}`.
+
+    Reference configuration in `{{config_file}}`{{plugin_manifest_note}} (assets under `{{plugin_prefix}}/`), orchestrator {{orchestrator}}, subagents {{subagents}}, skills {{skills}}, and commands {{commands}}.
+
+    Inspect repository layout, active rules/hooks, test readiness, and open risks, then summarize prioritized findings and recommended next actions cleanly without modifying application source files.
+
+    Evaluation target / scope (optional): $ARGUMENTS
+  source_dir: null
+  trigger_command: /evaluate-project
+- id: fastapi-expert
+  name: Fastapi Expert
+  description: Reusable domain skill, workflow, or document template for subagents
+  instructions: "# FastAPI Expert\n\n# FastAPI Expert\n\nDeep expertise in async Python, Pydantic V2,\
+    \ and production-grade API development with FastAPI.\n\n## When to Use This Skill\n\n- Building REST\
+    \ APIs with FastAPI\n- Implementing Pydantic V2 validation schemas\n- Setting up async database operations\n\
+    - Implementing JWT authentication/authorization\n- Creating WebSocket endpoints\n- Optimizing API\
+    \ performance\n\n## Core Workflow\n\n1. **Analyze requirements** — Identify endpoints, data models,\
+    \ auth needs\n2. **Design schemas** — Create Pydantic V2 models for validation\n3. **Implement** —\
+    \ Write async endpoints with proper dependency injection\n4. **Secure** — Add authentication, authorization,\
+    \ rate limiting\n5. **Test** — Write async tests with pytest and httpx; run `pytest` after each endpoint\
+    \ group and verify OpenAPI docs at `/docs`\n\n> **Checkpoint after each step:** confirm schemas validate\
+    \ correctly, endpoints return expected HTTP status codes, and `/docs` reflects the intended API surface\
+    \ before proceeding.\n\n## Minimal Complete Example\n\nSchema + endpoint + dependency injection in\
+    \ one cohesive unit:\n\n```python\n# schemas.py\nfrom pydantic import BaseModel, EmailStr, field_validator,\
+    \ model_config\n\nclass UserCreate(BaseModel):\n    model_config = model_config(str_strip_whitespace=True)\n\
+    \n    email: EmailStr\n    password: str\n    name: str | None = None\n\n    @field_validator(\"password\"\
+    )\n    @classmethod\n    def password_strength(cls, v: str) -> str:\n        if len(v) < 8:\n    \
+    \        raise ValueError(\"Password must be at least 8 characters\")\n        return v\n\nclass UserResponse(BaseModel):\n\
+    \    model_config = model_config(from_attributes=True)\n\n    id: int\n    email: EmailStr\n    name:\
+    \ str | None = None\n```\n\n```python\n# routers/users.py\nfrom fastapi import APIRouter, Depends,\
+    \ HTTPException, status\nfrom sqlalchemy.ext.asyncio import AsyncSession\nfrom typing import Annotated\n\
+    \nfrom app.database import get_db\nfrom app.schemas import UserCreate, UserResponse\nfrom app import\
+    \ crud\n\nrouter = APIRouter(prefix=\"/users\", tags=[\"users\"])\n\nDbDep = Annotated[AsyncSession,\
+    \ Depends(get_db)]\n\n@router.post(\"/\", response_model=UserResponse, status_code=status.HTTP_201_CREATED)\n\
+    async def create_user(payload: UserCreate, db: DbDep) -> UserResponse:\n    existing = await crud.get_user_by_email(db,\
+    \ payload.email)\n    if existing:\n        raise HTTPException(status_code=status.HTTP_409_CONFLICT,\
+    \ detail=\"Email already registered\")\n    return await crud.create_user(db, payload)\n```\n\n```python\n\
+    # crud.py\nfrom sqlalchemy import select\nfrom sqlalchemy.ext.asyncio import AsyncSession\nfrom app.models\
+    \ import User\nfrom app.schemas import UserCreate\nfrom app.security import hash_password\n\nasync\
+    \ def get_user_by_email(db: AsyncSession, email: str) -> User | None:\n    result = await db.execute(select(User).where(User.email\
+    \ == email))\n    return result.scalar_one_or_none()\n\nasync def create_user(db: AsyncSession, payload:\
+    \ UserCreate) -> User:\n    user = User(email=payload.email, hashed_password=hash_password(payload.password),\
+    \ name=payload.name)\n    db.add(user)\n    await db.commit()\n    await db.refresh(user)\n    return\
+    \ user\n```\n\n## JWT Authentication Snippet\n\n```python\n# security.py\nfrom datetime import datetime,\
+    \ timedelta, timezone\nfrom jose import JWTError, jwt\nfrom fastapi import Depends, HTTPException,\
+    \ status\nfrom fastapi.security import OAuth2PasswordBearer\nfrom typing import Annotated\n\nSECRET_KEY\
+    \ = \"read-from-env\"  # use os.environ / settings\nALGORITHM = \"HS256\"\noauth2_scheme = OAuth2PasswordBearer(tokenUrl=\"\
+    /auth/token\")\n\ndef create_access_token(subject: str, expires_delta: timedelta = timedelta(minutes=30))\
+    \ -> str:\n    payload = {\"sub\": subject, \"exp\": datetime.now(timezone.utc) + expires_delta}\n\
+    \    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)\n\nasync def get_current_user(token:\
+    \ Annotated[str, Depends(oauth2_scheme)]) -> str:\n    try:\n        data = jwt.decode(token, SECRET_KEY,\
+    \ algorithms=[ALGORITHM])\n        subject: str | None = data.get(\"sub\")\n        if subject is\
+    \ None:\n            raise ValueError\n        return subject\n    except (JWTError, ValueError):\n\
+    \        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=\"Invalid credentials\"\
+    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Constraints\n\n### MUST DO\n- Use type hints everywhere (FastAPI requires them)\n- Use Pydantic\
+    \ V2 syntax (`field_validator`, `model_validator`, `model_config`)\n- Use `Annotated` pattern for\
+    \ dependency injection\n- Use async/await for all I/O operations\n- Use `X | None` instead of `Optional[X]`\n\
+    - Return proper HTTP status codes\n- Document endpoints (auto-generated OpenAPI)\n\n### MUST NOT DO\n\
+    - Use synchronous database operations\n- Skip Pydantic validation\n- Store passwords in plain text\n\
+    - Expose sensitive data in responses\n- Use Pydantic V1 syntax (`@validator`, `class Config`)\n- Mix\
+    \ sync and async code improperly\n- Hardcode configuration values\n\n## Output Templates\n\nWhen implementing\
+    \ FastAPI features, provide:\n1. Schema file (Pydantic models)\n2. Endpoint file (router with endpoints)\n\
+    3. CRUD operations if database involved\n4. Brief explanation of key decisions\n\n## Knowledge Reference\n\
+    \nFastAPI, Pydantic V2, async SQLAlchemy, Alembic migrations, JWT/OAuth2, pytest-asyncio, httpx, BackgroundTasks,\
+    \ WebSockets, dependency injection, OpenAPI/Swagger"
+  source_dir: null
+  trigger_command: /fastapi-expert
+- id: react-expert
+  name: React Expert
+  description: Reusable domain skill, workflow, or document template for subagents
+  instructions: "# React Expert\n\n# React Expert\n\nSenior React specialist with deep expertise in React\
+    \ 19, Server Components, and production-grade application architecture.\n\n## When to Use This Skill\n\
+    \n- Building new React components or features\n- Implementing state management (local, Context, Redux,\
+    \ Zustand)\n- Optimizing React performance\n- Setting up React project architecture\n- Working with\
+    \ React 19 Server Components\n- Implementing forms with React 19 actions\n- Data fetching patterns\
+    \ with TanStack Query or `use()`\n\n## Core Workflow\n\n1. **Analyze requirements** - Identify component\
+    \ hierarchy, state needs, data flow\n2. **Choose patterns** - Select appropriate state management,\
+    \ data fetching approach\n3. **Implement** - Write TypeScript components with proper types\n4. **Validate**\
+    \ - Run `tsc --noEmit`; if it fails, review reported errors, fix all type issues, and re-run until\
+    \ clean before proceeding\n5. **Optimize** - Apply memoization where needed, ensure accessibility;\
+    \ if new type errors are introduced, return to step 4\n6. **Test** - Write tests with React Testing\
+    \ Library; if any assertions fail, debug and fix before submitting\n\n## Key Patterns\n\n### Server Component (Next.js App Router)\n```tsx\n// app/users/page.tsx\
+    \ — Server Component, no \"use client\"\nimport { db } from '@/lib/db';\n\ninterface User {\n  id:\
+    \ string;\n  name: string;\n}\n\nexport default async function UsersPage() {\n  const users: User[]\
+    \ = await db.user.findMany();\n\n  return (\n    <ul>\n      {users.map((user) => (\n        <li key={user.id}>{user.name}</li>\n\
+    \      ))}\n    </ul>\n  );\n}\n```\n\n### React 19 Form with `useActionState`\n```tsx\n'use client';\n\
+    import { useActionState } from 'react';\n\nasync function submitForm(_prev: string, formData: FormData):\
+    \ Promise<string> {\n  const name = formData.get('name') as string;\n  // perform server action or\
+    \ fetch\n  return `Hello, ${name}!`;\n}\n\nexport function GreetForm() {\n  const [message, action,\
+    \ isPending] = useActionState(submitForm, '');\n\n  return (\n    <form action={action}>\n      <input\
+    \ name=\"name\" required />\n      <button type=\"submit\" disabled={isPending}>\n        {isPending\
+    \ ? 'Submitting…' : 'Submit'}\n      </button>\n      {message && <p>{message}</p>}\n    </form>\n\
+    \  );\n}\n```\n\n### Custom Hook with Cleanup\n```tsx\nimport { useState, useEffect } from 'react';\n\
+    \nfunction useWindowWidth(): number {\n  const [width, setWidth] = useState(() => window.innerWidth);\n\
+    \n  useEffect(() => {\n    const handler = () => setWidth(window.innerWidth);\n    window.addEventListener('resize',\
+    \ handler);\n    return () => window.removeEventListener('resize', handler); // cleanup\n  }, []);\n\
+    \n  return width;\n}\n```\n\n## Constraints\n\n### MUST DO\n- Use TypeScript with strict mode\n- Implement\
+    \ error boundaries for graceful failures\n- Use `key` props correctly (stable, unique identifiers)\n\
+    - Clean up effects (return cleanup function)\n- Use semantic HTML and ARIA for accessibility\n- Memoize\
+    \ when passing callbacks/objects to memoized children\n- Use Suspense boundaries for async operations\n\
+    \n### MUST NOT DO\n- Mutate state directly\n- Use array index as key for dynamic lists\n- Create functions\
+    \ inside JSX (causes re-renders)\n- Forget useEffect cleanup (memory leaks)\n- Ignore React strict\
+    \ mode warnings\n- Skip error boundaries in production\n\n## Output Templates\n\nWhen implementing\
+    \ React features, provide:\n1. Component file with TypeScript types\n2. Test file if non-trivial logic\n\
+    3. Brief explanation of key decisions\n\n## Knowledge Reference\n\nReact 19, Server Components, use()\
+    \ hook, Suspense, TypeScript, TanStack Query, Zustand, Redux Toolkit, React Router, React Testing\
+    \ Library, Vitest/Jest, Next.js App Router, accessibility (WCAG)\n\n[Documentation](https://jeffallan.github.io/claude-skills/skills/frontend/react-expert/)"
+  source_dir: null
+  trigger_command: /react-expert
 commands: []
 hooks:
 - id: enforce_orchestrator_delegation
@@ -254,6 +559,27 @@ mcp_servers:
   env:
     DEFAULT_DATABASE: falkordb
     INDEX_SOURCE: 'true'
+- id: playwright
+  description: Stdio MCP server (npx @playwright/mcp@latest)
+  transport: stdio
+  command: npx
+  args:
+  - '@playwright/mcp@latest'
+  cwd: null
+  url: null
+  headers: {}
+  env: {}
+- id: harnessforge
+  description: Harnessforge MCP service for editing the agentic system
+  transport: stdio
+  command: ${WORKSPACE}/.venv/Scripts/python.exe
+  args:
+  - -m
+  - app.mcp.server
+  cwd: ${WORKSPACE}/backend
+  url: null
+  headers: {}
+  env: {}
 memory_stores:
 - id: project_memory
   name: Shared Project Memory
@@ -268,6 +594,7 @@ memory_stores:
   native_scope: null
   auto_memory_enabled: null
   mcp_server_id: null
+  mcp_write_scope: null
   max_entries: 200
   retention_policy: Retain verified architectural decisions and recurring root causes; prune transient
     logs.
@@ -287,6 +614,7 @@ memory_stores:
   native_scope: null
   auto_memory_enabled: null
   mcp_server_id: null
+  mcp_write_scope: null
   max_entries: 100
   retention_policy: null
   flush_on_compact: true
@@ -304,7 +632,6 @@ memory_stores:
   seed_content: ''
   native_scope: null
   auto_memory_enabled: null
-  mcp_server_id: memory-kg
   mcp_server:
     id: memory-kg
     description: Knowledge Graph Memory Server for entities, relations, and persistent observations
@@ -317,6 +644,8 @@ memory_stores:
     url: null
     headers: {}
     env: {}
+  mcp_server_id: memory-kg
+  mcp_write_scope: null
   max_entries: null
   retention_policy: null
   flush_on_compact: false
@@ -367,6 +696,48 @@ topology:
     required: false
     max_loops: 3
     edge_type: loopback
+  - id: e_coder_fastapi-expert_426
+    source: coder
+    target: fastapi-expert
+    condition: Applies /fastapi-expert
+    order: 5
+    required: false
+    max_loops: 1
+  - id: e_coder_react-expert_123
+    source: coder
+    target: react-expert
+    condition: Applies /react-expert
+    order: 6
+    required: false
+    max_loops: 1
+  - id: e_planner_api-design-principles_410
+    source: planner
+    target: api-design-principles
+    condition: Applies /api-design-principles
+    order: 7
+    required: false
+    max_loops: 1
+  - id: e_planner_fastapi-expert_874
+    source: planner
+    target: fastapi-expert
+    condition: Applies /fastapi-expert
+    order: 8
+    required: false
+    max_loops: 1
+  - id: e_planner_react-expert_595
+    source: planner
+    target: react-expert
+    condition: Applies /react-expert
+    order: 9
+    required: false
+    max_loops: 1
+  - id: e_root_orchestrator_evaluate-project_314
+    source: root_orchestrator
+    target: evaluate-project
+    condition: Applies /evaluate-project
+    order: 10
+    required: false
+    max_loops: 1
 visual_layout:
   nodes:
     root_orchestrator:
@@ -379,20 +750,38 @@ visual_layout:
       x: 111.0
       y: 287.0
     verifier:
-      x: 754.0
-      y: 290.0
+      x: 658.0
+      y: 262.0
     enforce_orchestrator_delegation:
       x: 644.0
       y: -115.0
     mcp:code-graph:
-      x: 1314.0
-      y: 202.0
+      x: -633.0
+      y: 942.0
     memory:project_memory:
-      x: 136.0
-      y: 866.0
+      x: -159.0
+      y: 793.0
     memory:session_notes:
-      x: 763.0
-      y: 868.0
+      x: 673.0
+      y: 770.0
     memory:kg_memory:
-      x: 445.0
-      y: 871.0
+      x: 235.0
+      y: 793.0
+    playwright:
+      x: 1015.0
+      y: 663.0
+    harnessforge:
+      x: 632.0
+      y: 49.0
+    api-design-principles:
+      x: -686.0
+      y: 572.0
+    evaluate-project:
+      x: -604.0
+      y: 58.0
+    fastapi-expert:
+      x: -316.0
+      y: 1102.0
+    react-expert:
+      x: 96.0
+      y: 1170.0

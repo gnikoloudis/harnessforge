@@ -299,7 +299,7 @@ export const CommandsManagerPanel: React.FC<CommandsManagerPanelProps> = ({
       };
     }
 
-    if (previewTargetHarness === "opencode") {
+    if (previewTargetHarness === "opencode" || previewTargetHarness === "opencode_v2") {
       const fm = ["---", `description: ${JSON.stringify(renderedDesc)}`];
       if (primary) fm.push(`agent: ${primary}`);
       fm.push("---");
@@ -310,8 +310,9 @@ export const CommandsManagerPanel: React.FC<CommandsManagerPanelProps> = ({
       const callout = showMulti
         ? `> Assigned Agents: ${draftAssignedAgents.map((a) => `\`${a}\``).join(", ")}\n\n`
         : "";
+      const cmdDir = previewTargetHarness === "opencode_v2" ? ".opencode/commands" : ".opencode/command";
       return {
-        path: `.opencode/command/${slug}.md`,
+        path: `${cmdDir}/${slug}.md`,
         content: `${fm.join("\n")}\n\n${callout}${renderedPrompt.trim()}`,
       };
     }
@@ -382,7 +383,7 @@ export const CommandsManagerPanel: React.FC<CommandsManagerPanelProps> = ({
         <div className="text-[11px] text-slate-400 mt-0.5">
           Manage built-in and custom slash commands compiled into{" "}
           <code className="text-cyan-300">.claude/commands/</code>,{" "}
-          <code className="text-cyan-300">.opencode/command/</code>, and{" "}
+          <code className="text-cyan-300">.opencode/command(s)/</code>, and{" "}
           <code className="text-cyan-300">.agents/plugins/*/skills/</code>.
         </div>
       </div>
@@ -581,7 +582,7 @@ export const CommandsManagerPanel: React.FC<CommandsManagerPanelProps> = ({
             <div className="px-2.5 pb-2.5 space-y-2 border-t border-slate-800 pt-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1">
-                  {(["claude_code", "opencode", "antigravity"] as HarnessType[]).map((h) => (
+                  {(["claude_code", "opencode", "opencode_v2", "antigravity"] as HarnessType[]).map((h) => (
                     <button
                       key={h}
                       type="button"
@@ -595,8 +596,10 @@ export const CommandsManagerPanel: React.FC<CommandsManagerPanelProps> = ({
                       {h === "claude_code"
                         ? "Claude Code"
                         : h === "opencode"
-                          ? "OpenCode"
-                          : "Antigravity"}
+                          ? "OpenCode v1"
+                          : h === "opencode_v2"
+                            ? "OpenCode v2"
+                            : "Antigravity"}
                     </button>
                   ))}
                 </div>

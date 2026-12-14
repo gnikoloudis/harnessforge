@@ -390,7 +390,7 @@ def test_trajectory_and_directory_importer_lossless_and_markdown_fallback(tmp_pa
     assert traj.memory_writes_count == 1
 
     # 2. Lossless directory importer round-trip across all 3 harnesses without duplicating mcp_servers
-    for harness in ("claude_code", "antigravity", "opencode"):
+    for harness in ("claude_code", "antigravity", "opencode", "opencode_v2"):
         ws = tmp_path / f"rt_{harness}"
         comp = compile_architecture(bp, harness)
         deploy_compiled_files(comp, ws, preserve_existing_memory=False)
@@ -480,8 +480,8 @@ def test_fastmcp_inline_memory_and_warnings(tmp_path: Path, monkeypatch: pytest.
     [
         ("obsidian-knowledge-team", set(), "obsidian_vault", "memory-obsidian-vault", "obsidian_vault"),
         ("obsidian-memory-sdlc", {"code-graph"}, "obsidian_vault", "memory-obsidian-vault", "obsidian_vault"),
-        ("memory-augmented-sdlc", {"code-graph"}, "kg_memory", "memory-kg", "project_memory"),
-        ("memory-augmented-sdlc-react-python", {"code-graph"}, "kg_memory", "memory-kg", "project_memory"),
+        ("memory-augmented-sdlc", {"code-graph", "playwright", "harnessforge"}, "kg_memory", "memory-kg", "project_memory"),
+        ("memory-augmented-sdlc-react-python", {"code-graph", "harnessforge"}, "kg_memory", "memory-kg", "project_memory"),
     ],
 )
 def test_all_four_migrated_blueprints_single_box_and_flows(
@@ -502,6 +502,6 @@ def test_all_four_migrated_blueprints_single_box_and_flows(
     assert any(f.source_memory_id == "session_notes" and f.target_memory_id == flow_target for f in bp.memory_flows)
     assert _collect_blueprint_warnings(bp) == []
     assert yaml_to_blueprint(raw_yaml).metadata.id == bp_id
-    for harness in ("claude_code", "antigravity", "opencode"):
+    for harness in ("claude_code", "antigravity", "opencode", "opencode_v2"):
         comp = compile_architecture(bp, harness)
         assert comp.files

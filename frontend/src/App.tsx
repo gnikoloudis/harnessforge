@@ -47,6 +47,14 @@ import { ImportDirectoryModal } from "./components/ImportDirectoryModal";
 import { MemoryManagerPanel, MemoryStoreEditorCard } from "./components/MemoryManagerPanel";
 import { PatternConfigPanel } from "./components/PatternConfigPanel";
 import { RolesManagerPanel } from "./components/RolesManagerPanel";
+import { SkillBundleEditor } from "./components/SkillBundleEditor";
+import {
+  decodedSkillFileBytes,
+  formatByteSize,
+  isImageSkillPath,
+  mimeTypeForSkillPath,
+  readBrowserFolderToParsedSkill,
+} from "./utils/skillBundle";
 import {
   STUDIO_RIGHT_DEFAULT_WIDTH,
   STUDIO_RIGHT_MAX_WIDTH,
@@ -105,6 +113,7 @@ import type {
   HarnessType,
   MCPCatalogItem,
   MCPServerSpec,
+  ModelHarnessFamily,
   PreflightCheckResponse,
   RunMode,
   RunRecord,
@@ -115,11 +124,13 @@ import type {
   VerificationCheck,
   VerificationCheckType,
 } from "./types";
+import { canonicalModelHarness } from "./types";
 
 const HARNESS_LABELS: Record<HarnessType, { name: string; badge: string }> = {
   claude_code: { name: "Claude Code", badge: "CLAUDE.md + .claude/agents" },
   antigravity: { name: "Antigravity (AGY)", badge: ".agent/rules + .agent/agents" },
-  opencode: { name: "OpenCode", badge: "AGENTS.md + opencode.json" },
+  opencode: { name: "OpenCode v1", badge: "AGENTS.md + opencode.json (v1)" },
+  opencode_v2: { name: "OpenCode v2", badge: "AGENTS.md + opencode.json (v2)" },
 };
 
 function formatMemoryDeploySuffix(res: {
@@ -412,6 +423,13 @@ export default function App() {
   const [traceViewMode, setTraceViewMode] = useState<"cards" | "console_log">("cards");
   const [plainTextLog, setPlainTextLog] = useState<string>("");
   const runPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sidebarSkillFolderRef = useRef<HTMLInputElement | null>(null);
+  const attachSidebarSkillFolderRef = useCallback((el: HTMLInputElement | null) => {
+    sidebarSkillFolderRef.current = el;
+    if (el) {
+      (el as HTMLInputElement & { webkitdirectory?: boolean }).webkitdirectory = true;
+    }
+  }, []);
 
   const isRunStatusActive = (status?: string | null) =>
     status === "preparing_sandbox" || status === "running" || status === "evaluating";
@@ -1256,6 +1274,62 @@ export default function App() {
     handleCanvasBlueprintChange(updated);
     setFocusedAgentMcpId(null);
     setSelectedNodeId(makeCanvasNodeKey("skill", newId));
+  };
+
+  const handleImportSkillFolderFromSidebar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!selectedBlueprint || !fileList || fileList.length === 0) return;
+    try {
+      const { parsed, skippedFiles } = await readBrowserFolderToParsedSkill(fileList);
+      const baseSlug = sanitizeSlug(parsed.id || "imported-skill") || "imported-skill";
+      const takenIds = new Set<string>([
+        selectedBlueprint.orchestrator.id,
+        ...selectedBlueprint.subagents.map((s) => s.id),
+        ...selectedBlueprint.hooks.map((h) => h.id),
+        ...selectedBlueprint.skills.map((sk) => sk.id),
+      ]);
+      let finalId = baseSlug;
+      let suffix = 2;
+      while (takenIds.has(finalId)) {
+        finalId = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+
+      const updated: AgentArchitecture = {
+        ...selectedBlueprint,
+        skills: [
+          ...selectedBlueprint.skills,
+          {
+            id: finalId,
+            name: parsed.name || finalId,
+            description: parsed.description || "Imported multi-file skill bundle",
+            trigger_command: `/${finalId}`,
+            instructions: parsed.instructions || parsed.instructions_preview || "",
+            source_dir: null,
+            files: parsed.bundle_files,
+          },
+        ],
+        visual_layout: {
+          nodes: {
+            ...selectedBlueprint.visual_layout.nodes,
+            [finalId]: { x: 180 + selectedBlueprint.skills.length * 260, y: 440 },
+          },
+        },
+      };
+      handleCanvasBlueprintChange(updated);
+      setFocusedAgentMcpId(null);
+      setSelectedNodeId(makeCanvasNodeKey("skill", finalId));
+      notify(
+        `Imported '/${finalId}' with ${parsed.bundle_files.length} bundled file(s) (${parsed.counts.references} refs, ${parsed.counts.scripts} scripts, ${parsed.counts.assets + parsed.counts.resources} assets/resources)`
+      );
+      if (skippedFiles.length > 0) {
+        notify(`Skipped ${skippedFiles.length} item(s): ${skippedFiles[0]}`, "err");
+      }
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : "Failed to import skill folder", "err");
+    } finally {
+      e.target.value = "";
+    }
   };
 
   const handleDuplicateBlueprint = async () => {
@@ -2381,6 +2455,22 @@ export default function App() {
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">Skill</span>
                     </button>
+                    <input
+                      ref={attachSidebarSkillFolderRef}
+                      type="file"
+                      multiple
+                      onChange={handleImportSkillFolderFromSidebar}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => sidebarSkillFolderRef.current?.click()}
+                      className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-emerald-900/50 hover:bg-emerald-800/60 border border-emerald-500/60 text-emerald-100 text-[11px] font-semibold cursor-pointer"
+                      title="Import a local skill folder (SKILL.md + references/, scripts/, assets/) into a new portable Skill node"
+                    >
+                      <FolderInput className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Import Skill</span>
+                    </button>
                     <button
                       onClick={handleAddGuardrailHook}
                       className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 border border-amber-700/50 text-amber-200 text-[11px] font-medium cursor-pointer"
@@ -2397,7 +2487,7 @@ export default function App() {
                     </button>
                     <button
                       onClick={handleAddMemoryStore}
-                      className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-700/50 text-rose-200 text-[11px] font-medium cursor-pointer"
+                      className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-700/50 text-rose-200 text-[11px] font-medium cursor-pointer"
                       title="Add a shared Blueprint Memory Store node to the canvas"
                     >
                       <Database className="w-3.5 h-3.5 shrink-0" />
@@ -2795,12 +2885,12 @@ export default function App() {
                             <optgroup label={`Abstract Tiers (${HARNESS_LABELS[runHarness].name} Mapping)`}>
                               {(["default", "reasoning", "coding", "fast"] as const).map((tier) => (
                                 <option key={tier} value={tier}>
-                                  {tier} → {harnessModels?.tier_map?.[runHarness]?.[tier] || tier}
+                                  {tier} → {harnessModels?.tier_map?.[canonicalModelHarness(runHarness)]?.[tier] || tier}
                                 </option>
                               ))}
                             </optgroup>
                             <optgroup label={`Native ${HARNESS_LABELS[runHarness].name} Models`}>
-                              {(harnessModels?.native_models?.[runHarness] || []).map((m) => (
+                              {(harnessModels?.native_models?.[canonicalModelHarness(runHarness)] || []).map((m) => (
                                 <option key={m.id} value={m.id}>
                                   {m.label}
                                 </option>
@@ -2839,13 +2929,19 @@ export default function App() {
                           <span className="text-[10px] text-slate-500">Optional overrides for A/B benchmarks</span>
                         </div>
                         <div className="grid grid-cols-3 gap-1.5">
-                          {(["claude_code", "antigravity", "opencode"] as HarnessType[]).map((h) => (
+                          {(["claude_code", "antigravity", "opencode"] as ModelHarnessFamily[]).map((h) => (
                             <div key={h}>
                               <label className="block text-[10px] text-slate-400 mb-0.5">
-                                {HARNESS_LABELS[h].name}
+                                {h === "opencode" ? "OpenCode (v1/v2)" : HARNESS_LABELS[h].name}
                               </label>
                               <select
-                                value={selectedBlueprint.orchestrator.harness_models?.[h] || ""}
+                                value={
+                                  selectedBlueprint.orchestrator.harness_models?.[
+                                    h === "opencode" && runHarness === "opencode_v2" ? "opencode_v2" : h
+                                  ] ||
+                                  selectedBlueprint.orchestrator.harness_models?.[h] ||
+                                  ""
+                                }
                                 onChange={(e) => {
                                   const nextMap = {
                                     ...(selectedBlueprint.orchestrator.harness_models || {}),
@@ -2860,7 +2956,7 @@ export default function App() {
                                     },
                                   });
                                 }}
-                                className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[10px] font-mono ${runHarness === h
+                                className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[10px] font-mono ${canonicalModelHarness(runHarness) === h
                                   ? "border-cyan-500/70 text-cyan-200"
                                   : "border-slate-800 text-slate-300"
                                   }`}
@@ -3162,12 +3258,12 @@ export default function App() {
                             <optgroup label={`Abstract Tiers (${HARNESS_LABELS[runHarness].name} Mapping)`}>
                               {(["reasoning", "coding", "fast", "default"] as const).map((tier) => (
                                 <option key={tier} value={tier}>
-                                  {tier} → {harnessModels?.tier_map?.[runHarness]?.[tier] || tier}
+                                  {tier} → {harnessModels?.tier_map?.[canonicalModelHarness(runHarness)]?.[tier] || tier}
                                 </option>
                               ))}
                             </optgroup>
                             <optgroup label={`Native ${HARNESS_LABELS[runHarness].name} Models`}>
-                              {(harnessModels?.native_models?.[runHarness] || []).map((m) => (
+                              {(harnessModels?.native_models?.[canonicalModelHarness(runHarness)] || []).map((m) => (
                                 <option key={m.id} value={m.id}>
                                   {m.label}
                                 </option>
@@ -3204,13 +3300,19 @@ export default function App() {
                           <span className="text-[10px] text-slate-500">Configure model per harness</span>
                         </div>
                         <div className="grid grid-cols-3 gap-1.5">
-                          {(["claude_code", "antigravity", "opencode"] as HarnessType[]).map((h) => (
+                          {(["claude_code", "antigravity", "opencode"] as ModelHarnessFamily[]).map((h) => (
                             <div key={h}>
                               <label className="block text-[10px] text-slate-400 mb-0.5">
-                                {HARNESS_LABELS[h].name}
+                                {h === "opencode" ? "OpenCode (v1/v2)" : HARNESS_LABELS[h].name}
                               </label>
                               <select
-                                value={selectedSubagent.harness_models?.[h] || ""}
+                                value={
+                                  selectedSubagent.harness_models?.[
+                                    h === "opencode" && runHarness === "opencode_v2" ? "opencode_v2" : h
+                                  ] ||
+                                  selectedSubagent.harness_models?.[h] ||
+                                  ""
+                                }
                                 onChange={(e) => {
                                   const nextMap = {
                                     ...(selectedSubagent.harness_models || {}),
@@ -3226,7 +3328,7 @@ export default function App() {
                                     ),
                                   });
                                 }}
-                                className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[10px] font-mono ${runHarness === h
+                                className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[10px] font-mono ${canonicalModelHarness(runHarness) === h
                                   ? "border-cyan-500/70 text-cyan-200"
                                   : "border-slate-800 text-slate-300"
                                   }`}
@@ -3512,57 +3614,40 @@ export default function App() {
                           className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5"
                         />
                       </div>
-                      {/* Optional Folder-Backed Skill (SKILL.md + references/, scripts/, assets/, resources/) */}
-                      <div className="p-2.5 rounded-xl bg-slate-950 border border-emerald-800/60 space-y-2">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                          Skill Folder Path (Optional — bundles references/, scripts/, assets/)
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            placeholder="e.g. D:/MySkills/react-expert or skills/react-expert"
-                            value={selectedSkill.source_dir || ""}
-                            onChange={(e) =>
-                              handleCanvasBlueprintChange({
-                                ...selectedBlueprint,
-                                skills: selectedBlueprint.skills.map((sk) =>
-                                  sk.id === selectedSkill.id ? { ...sk, source_dir: e.target.value || null } : sk
-                                ),
-                              })
-                            }
-                            className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 font-mono text-[11px] text-emerald-200"
-                          />
-                          <button
-                            onClick={async () => {
-                              const dir = (selectedSkill.source_dir || "").trim();
-                              if (!dir) {
-                                notify("Enter a local skill folder path first.", "err");
-                                return;
-                              }
-                              try {
-                                const info = await api.inspectSkillDir(dir);
-                                renameSkillId(selectedSkill.id, info.id || selectedSkill.id, {
-                                  name: info.name || selectedSkill.name,
-                                  description: info.description || selectedSkill.description,
-                                  source_dir: info.source_dir,
-                                  instructions: info.instructions_preview || selectedSkill.instructions,
-                                });
-                                notify(
-                                  `Loaded '/${info.id}' (${info.files.length} files: ${info.counts.references} refs, ${info.counts.scripts} scripts, ${info.counts.assets + info.counts.resources} assets/resources)`
-                                );
-                              } catch (err: unknown) {
-                                notify(err instanceof Error ? err.message : "Failed to inspect skill folder", "err");
-                              }
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] cursor-pointer shrink-0"
-                            title="Parse SKILL.md frontmatter and discover references/, scripts/, assets/, resources/"
-                          >
-                            Load Folder
-                          </button>
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          When set, compiling &amp; deploying copies <code className="text-emerald-300">SKILL.md</code> plus all subfolders (<code className="text-cyan-300">references/</code>, <code className="text-cyan-300">scripts/</code>, <code className="text-cyan-300">assets/</code>, <code className="text-cyan-300">resources/</code>) into every harness.
-                        </div>
-                      </div>
+                      {/* Multi-File Skill Bundle Editor (references/, scripts/, assets/, resources/) */}
+                      <SkillBundleEditor
+                        skill={selectedSkill}
+                        onUpdateSkill={(patch) =>
+                          handleCanvasBlueprintChange({
+                            ...selectedBlueprint,
+                            skills: selectedBlueprint.skills.map((sk) =>
+                              sk.id === selectedSkill.id ? { ...sk, ...patch } : sk
+                            ),
+                          })
+                        }
+                        onRenameSkill={renameSkillId}
+                        onInsertReference={(relPath) => {
+                          const curr = selectedSkill.instructions || "";
+                          if (curr.includes(relPath)) {
+                            notify(`'${relPath}' is already referenced in SKILL.md.`);
+                            return;
+                          }
+                          const snippet = isImageSkillPath(relPath)
+                            ? `[${relPath.split("/").pop() || relPath}](${relPath})`
+                            : `\`${relPath}\``;
+                          const nextInstr = curr.trim()
+                            ? `${curr.replace(/\s+$/, "")}\n\nSee ${snippet}.\n`
+                            : `See ${snippet}.\n`;
+                          handleCanvasBlueprintChange({
+                            ...selectedBlueprint,
+                            skills: selectedBlueprint.skills.map((sk) =>
+                              sk.id === selectedSkill.id ? { ...sk, instructions: nextInstr } : sk
+                            ),
+                          });
+                          notify(`Inserted reference to '${relPath}' into SKILL.md`);
+                        }}
+                        notify={notify}
+                      />
                       <div>
                         <label className="block text-slate-400 mb-1">
                           Template Instructions / Markdown Deliverable Format
@@ -4752,15 +4837,15 @@ export default function App() {
                   </div>
 
                   {/* Select which harness to configure */}
-                  <div className="flex items-center gap-1.5">
-                    {(["claude_code", "antigravity", "opencode"] as HarnessType[]).map((h) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {(["claude_code", "antigravity", "opencode", "opencode_v2"] as HarnessType[]).map((h) => (
                       <button
                         key={h}
                         onClick={() => {
                           setRunHarness(h);
                           setPreviewHarness(h);
                         }}
-                        className={`flex-1 py-1.5 px-2 rounded-lg font-medium border text-[11px] cursor-pointer ${runHarness === h
+                        className={`py-1.5 px-2 rounded-lg font-medium border text-[11px] cursor-pointer ${runHarness === h
                           ? "bg-indigo-600/25 border-indigo-500 text-white"
                           : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
                           }`}
@@ -4771,20 +4856,28 @@ export default function App() {
                   </div>
 
                   {/* Tier Mapping Editor for Active Harness */}
+                  {(() => {
+                    const activeModelFamily = canonicalModelHarness(runHarness);
+                    const familyTitle =
+                      activeModelFamily === "opencode"
+                        ? `${HARNESS_LABELS[runHarness].name} (Shared OpenCode Catalog)`
+                        : HARNESS_LABELS[runHarness].name;
+                    return (
+                      <>
                   <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
-                      {HARNESS_LABELS[runHarness].name} — Default Role Tier Mapping
+                      {familyTitle} — Default Role Tier Mapping
                     </div>
                     {(["default", "reasoning", "coding", "fast"] as const).map((tier) => (
                       <div key={tier} className="grid grid-cols-3 items-center gap-2">
                         <span className="font-mono text-cyan-300 font-semibold">{tier}</span>
                         <select
-                          value={harnessModels.tier_map[runHarness]?.[tier] || ""}
+                          value={harnessModels.tier_map[activeModelFamily]?.[tier] || ""}
                           onChange={async (e) => {
                             const updatedTierMap = {
                               ...harnessModels.tier_map,
-                              [runHarness]: {
-                                ...harnessModels.tier_map[runHarness],
+                              [activeModelFamily]: {
+                                ...harnessModels.tier_map[activeModelFamily],
                                 [tier]: e.target.value,
                               },
                             };
@@ -4800,11 +4893,11 @@ export default function App() {
                               );
                               setCompiledResult(comp);
                             }
-                            notify(`Updated ${HARNESS_LABELS[runHarness].name} '${tier}' tier to ${e.target.value}`);
+                            notify(`Updated ${familyTitle} '${tier}' tier to ${e.target.value}`);
                           }}
                           className="col-span-2 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 font-mono text-[11px] text-white"
                         >
-                          {(harnessModels.native_models[runHarness] || []).map((m) => (
+                          {(harnessModels.native_models[activeModelFamily] || []).map((m) => (
                             <option key={m.id} value={m.id}>
                               {m.label} ({m.id})
                             </option>
@@ -4817,7 +4910,7 @@ export default function App() {
                   {/* Add Custom Native Model to Active Harness */}
                   <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                      Add Custom Model to {HARNESS_LABELS[runHarness].name}
+                      Add Custom Model to {familyTitle}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <input
@@ -4836,10 +4929,10 @@ export default function App() {
                     <button
                       onClick={async () => {
                         if (!newCustomModelId.trim()) return;
-                        const currList = harnessModels.native_models[runHarness] || [];
+                        const currList = harnessModels.native_models[activeModelFamily] || [];
                         const updatedNative = {
                           ...harnessModels.native_models,
-                          [runHarness]: [
+                          [activeModelFamily]: [
                             ...currList,
                             {
                               id: newCustomModelId.trim(),
@@ -4854,16 +4947,16 @@ export default function App() {
                         setHarnessModels(saved);
                         setNewCustomModelId("");
                         setNewCustomModelLabel("");
-                        notify(`Added model '${newCustomModelId.trim()}' to ${HARNESS_LABELS[runHarness].name}`);
+                        notify(`Added model '${newCustomModelId.trim()}' to ${familyTitle}`);
                       }}
                       className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer"
                     >
-                      + Register Model in {HARNESS_LABELS[runHarness].name}
+                      + Register Model in {familyTitle}
                     </button>
                   </div>
 
-                  {/* Enterprise OpenAI-Compatible LLM Hosting Platform (OpenCode) */}
-                  {runHarness === "opencode" && (
+                  {/* Enterprise OpenAI-Compatible LLM Hosting Platform (OpenCode v1 & v2) */}
+                  {activeModelFamily === "opencode" && (
                     <div className="p-3 rounded-xl bg-slate-950 border border-cyan-800/60 space-y-2.5">
                       <div>
                         <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
@@ -5065,6 +5158,9 @@ export default function App() {
                       </button>
                     </div>
                   )}
+                      </>
+                    );
+                  })()}
 
                   {/* Best Practices Reference Card */}
                   <div className="p-3 rounded-xl bg-indigo-950/30 border border-indigo-800/50 space-y-2">
@@ -5107,8 +5203,8 @@ export default function App() {
                 <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-xs">
                   {/* Pinned Top Controls */}
                   <div className="p-3 pb-2.5 border-b border-slate-800/80 space-y-2 shrink-0 bg-slate-950/30">
-                    <div className="flex items-center gap-1.5">
-                      {(["claude_code", "antigravity", "opencode"] as HarnessType[]).map((h) => {
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(["claude_code", "antigravity", "opencode", "opencode_v2"] as HarnessType[]).map((h) => {
                         const lockedOther = Boolean(appConfig?.harness_locked && h !== runHarness);
                         return (
                           <button
@@ -5120,7 +5216,7 @@ export default function App() {
                                 ? `Locked to ${HARNESS_LABELS[runHarness].name} — unlock in header or Settings`
                                 : `Switch target harness to ${HARNESS_LABELS[h].name}`
                             }
-                            className={`flex-1 py-1.5 px-2 rounded-lg font-medium border text-[11px] ${
+                            className={`py-1.5 px-2 rounded-lg font-medium border text-[11px] ${
                               lockedOther
                                 ? "bg-slate-950/40 border-slate-800/50 text-slate-600 cursor-not-allowed"
                                 : previewHarness === h
@@ -5253,15 +5349,43 @@ export default function App() {
                                   <div className="flex-1 flex flex-col min-h-[265px]">
                                     <div className="text-[11px] text-slate-400 mb-1 flex items-center justify-between gap-2 shrink-0">
                                       <span>{activeFile.description}</span>
-                                      {activeFile.preserve_if_exists && (
-                                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-200 border border-rose-700/60 shrink-0">
-                                          preserve_if_exists
-                                        </span>
-                                      )}
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        {activeFile.encoding === "base64" && (
+                                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-200 border border-cyan-700/60">
+                                            base64 · {formatByteSize(decodedSkillFileBytes(activeFile))}
+                                          </span>
+                                        )}
+                                        {activeFile.preserve_if_exists && (
+                                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-200 border border-rose-700/60">
+                                            preserve_if_exists
+                                          </span>
+                                        )}
+                                      </div>
                                     </div>
-                                    <pre className="flex-1 min-h-[240px] overflow-auto bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-200 leading-relaxed whitespace-pre-wrap">
-                                      {activeFile.content}
-                                    </pre>
+                                    {activeFile.encoding === "base64" ? (
+                                      <div className="flex-1 min-h-[240px] overflow-auto bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col items-center justify-center gap-3 text-center">
+                                        <div className="space-y-1">
+                                          <div className="font-mono text-xs font-semibold text-cyan-300">
+                                            {activeFile.relative_path}
+                                          </div>
+                                          <div className="text-[11px] text-slate-400">
+                                            Binary asset ({mimeTypeForSkillPath(activeFile.relative_path)}) ·{" "}
+                                            {formatByteSize(decodedSkillFileBytes(activeFile))}
+                                          </div>
+                                        </div>
+                                        {isImageSkillPath(activeFile.relative_path) && (
+                                          <img
+                                            src={`data:${mimeTypeForSkillPath(activeFile.relative_path)};base64,${activeFile.content}`}
+                                            alt={activeFile.relative_path}
+                                            className="max-h-52 max-w-full object-contain rounded-lg border border-slate-800 bg-slate-900 p-1"
+                                          />
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <pre className="flex-1 min-h-[240px] overflow-auto bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-200 leading-relaxed whitespace-pre-wrap">
+                                        {activeFile.content}
+                                      </pre>
+                                    )}
                                   </div>
                                 )}
                                 {(compiledResult.memory_excludes || []).length > 0 && (
@@ -5556,9 +5680,15 @@ export default function App() {
                                   )}
                                   .
                                 </>
-                              ) : receiptHarness === "opencode" ? (
+                              ) : receiptHarness === "opencode" || receiptHarness === "opencode_v2" ? (
                                 <>
-                                  Next: Run <code className="text-cyan-300">opencode agent list</code>{" "}
+                                  Deployed{" "}
+                                  <code className="text-cyan-300">
+                                    {receiptHarness === "opencode_v2"
+                                      ? ".opencode/{agents,commands,plugins}/"
+                                      : ".opencode/{agent,command,plugin}/"}
+                                  </code>
+                                  . Next: Run <code className="text-cyan-300">opencode agent list</code>{" "}
                                   or open <code className="text-cyan-300">opencode</code> in{" "}
                                   <code className="text-slate-200">{targetDirText}</code>
                                   {primaryCmd && (
@@ -6463,7 +6593,10 @@ export default function App() {
                       Antigravity ({harnessStatus.antigravity?.available ? "CLI Detected" : "Sandbox Sim Ready"})
                     </option>
                     <option value="opencode">
-                      OpenCode ({harnessStatus.opencode?.available ? "CLI Detected" : "Sandbox Sim Ready"})
+                      OpenCode v1 ({harnessStatus.opencode?.available ? "CLI Detected" : "Sandbox Sim Ready"})
+                    </option>
+                    <option value="opencode_v2">
+                      OpenCode v2 ({(harnessStatus.opencode_v2?.available ?? harnessStatus.opencode?.available) ? "CLI Detected" : "Sandbox Sim Ready"})
                     </option>
                   </select>
                 </div>
@@ -7677,7 +7810,8 @@ export default function App() {
                     >
                       <option value="claude_code">Claude Code (CLAUDE.md + .claude/)</option>
                       <option value="antigravity">Antigravity (GEMINI.md + .agents/)</option>
-                      <option value="opencode">OpenCode (AGENTS.md + opencode.json)</option>
+                      <option value="opencode">OpenCode v1 (AGENTS.md + opencode.json v1)</option>
+                      <option value="opencode_v2">OpenCode v2 (AGENTS.md + opencode.json v2)</option>
                     </select>
                   </div>
                   <label className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">

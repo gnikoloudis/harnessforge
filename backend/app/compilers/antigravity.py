@@ -62,6 +62,7 @@ class AntigravityAdapter(HarnessAdapter):
         )
         from app.compilers.base import (
             build_standard_mcp_servers_map,
+            find_missing_skill_references,
             load_skill_bundle_files,
             render_subagent_system_prompt_body,
             resolve_compiled_mcp_registry,
@@ -72,7 +73,9 @@ class AntigravityAdapter(HarnessAdapter):
 
         blueprint.normalize_topology_edges()
         registry = resolve_compiled_mcp_registry(blueprint)
-        effective_skills, _ = resolve_effective_skills_with_memory(blueprint)
+        effective_skills, _ = resolve_effective_skills_with_memory(
+            blueprint, target_harness=self.harness_type
+        )
         arch_id = blueprint.metadata.id
         plugin_prefix = f".agents/plugins/{arch_id}"
 
@@ -317,10 +320,16 @@ class AntigravityAdapter(HarnessAdapter):
             )
 
         # 5. Blueprint Skills -> .agents/plugins/<arch_id>/skills/<slug>/**
+        skill_notes: List[str] = []
         for sk in effective_skills:
             slug = resolve_effective_skill_slug(sk)
-            bundle_files, _ = load_skill_bundle_files(sk, f"{plugin_prefix}/skills/{slug}")
+            bundle_files, effective_body = load_skill_bundle_files(sk, f"{plugin_prefix}/skills/{slug}")
             files.extend(bundle_files)
+            missing_refs = find_missing_skill_references(bundle_files, effective_body)
+            if missing_refs:
+                skill_notes.append(
+                    f"Warning: skill `{slug}` references missing bundled file(s): {', '.join(missing_refs)}"
+                )
 
         # 5b. Unified Built-In & Custom Slash Commands -> .agents/plugins/<arch_id>/skills/<c_slug>/SKILL.md
         effective_commands = resolve_effective_commands(blueprint, include_disabled=False)
@@ -428,6 +437,7 @@ class AntigravityAdapter(HarnessAdapter):
             "Compiled always-on workspace rule & subagent orchestration contract into GEMINI.md",
             f"Generated {len(blueprint.subagents)} subagent definition(s) under {plugin_prefix}/agents/",
             f"Generated native plugin manifest in {plugin_prefix}/plugin.json + skills",
+            *skill_notes,
         ]
         skipped_global_mcps: List[str] = []
         specs_to_emit = list(registry.all_compiled_specs)

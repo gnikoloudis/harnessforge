@@ -31,14 +31,16 @@ const HARNESS_OPTIONS: Array<{ value: ImportHarnessOption; label: string; hint: 
   { value: "auto", label: "Auto-Detect (Recommended)", hint: "Inspects directory markers & topology_config.json" },
   { value: "antigravity", label: "Antigravity (AGY)", hint: "GEMINI.md + .agents/plugins/* or .agents/" },
   { value: "claude_code", label: "Claude Code", hint: "CLAUDE.md + .claude/{agents,skills,commands} + .mcp.json" },
-  { value: "opencode", label: "OpenCode", hint: "AGENTS.md + opencode.json + .opencode/" },
+  { value: "opencode", label: "OpenCode v1", hint: "AGENTS.md + opencode.json + .opencode/{agent,command,plugin}" },
+  { value: "opencode_v2", label: "OpenCode v2", hint: "AGENTS.md + opencode.json + .opencode/{agents,commands,plugins}" },
   { value: "generic", label: "Generic Markdown / MCP", hint: "Plain AGENTS.md / CLAUDE.md / GEMINI.md + mcp.json" },
 ];
 
 const HARNESS_DISPLAY: Record<string, string> = {
   antigravity: "Antigravity (AGY)",
   claude_code: "Claude Code",
-  opencode: "OpenCode",
+  opencode: "OpenCode v1",
+  opencode_v2: "OpenCode v2",
   generic: "Generic Solo",
 };
 

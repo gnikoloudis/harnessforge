@@ -208,6 +208,19 @@ def test_render_command_template_single_pass_and_passthrough():
     assert "Orch=`@lead_orch`" in rendered_oc
     assert "Subs=`@planner`, `@coder`" in rendered_oc
 
+    rendered_oc2 = render_command_template(
+        "{{config_file}}|{{agents_dir}}|{{commands_dir}}|{{plugins_dir}}|{{orchestrator}}",
+        bp,
+        "opencode_v2",
+    )
+    assert rendered_oc2 == "AGENTS.md|.opencode/agents/|.opencode/commands/|.opencode/plugins/|`@lead_orch`"
+    rendered_oc1_dirs = render_command_template(
+        "{{config_file}}|{{agents_dir}}|{{commands_dir}}|{{plugins_dir}}|{{orchestrator}}",
+        bp,
+        "opencode",
+    )
+    assert rendered_oc1_dirs == "AGENTS.md|.opencode/agent/|.opencode/command/|.opencode/plugin/|`@lead_orch`"
+
     rendered_agy = render_command_template(template, bp, "antigravity")
     assert "Cfg=GEMINI.md" in rendered_agy
     assert "Prefix=.agents/plugins/cmd-demo" in rendered_agy
@@ -268,13 +281,15 @@ def test_tba_curated_blueprints_include_generate_tba_pack():
         assert tba_cmd.bypass_stop_gates is False
         assert "{{config_file}}" in tba_cmd.prompt
 
-        for harness in ("claude_code", "opencode", "antigravity"):
+        for harness in ("claude_code", "opencode", "opencode_v2", "antigravity"):
             comp = compile_architecture(bp, harness=harness)
             paths = {f.relative_path for f in comp.files}
             if harness == "claude_code":
                 assert ".claude/commands/generate-tba-pack.md" in paths
             elif harness == "opencode":
                 assert ".opencode/command/generate-tba-pack.md" in paths
+            elif harness == "opencode_v2":
+                assert ".opencode/commands/generate-tba-pack.md" in paths
             else:
                 assert f".agents/plugins/{bp.metadata.id}/skills/generate-tba-pack/SKILL.md" in paths
 
@@ -309,6 +324,7 @@ def test_cross_harness_compilation_skill_override_and_scoping():
     for harness, root_doc, cmd_prefix, planner_path in (
         ("claude_code", "CLAUDE.md", ".claude/commands", ".claude/agents/planner.md"),
         ("opencode", "AGENTS.md", ".opencode/command", ".opencode/agent/planner.md"),
+        ("opencode_v2", "AGENTS.md", ".opencode/commands", ".opencode/agents/planner.md"),
         (
             "antigravity",
             "GEMINI.md",
@@ -360,7 +376,7 @@ def test_cross_harness_compilation_skill_override_and_scoping():
         assert "`/evaluate-project`" in planner_md
         assert "`/colliding-cmd`" not in planner_md
 
-        if harness == "opencode":
+        if harness in ("opencode", "opencode_v2"):
             assert "agent: coder\n" in files_map[cmd_path]
             assert "> Assigned Agents: `lead_orch`, `planner`" in files_map[eval_path]
 
@@ -416,7 +432,7 @@ def test_dynamic_stop_gate_bypass_hook_runner(tmp_path: Path):
 
     topo_cfg = json.loads((ws / ".harness-eval" / "topology_config.json").read_text(encoding="utf-8"))
     assert topo_cfg["bypass_stop_gate_commands"] == ["evaluate-project", "quick-diag"]
-    assert {c["id"] for c in topo_cfg["commands"]} == {"verify-setup", "quick-diag", "full-build"}
+    assert {c["id"] for c in topo_cfg["commands"]} == {"evaluate-project", "quick-diag", "full-build"}
 
     # Disabled verify-setup no longer bypasses Stop gate
     assert _run_stop_hook(ws, "please run /verify-setup") == "block"

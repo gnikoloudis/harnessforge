@@ -24,6 +24,7 @@ from app.compilers.base import (
     _IGNORED_SKILL_DIRS,
     _parse_skill_frontmatter,
     get_harness_models_config,
+    read_skill_file_spec,
     resolve_effective_skills_with_memory,
 )
 from app.config import ROOT_DIR
@@ -39,6 +40,8 @@ from app.schemas.blueprint import (
     HarnessType,
     HookSpec,
     LEGACY_TOPOLOGY_PATTERNS,
+    MAX_SKILL_BUNDLE_BYTES,
+    MAX_SKILL_FILES,
     MCPServerSpec,
     MemoryFlowSpec,
     MemoryStoreSpec,
@@ -46,12 +49,15 @@ from app.schemas.blueprint import (
     OrchestratorSpec,
     PatternConfig,
     RoleSpec,
+    SkillFileSpec,
     SkillSpec,
     SubagentSpec,
     TopologyEdge,
     TopologyPattern,
     TopologySpec,
     VisualLayout,
+    canonical_model_harness,
+    is_opencode_harness,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
     validate_safe_slug_id,
@@ -66,8 +72,8 @@ from app.utils.unicode import (
 )
 
 
-ImportHarnessOption = Literal["auto", "antigravity", "claude_code", "opencode", "generic"]
-ResolvedImportHarness = Literal["antigravity", "claude_code", "opencode", "generic"]
+ImportHarnessOption = Literal["auto", "antigravity", "claude_code", "opencode", "opencode_v2", "generic"]
+ResolvedImportHarness = Literal["antigravity", "claude_code", "opencode", "opencode_v2", "generic"]
 
 _ALL_TOPOLOGY_PATTERNS: frozenset[str] = frozenset(
     (*CANONICAL_TOPOLOGY_PATTERNS, *LEGACY_TOPOLOGY_PATTERNS)
@@ -76,6 +82,7 @@ _BUILTIN_HARNESSFORGE_SKILLS: frozenset[str] = BUILTIN_COMMAND_IDS
 _HARNESS_TIE_BREAK: Dict[str, int] = {
     "antigravity": 4,
     "claude_code": 3,
+    "opencode_v2": 2,
     "opencode": 2,
     "generic": 1,
 }
@@ -404,7 +411,8 @@ def _infer_model_tier(
     """Reverse-resolve (model_tier_or_id, harness_models) from compiled resolved model & optional tier hint."""
     clean_resolved = (resolved_model or "").strip()
     clean_tier = (tier_hint or "").strip()
-    effective_harness = harness if harness in DEFAULT_MODEL_TIER_MAP else "claude_code"
+    canon_harness = canonical_model_harness(harness)
+    effective_harness = canon_harness if canon_harness in DEFAULT_MODEL_TIER_MAP else "claude_code"
 
     try:
         cfg_tier_map = get_harness_models_config().get("tier_map", DEFAULT_MODEL_TIER_MAP)
@@ -1440,7 +1448,11 @@ def _extract_mcp_map_from_json(
         return {}
     raw_map: Any = None
     if is_opencode:
-        raw_map = data.get("mcp")
+        raw_oc_mcp = data.get("mcp")
+        if isinstance(raw_oc_mcp, dict) and isinstance(raw_oc_mcp.get("servers"), dict):
+            raw_map = raw_oc_mcp.get("servers")
+        else:
+            raw_map = raw_oc_mcp
     else:
         raw_map = data.get("mcpServers") or data.get("mcp_servers") or data.get("mcp")
         if raw_map is None and any(
@@ -1643,28 +1655,49 @@ def _detect_harnesses_and_scores(
         )
         scores["claude_code"] = sa_cnt * 10 + sk_cnt * 3 + cmd_cnt * 2 + cfg_cnt
 
-    # OpenCode
+    # OpenCode (V1 and V2)
     oc_markers = [
         root / ".opencode" / sub
-        for sub in ("agent", "agents", "command", "skills")
+        for sub in ("agent", "agents", "command", "commands", "plugin", "plugins", "skills")
     ]
     if (root / "opencode.json").is_file() or any(p.exists() for p in oc_markers):
-        detected.append("opencode")
+        oc_data: Dict[str, Any] = {}
+        if (root / "opencode.json").is_file():
+            try:
+                parsed_oc = json_loads_sanitized(read_text_sanitized(root / "opencode.json"))
+                if isinstance(parsed_oc, dict):
+                    oc_data = parsed_oc
+            except Exception:
+                oc_data = {}
+
+        oc_v2_signals = (
+            (root / ".opencode" / "agents").is_dir()
+            or (root / ".opencode" / "commands").is_dir()
+            or (root / ".opencode" / "plugins").is_dir()
+            or isinstance(oc_data.get("agents"), dict)
+            or isinstance(oc_data.get("permissions"), list)
+            or "default_agent" in oc_data
+            or (isinstance(oc_data.get("mcp"), dict) and isinstance(oc_data["mcp"].get("servers"), dict))
+        )
+        oc_harness: ResolvedImportHarness = "opencode_v2" if oc_v2_signals else "opencode"
+        detected.append(oc_harness)
+
         sa_cnt = (
             (len(list((root / ".opencode" / "agent").glob("*.md"))) if (root / ".opencode" / "agent").is_dir() else 0)
             + (len(list((root / ".opencode" / "agents").glob("*.md"))) if (root / ".opencode" / "agents").is_dir() else 0)
         )
-        if sa_cnt == 0 and (root / "opencode.json").is_file():
-            try:
-                oc_data = json_loads_sanitized(read_text_sanitized(root / "opencode.json"))
-                if isinstance(oc_data, dict) and isinstance(oc_data.get("agent"), dict):
-                    sa_cnt = len(oc_data["agent"])
-            except Exception:
-                pass
+        if sa_cnt == 0 and oc_data:
+            if isinstance(oc_data.get("agents"), dict):
+                sa_cnt = len(oc_data["agents"])
+            elif isinstance(oc_data.get("agent"), dict):
+                sa_cnt = len(oc_data["agent"])
         sk_cnt = len(list((root / ".opencode" / "skills").glob("*/SKILL.md"))) if (root / ".opencode" / "skills").is_dir() else 0
-        cmd_cnt = len(list((root / ".opencode" / "command").glob("*.md"))) if (root / ".opencode" / "command").is_dir() else 0
+        cmd_cnt = (
+            (len(list((root / ".opencode" / "command").glob("*.md"))) if (root / ".opencode" / "command").is_dir() else 0)
+            + (len(list((root / ".opencode" / "commands").glob("*.md"))) if (root / ".opencode" / "commands").is_dir() else 0)
+        )
         cfg_cnt = (1 if (root / "opencode.json").is_file() else 0) + (1 if (root / "AGENTS.md").is_file() else 0)
-        scores["opencode"] = sa_cnt * 10 + sk_cnt * 3 + cmd_cnt * 2 + cfg_cnt
+        scores[oc_harness] = sa_cnt * 10 + sk_cnt * 3 + cmd_cnt * 2 + cfg_cnt
 
     # Generic fallback when no specialized harness was found
     generic_files = [
@@ -1866,6 +1899,9 @@ def _parse_skill_directory(
 
     # Discover supporting files inside skill bundle
     extra_files: List[Path] = []
+    embedded_files: List[SkillFileSpec] = []
+    seen_embedded_lower: set[str] = set()
+    total_embedded_bytes = 0
     for fpath in sorted(skill_dir.rglob("*")):
         if not fpath.is_file():
             continue
@@ -1876,6 +1912,16 @@ def _parse_skill_directory(
         if rel_posix.lower() != "skill.md":
             extra_files.append(fpath)
             discovered_files.append(_to_posix_rel(fpath, root))
+            spec, _skip = read_skill_file_spec(fpath, rel_posix)
+            if (
+                spec is not None
+                and spec.path.lower() not in seen_embedded_lower
+                and len(embedded_files) < MAX_SKILL_FILES
+                and total_embedded_bytes + spec.decoded_byte_size() <= MAX_SKILL_BUNDLE_BYTES
+            ):
+                seen_embedded_lower.add(spec.path.lower())
+                total_embedded_bytes += spec.decoded_byte_size()
+                embedded_files.append(spec)
 
     # Derive display name and strip compiler-injected `# <Title>` header on inline skills
     extracted_title: Optional[str] = None
@@ -1905,7 +1951,7 @@ def _parse_skill_directory(
         sk_desc = first_line[:240] if first_line else f"Imported skill `{slug}`"
 
     source_dir: Optional[str] = None
-    if link_skill_source_dirs and extra_files:
+    if link_skill_source_dirs and (extra_files or embedded_files):
         source_dir = sanitize_surrogates(str(skill_dir.resolve()).replace("\\", "/"))
 
     return (
@@ -1915,6 +1961,7 @@ def _parse_skill_directory(
             description=sk_desc,
             instructions=clean_body,
             source_dir=source_dir,
+            files=embedded_files,
         ),
         None,
     )
@@ -3300,6 +3347,7 @@ def _parse_opencode_directory(
     discovered_files: List[str],
     warnings: List[str],
     link_skill_source_dirs: bool,
+    harness_id: str = "opencode",
 ) -> Dict[str, Any]:
     oc_json_path = root / "opencode.json"
     oc_data: Dict[str, Any] = {}
@@ -3323,18 +3371,19 @@ def _parse_opencode_directory(
         if cand.is_file():
             discovered_files.append(_to_posix_rel(cand, root))
             agents_md_raw = read_text_sanitized(cand)
-            contract = _parse_routing_contract_markdown(agents_md_raw, "opencode")
+            contract = _parse_routing_contract_markdown(agents_md_raw, harness_id)
             break
 
     is_hf_origin = (
         bool(contract.get("is_contract"))
         or (root / ".harness-eval" / "hook_runner.py").is_file()
         or (root / ".opencode" / "plugin" / "harness_eval_telemetry.ts").is_file()
+        or (root / ".opencode" / "plugins" / "harness_eval_telemetry.ts").is_file()
     )
 
-    # Collect agent definitions from .opencode/agent/*.md, .opencode/agents/*.md, and opencode.json["agent"]
+    # Collect agent definitions from .opencode/agent(s)/*.md and opencode.json["agents"|"agent"]
     md_agents: Dict[str, Dict[str, Any]] = {}
-    for sub_dir_name in ("agent", "agents"):
+    for sub_dir_name in ("agents", "agent"):
         ag_dir = root / ".opencode" / sub_dir_name
         if ag_dir.is_dir():
             for md_path in sorted(ag_dir.glob("*.md"), key=lambda p: p.name.lower()):
@@ -3344,15 +3393,16 @@ def _parse_opencode_directory(
                 ag_id = md_path.stem.strip()
                 md_agents.setdefault(ag_id, {"id": ag_id, "meta": meta, "body": body})
 
-    json_agents: Dict[str, Dict[str, Any]] = (
-        {
-            str(k).strip(): v
-            for k, v in oc_data["agent"].items()
-            if str(k).strip() and isinstance(v, dict)
-        }
-        if isinstance(oc_data.get("agent"), dict)
-        else {}
-    )
+    raw_json_agents: Dict[str, Any] = {}
+    if isinstance(oc_data.get("agents"), dict):
+        raw_json_agents = oc_data["agents"]
+    elif isinstance(oc_data.get("agent"), dict):
+        raw_json_agents = oc_data["agent"]
+    json_agents: Dict[str, Dict[str, Any]] = {
+        str(k).strip(): v
+        for k, v in raw_json_agents.items()
+        if str(k).strip() and isinstance(v, dict)
+    }
 
     all_agent_keys: List[str] = list(dict.fromkeys([*md_agents.keys(), *json_agents.keys()]))
 
@@ -3369,6 +3419,10 @@ def _parse_opencode_directory(
             if mode_val == "primary":
                 orch_id = ak
                 break
+    if not orch_id and isinstance(oc_data.get("default_agent"), str):
+        default_ag = oc_data["default_agent"].strip()
+        if default_ag and default_ag in all_agent_keys:
+            orch_id = default_ag
     if not orch_id:
         orch_id = "root_orchestrator"
 
@@ -3391,19 +3445,198 @@ def _parse_opencode_directory(
                     t_low = tk_str.lower()
                     if t_low in ("write", "edit"):
                         allow_write = True
-                    if t_low == "bash":
+                    if t_low in ("bash", "shell"):
                         allow_shell = True
                     if t_low == "webfetch":
                         allow_network = True
-                    if t_low not in ("webfetch",) and t_low not in std_tools:
-                        std_tools.append(t_low)
+                    norm_t = "bash" if t_low == "shell" else t_low
+                    if norm_t not in ("webfetch", "execute") and norm_t not in std_tools:
+                        std_tools.append(norm_t)
         return std_tools, mcp_ids, allow_write, allow_shell, allow_network
+
+    _SYNTHETIC_SHELL_METACHAR_RESOURCES = frozenset({"*&&*", "*||*", "*;*", "*|*", "*`*", "*$(*"})
+
+    def _split_opencode_v2_permissions(
+        perms_list: Any,
+        known_mcp_ids: Sequence[str] = (),
+    ) -> Optional[Dict[str, Any]]:
+        if not isinstance(perms_list, list) or not perms_list:
+            return None
+        sorted_known = sorted(
+            {str(m).strip().lower() for m in known_mcp_ids if str(m).strip()},
+            key=len,
+            reverse=True,
+        )
+        std_tools: List[str] = []
+        mcp_ids: List[str] = []
+        allow_write: Optional[bool] = None
+        allow_shell: Optional[bool] = None
+        allow_network: Optional[bool] = None
+        allowed_cmds: List[str] = []
+        blocked_cmds: List[str] = []
+        for rule in perms_list:
+            if not isinstance(rule, dict):
+                continue
+            action = str(rule.get("action") or "").strip().lower()
+            resource = str(rule.get("resource") or "*").strip()
+            effect = str(rule.get("effect") or "").strip().lower()
+            if not action or effect not in ("allow", "deny"):
+                continue
+            if action.endswith("_*") or action.endswith("*"):
+                prefix = action[:-2] if action.endswith("_*") else action[:-1]
+                matched_mcp = next((mid for mid in sorted_known if prefix.startswith(f"{mid}_")), prefix)
+                if matched_mcp and matched_mcp != "playwright" and effect == "allow" and matched_mcp not in mcp_ids:
+                    mcp_ids.append(matched_mcp)
+                continue
+            matched_mcp = next((mid for mid in sorted_known if action.startswith(f"{mid}_")), None)
+            if matched_mcp:
+                if matched_mcp != "playwright" and effect == "allow" and matched_mcp not in mcp_ids:
+                    mcp_ids.append(matched_mcp)
+                continue
+            if action in ("write", "edit"):
+                if resource in ("", "*"):
+                    if effect == "allow":
+                        allow_write = True
+                        if action not in std_tools:
+                            std_tools.append(action)
+                    elif allow_write is None:
+                        allow_write = False
+            elif action in ("shell", "bash"):
+                if resource in ("", "*"):
+                    if effect == "allow":
+                        allow_shell = True
+                        if "bash" not in std_tools:
+                            std_tools.append("bash")
+                    else:
+                        allow_shell = False
+                elif resource in _SYNTHETIC_SHELL_METACHAR_RESOURCES:
+                    continue
+                else:
+                    if resource.endswith(" *"):
+                        cmd_pat = resource[:-2].strip()
+                    elif resource.endswith("*"):
+                        cmd_pat = resource[:-1].strip()
+                    else:
+                        cmd_pat = resource.strip()
+                    if cmd_pat:
+                        if effect == "allow":
+                            allow_shell = True
+                            if "bash" not in std_tools:
+                                std_tools.append("bash")
+                            if cmd_pat not in allowed_cmds:
+                                allowed_cmds.append(cmd_pat)
+                        elif cmd_pat not in blocked_cmds:
+                            blocked_cmds.append(cmd_pat)
+            elif action == "webfetch":
+                allow_network = effect == "allow"
+            elif action in ("execute", "external_directory"):
+                continue
+            elif effect == "allow" and action not in std_tools:
+                std_tools.append(action)
+        if allow_shell is False and allowed_cmds:
+            allow_shell = True
+        return {
+            "std_tools": std_tools,
+            "mcp_ids": mcp_ids,
+            "allow_write": False if allow_write is None else allow_write,
+            "allow_shell": False if allow_shell is None else allow_shell,
+            "allow_network": False if allow_network is None else allow_network,
+            "allowed_commands": allowed_cmds,
+            "blocked_commands": blocked_cmds,
+        }
+
+    def _split_opencode_v1_permission_map(
+        perm_obj: Any,
+        known_mcp_ids: Sequence[str] = (),
+    ) -> Optional[Dict[str, Any]]:
+        if not isinstance(perm_obj, dict) or not perm_obj:
+            return None
+        sorted_known = sorted(
+            {str(m).strip().lower() for m in known_mcp_ids if str(m).strip()},
+            key=len,
+            reverse=True,
+        )
+        allow_write: Optional[bool] = None
+        allow_shell: Optional[bool] = None
+        allow_network: Optional[bool] = None
+        std_tools: List[str] = []
+        mcp_ids: List[str] = []
+        for pk, pv in perm_obj.items():
+            p_low = str(pk).strip().lower()
+            eff = (
+                str(pv.get("*", "deny")).strip().lower()
+                if isinstance(pv, dict)
+                else str(pv).strip().lower()
+            )
+            is_allow = eff == "allow"
+            if p_low.endswith("_*") or p_low.endswith("*"):
+                prefix = p_low[:-2] if p_low.endswith("_*") else p_low[:-1]
+                matched_mcp = next((mid for mid in sorted_known if prefix.startswith(f"{mid}_")), prefix)
+                if matched_mcp and matched_mcp != "playwright" and is_allow and matched_mcp not in mcp_ids:
+                    mcp_ids.append(matched_mcp)
+                continue
+            matched_mcp = next((mid for mid in sorted_known if p_low.startswith(f"{mid}_")), None)
+            if matched_mcp:
+                if matched_mcp != "playwright" and is_allow and matched_mcp not in mcp_ids:
+                    mcp_ids.append(matched_mcp)
+                continue
+            if p_low in ("write", "edit"):
+                if is_allow:
+                    allow_write = True
+                    if p_low not in std_tools:
+                        std_tools.append(p_low)
+                elif allow_write is None:
+                    allow_write = False
+            elif p_low in ("bash", "shell"):
+                allow_shell = is_allow
+                if is_allow and "bash" not in std_tools:
+                    std_tools.append("bash")
+            elif p_low == "webfetch":
+                allow_network = is_allow
+            elif p_low not in ("external_directory", "execute") and is_allow and p_low not in std_tools:
+                std_tools.append(p_low)
+        return {
+            "std_tools": std_tools,
+            "mcp_ids": mcp_ids,
+            "allow_write": allow_write,
+            "allow_shell": allow_shell,
+            "allow_network": allow_network,
+        }
+
+    raw_oc_mcp = oc_data.get("mcp")
+    if isinstance(raw_oc_mcp, dict):
+        raw_srv_map = raw_oc_mcp.get("servers") if isinstance(raw_oc_mcp.get("servers"), dict) else raw_oc_mcp
+        known_oc_mcp_ids = [
+            str(k).strip()
+            for k in raw_srv_map.keys()
+            if str(k).strip() and str(k).strip() != "playwright"
+        ]
+    else:
+        known_oc_mcp_ids = []
 
     orch_md_info = md_agents.get(orch_id, {})
     orch_json_info = json_agents.get(orch_id, {})
     orch_meta = orch_md_info.get("meta", {})
     orch_tools_dict = orch_meta.get("tools") if isinstance(orch_meta.get("tools"), dict) else orch_json_info.get("tools")
     oc_orch_tools, oc_orch_mcps, oc_orch_w, oc_orch_sh, oc_orch_net = _split_opencode_tools(orch_tools_dict)
+    orch_v2_perms = _split_opencode_v2_permissions(
+        orch_meta.get("permissions") if isinstance(orch_meta.get("permissions"), list) else orch_json_info.get("permissions"),
+        known_mcp_ids=known_oc_mcp_ids,
+    )
+    orch_v1_perm = _split_opencode_v1_permission_map(
+        orch_meta.get("permission") if isinstance(orch_meta.get("permission"), dict) else orch_json_info.get("permission"),
+        known_mcp_ids=known_oc_mcp_ids,
+    )
+    if orch_v2_perms is not None:
+        if not oc_orch_tools:
+            oc_orch_tools = orch_v2_perms["std_tools"]
+        for mid in orch_v2_perms["mcp_ids"]:
+            if mid not in oc_orch_mcps:
+                oc_orch_mcps.append(mid)
+        if not orch_tools_dict:
+            oc_orch_w = orch_v2_perms["allow_write"]
+            oc_orch_sh = orch_v2_perms["allow_shell"]
+            oc_orch_net = orch_v2_perms["allow_network"]
 
     # Description fallback for orchestrator from `Name — Role`
     orch_desc_str = str(orch_meta.get("description") or orch_json_info.get("description") or "").strip()
@@ -3425,14 +3658,14 @@ def _parse_opencode_directory(
     orch_model, orch_hmodels = _infer_model_tier(
         orch_resolved_model,
         orch_c.get("model_tier"),
-        "opencode",
+        harness_id,
         is_orchestrator=True,
     )
     orch_sys_prompt = str(orch_c.get("system_prompt") or "").strip()
     if not orch_sys_prompt:
         raw_p = str(orch_md_info.get("body") or orch_json_info.get("prompt") or agents_md_raw or "").strip()
         if raw_p:
-            sub_contract = _parse_routing_contract_markdown(raw_p, "opencode")
+            sub_contract = _parse_routing_contract_markdown(raw_p, harness_id)
             if sub_contract.get("is_contract") and sub_contract.get("orchestrator", {}).get("system_prompt"):
                 orch_sys_prompt = sub_contract["orchestrator"]["system_prompt"]
             else:
@@ -3442,19 +3675,54 @@ def _parse_opencode_directory(
 
     if isinstance(orch_c.get("permissions"), dict):
         orch_perms = AgentPermissions(**orch_c["permissions"])
+    elif orch_v2_perms is not None:
+        orch_perms = AgentPermissions(
+            allow_write=orch_v2_perms["allow_write"],
+            allow_shell=orch_v2_perms["allow_shell"],
+            allow_network=orch_v2_perms["allow_network"],
+            allowed_commands=orch_v2_perms["allowed_commands"],
+            blocked_commands=orch_v2_perms["blocked_commands"] or ["rm -rf /", "git push --force"],
+        )
     else:
         oc_perm_cfg = oc_data.get("permission") if isinstance(oc_data.get("permission"), dict) else {}
+        root_v2_perms = _split_opencode_v2_permissions(
+            oc_data.get("permissions"), known_mcp_ids=known_oc_mcp_ids
+        )
+        if orch_v1_perm is not None:
+            w_val = orch_v1_perm["allow_write"] if orch_v1_perm["allow_write"] is not None else (oc_orch_w if orch_tools_dict else True)
+            sh_val = orch_v1_perm["allow_shell"] if orch_v1_perm["allow_shell"] is not None else (oc_orch_sh if orch_tools_dict else True)
+            net_val = orch_v1_perm["allow_network"] if orch_v1_perm["allow_network"] is not None else oc_orch_net
+        elif root_v2_perms is not None and not orch_tools_dict:
+            w_val = root_v2_perms["allow_write"]
+            sh_val = root_v2_perms["allow_shell"]
+            net_val = root_v2_perms["allow_network"]
+        else:
+            w_val = (oc_perm_cfg.get("edit") == "allow") if "edit" in oc_perm_cfg else (oc_orch_w if orch_tools_dict else True)
+            sh_val = (oc_perm_cfg.get("bash") == "allow") if "bash" in oc_perm_cfg else (oc_orch_sh if orch_tools_dict else True)
+            net_val = (oc_perm_cfg.get("webfetch") == "allow") if "webfetch" in oc_perm_cfg else oc_orch_net
         orch_perms = AgentPermissions(
-            allow_write=(oc_perm_cfg.get("edit") == "allow") if "edit" in oc_perm_cfg else (oc_orch_w if orch_tools_dict else True),
-            allow_shell=(oc_perm_cfg.get("bash") == "allow") if "bash" in oc_perm_cfg else (oc_orch_sh if orch_tools_dict else True),
-            allow_network=oc_orch_net,
+            allow_write=bool(w_val),
+            allow_shell=bool(sh_val),
+            allow_network=bool(net_val),
         )
 
-    orch_budgets = (
-        ExecutionBudgets(**orch_c["budgets"])
-        if isinstance(orch_c.get("budgets"), dict)
-        else ExecutionBudgets()
+    raw_orch_steps = (
+        orch_meta.get("steps")
+        or orch_json_info.get("steps")
+        or orch_meta.get("max_turns")
+        or orch_json_info.get("max_turns")
+        or orch_meta.get("maxSteps")
+        or orch_json_info.get("maxSteps")
     )
+    if isinstance(orch_c.get("budgets"), dict):
+        orch_budgets = ExecutionBudgets(**orch_c["budgets"])
+    elif raw_orch_steps is not None:
+        try:
+            orch_budgets = ExecutionBudgets(max_turns=max(1, min(200, int(raw_orch_steps))))
+        except Exception:
+            orch_budgets = ExecutionBudgets()
+    else:
+        orch_budgets = ExecutionBudgets()
     orch_tools = orch_c.get("tools") or (oc_orch_tools if oc_orch_tools else ["read", "grep", "glob", "bash", "subagent"])
 
     agent_shared_hints: Dict[str, List[str]] = {}
@@ -3512,6 +3780,38 @@ def _parse_opencode_directory(
 
         tools_dict = meta.get("tools") if isinstance(meta.get("tools"), dict) else json_info.get("tools")
         oc_tools, oc_mcps, oc_w, oc_sh, oc_net = _split_opencode_tools(tools_dict)
+        sa_v2_perms = _split_opencode_v2_permissions(
+            meta.get("permissions") if isinstance(meta.get("permissions"), list) else json_info.get("permissions"),
+            known_mcp_ids=known_oc_mcp_ids,
+        )
+        sa_v1_perm = _split_opencode_v1_permission_map(
+            meta.get("permission") if isinstance(meta.get("permission"), dict) else json_info.get("permission"),
+            known_mcp_ids=known_oc_mcp_ids,
+        )
+        has_sa_perm_info = bool(tools_dict) or (sa_v2_perms is not None) or (sa_v1_perm is not None)
+        if sa_v2_perms is not None:
+            if not oc_tools:
+                oc_tools = sa_v2_perms["std_tools"]
+            for mid in sa_v2_perms["mcp_ids"]:
+                if mid not in oc_mcps:
+                    oc_mcps.append(mid)
+            if not tools_dict:
+                oc_w = sa_v2_perms["allow_write"]
+                oc_sh = sa_v2_perms["allow_shell"]
+                oc_net = sa_v2_perms["allow_network"]
+        elif sa_v1_perm is not None:
+            if sa_v1_perm["allow_write"] is False:
+                oc_w = False
+            for mid in sa_v1_perm["mcp_ids"]:
+                if mid not in oc_mcps:
+                    oc_mcps.append(mid)
+            if not tools_dict:
+                if sa_v1_perm["allow_write"] is not None:
+                    oc_w = bool(sa_v1_perm["allow_write"])
+                oc_sh = bool(sa_v1_perm["allow_shell"]) if sa_v1_perm["allow_shell"] is not None else True
+                oc_net = bool(sa_v1_perm["allow_network"]) if sa_v1_perm["allow_network"] is not None else False
+                if not oc_tools:
+                    oc_tools = sa_v1_perm["std_tools"]
 
         sa_tools = (
             body_info["tools"]
@@ -3521,23 +3821,31 @@ def _parse_opencode_directory(
         allow_write = (
             body_info["allow_write"]
             if body_info["allow_write"] is not None
-            else (roster_info["allow_write"] if "allow_write" in roster_info else (oc_w if tools_dict else True))
+            else (roster_info["allow_write"] if "allow_write" in roster_info else (oc_w if has_sa_perm_info else True))
         )
         allow_shell = (
             body_info["allow_shell"]
             if body_info["allow_shell"] is not None
-            else (roster_info["allow_shell"] if "allow_shell" in roster_info else (oc_sh if tools_dict else True))
+            else (roster_info["allow_shell"] if "allow_shell" in roster_info else (oc_sh if has_sa_perm_info else True))
         )
         allow_network = (
             body_info["allow_network"]
             if body_info["allow_network"] is not None
-            else (oc_net if tools_dict else False)
+            else (oc_net if has_sa_perm_info else False)
         )
-        allowed_cmds = body_info["allowed_commands"] if body_info["allowed_commands"] is not None else []
+        allowed_cmds = (
+            body_info["allowed_commands"]
+            if body_info["allowed_commands"] is not None
+            else (sa_v2_perms["allowed_commands"] if sa_v2_perms is not None else [])
+        )
         blocked_cmds = (
             body_info["blocked_commands"]
             if body_info["blocked_commands"] is not None
-            else ["rm -rf /", "git push --force"]
+            else (
+                sa_v2_perms["blocked_commands"]
+                if (sa_v2_perms is not None and sa_v2_perms["blocked_commands"])
+                else ["rm -rf /", "git push --force"]
+            )
         )
 
         resolved_m = str(
@@ -3550,15 +3858,19 @@ def _parse_opencode_directory(
         sa_model, sa_hmodels = _infer_model_tier(
             resolved_m,
             body_info["model_tier"],
-            "opencode",
+            harness_id,
             is_orchestrator=False,
         )
         try:
             max_turns = int(
                 body_info["max_turns"]
                 or roster_info.get("max_turns")
+                or meta.get("steps")
+                or json_info.get("steps")
                 or meta.get("max_turns")
                 or json_info.get("max_turns")
+                or meta.get("maxSteps")
+                or json_info.get("maxSteps")
                 or 20
             )
         except Exception:
@@ -3621,7 +3933,7 @@ def _parse_opencode_directory(
     for sa_id, r_info in roster_by_id.items():
         if sa_id in seen_sa_ids:
             continue
-        sa_model, sa_hmodels = _infer_model_tier(r_info.get("resolved_model", ""), None, "opencode")
+        sa_model, sa_hmodels = _infer_model_tier(r_info.get("resolved_model", ""), None, harness_id)
         agent_shared_hints[sa_id] = list(r_info.get("mcp_servers") or [])
         if r_info.get("embedded_mcp_hints"):
             agent_embedded_hints[sa_id] = list(r_info["embedded_mcp_hints"])
@@ -3668,11 +3980,7 @@ def _parse_opencode_directory(
                 continue
             sk_spec, cmd_spec = parsed_sk
             if sk_spec is not None:
-                if (
-                    is_hf_origin
-                    and sk_spec.id in BUILTIN_COMMAND_IDS
-                    and sk_spec.id not in contract_skill_meta
-                ):
+                if sk_spec.id in BUILTIN_COMMAND_IDS and sk_spec.id not in contract_skill_meta:
                     continue
                 if sk_spec.id not in skill_ids_seen:
                     skills.append(sk_spec)
@@ -3688,17 +3996,18 @@ def _parse_opencode_directory(
                     bypass_stop_gates=prev.bypass_stop_gates if prev else None,
                 )
 
-    # Commands from .opencode/command/*.md (skipping pure skill mirrors)
-    cmds_dir = root / ".opencode" / "command"
-    if cmds_dir.is_dir():
-        for cmd_path in sorted(cmds_dir.glob("*.md"), key=lambda p: p.name.lower()):
-            discovered_files.append(_to_posix_rel(cmd_path, root))
-            raw_cmd = read_text_sanitized(cmd_path)
-            meta, body = _parse_md_frontmatter_robust(raw_cmd)
-            c_slug = _slugify_skill_id(cmd_path.stem)
-            if c_slug in skill_ids_seen and c_slug not in contract_cmd_ids:
-                continue
-            _merge_command_file_spec(commands_by_id, contract_cmd_meta, c_slug, meta, body)
+    # Commands from .opencode/command/*.md and .opencode/commands/*.md (skipping pure skill mirrors)
+    for cmd_dir_name in ("commands", "command"):
+        cmds_dir = root / ".opencode" / cmd_dir_name
+        if cmds_dir.is_dir():
+            for cmd_path in sorted(cmds_dir.glob("*.md"), key=lambda p: p.name.lower()):
+                discovered_files.append(_to_posix_rel(cmd_path, root))
+                raw_cmd = read_text_sanitized(cmd_path)
+                meta, body = _parse_md_frontmatter_robust(raw_cmd)
+                c_slug = _slugify_skill_id(cmd_path.stem)
+                if c_slug in skill_ids_seen and c_slug not in contract_cmd_ids:
+                    continue
+                _merge_command_file_spec(commands_by_id, contract_cmd_meta, c_slug, meta, body)
 
     mcp_specs = _extract_mcp_map_from_json(oc_data, warnings, "opencode.json", is_opencode=True)
 
@@ -3772,7 +4081,8 @@ def _parse_opencode_directory(
         "agent_memory_bindings": heuristic_agent_bindings,
         "has_hooks_or_runtime": bool(contract.get("hooks"))
         or (root / ".harness-eval" / "hook_runner.py").is_file()
-        or (root / ".opencode" / "plugin" / "harness_eval_telemetry.ts").is_file(),
+        or (root / ".opencode" / "plugin" / "harness_eval_telemetry.ts").is_file()
+        or (root / ".opencode" / "plugins" / "harness_eval_telemetry.ts").is_file(),
     }
 
 
@@ -3780,6 +4090,7 @@ def _parse_generic_directory(
     root: Path,
     discovered_files: List[str],
     warnings: List[str],
+    link_skill_source_dirs: bool = True,
 ) -> Dict[str, Any]:
     raw_doc = ""
     contract: Dict[str, Any] = {}
@@ -3819,6 +4130,33 @@ def _parse_generic_directory(
         ),
     )
 
+    skills: List[SkillSpec] = []
+    skill_ids_seen: set[str] = set()
+    commands: List[CommandSpec] = []
+    contract_skill_meta = contract.get("skills_meta", {})
+    is_hf_origin = bool(contract.get("is_contract"))
+    generic_skills_dir = root / "skills"
+    if generic_skills_dir.is_dir():
+        for sk_dir in sorted(generic_skills_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not sk_dir.is_dir():
+                continue
+            parsed_sk = _parse_skill_directory(
+                sk_dir,
+                root,
+                discovered_files,
+                link_skill_source_dirs,
+                is_hf_origin,
+                contract_skill_meta,
+            )
+            if not parsed_sk:
+                continue
+            sk_spec, cmd_spec = parsed_sk
+            if sk_spec is not None and sk_spec.id not in skill_ids_seen:
+                skills.append(sk_spec)
+                skill_ids_seen.add(sk_spec.id)
+            elif cmd_spec is not None:
+                commands.append(cmd_spec)
+
     mcp_specs: Dict[str, MCPServerSpec] = {}
     for mcp_rel in ("mcp.json", ".mcp.json"):
         mp = root / mcp_rel
@@ -3834,14 +4172,14 @@ def _parse_generic_directory(
         "orchestrator": orchestrator,
         "subagents": [],
         "roles": [],
-        "skills": [],
-        "commands": [],
+        "skills": skills,
+        "commands": commands,
         "agent_command_hints": [],
-        "is_hf_origin": bool(contract.get("is_contract")),
+        "is_hf_origin": is_hf_origin,
         "hooks": list(contract.get("hooks", [])),
         "mcp_specs": mcp_specs,
         "contract": contract,
-        "skill_edges": [],
+        "skill_edges": list(contract.get("skill_edges", [])),
         "agent_shared_hints": {orch_id: list(mcp_specs.keys())},
         "agent_embedded_hints": {},
         "has_hooks_or_runtime": False,
@@ -3980,9 +4318,27 @@ def _apply_topology_config_fast_path(
 
     tc_commands: Optional[List[CommandSpec]] = None
     if "commands" in tc and isinstance(tc.get("commands"), list):
-        tc_commands = []
-        for raw_c in tc.get("commands") or []:
-            if isinstance(raw_c, dict):
+        raw_tc_cmds = [c for c in (tc.get("commands") or []) if isinstance(c, dict)]
+        has_resolved_flags = any(("is_builtin" in c or "source" in c) for c in raw_tc_cmds)
+        if has_resolved_flags:
+            tc_commands = []
+            present_ids: set[str] = set()
+            for raw_c in raw_tc_cmds:
+                try:
+                    cid = normalize_command_id(str(raw_c.get("id") or ""))
+                    if cid:
+                        present_ids.add(cid)
+                    if bool(raw_c.get("is_builtin")) and not bool(raw_c.get("is_customized")):
+                        continue
+                    tc_commands.append(CommandSpec.model_validate(raw_c))
+                except Exception:
+                    continue
+            for bid in sorted(BUILTIN_COMMAND_IDS):
+                if bid not in present_ids:
+                    tc_commands.append(CommandSpec(id=bid, enabled=False))
+        else:
+            tc_commands = []
+            for raw_c in raw_tc_cmds:
                 try:
                     tc_commands.append(CommandSpec.model_validate(raw_c))
                 except Exception:
@@ -4026,7 +4382,7 @@ def _reconcile_heuristic_commands(
     contract_cmd_ids = {normalize_command_id(str(c.get("id") or "")) for c in (contract.get("commands") or [])}
     disabled_builtins: List[CommandSpec] = []
     if has_unified_sec5b or (
-        selected_harness in ("opencode", "antigravity")
+        selected_harness in ("opencode", "opencode_v2", "antigravity")
         and bool(contract.get("is_contract"))
         and not has_sec5b
         and not any(c.id in BUILTIN_COMMAND_IDS for c in commands)
@@ -4038,7 +4394,8 @@ def _reconcile_heuristic_commands(
     tmp_bp = bp.model_copy(deep=True)
     tmp_bp.commands = [*commands, *disabled_builtins]
     eff_cmds_tmp = resolve_effective_commands(tmp_bp, include_disabled=False)
-    eff_skills_tmp, _ = resolve_effective_skills_with_memory(tmp_bp)
+    target_h = selected_harness if selected_harness in ("claude_code", "antigravity", "opencode", "opencode_v2") else None
+    eff_skills_tmp, _ = resolve_effective_skills_with_memory(tmp_bp, target_harness=target_h)  # type: ignore[arg-type]
 
     reconciled: List[CommandSpec] = []
     for cmd in commands:
@@ -4102,9 +4459,9 @@ def preview_import_directory(
     link_skill_source_dirs: bool = True,
 ) -> DirectoryImportPreview:
     """Scan an existing project directory and reverse-compile it into an AgentArchitecture preview."""
-    if harness not in ("auto", "antigravity", "claude_code", "opencode", "generic"):
+    if harness not in ("auto", "antigravity", "claude_code", "opencode", "opencode_v2", "generic"):
         raise ValueError(
-            f"Unsupported harness option '{harness}'. Expected one of: auto, antigravity, claude_code, opencode, generic."
+            f"Unsupported harness option '{harness}'. Expected one of: auto, antigravity, claude_code, opencode, opencode_v2, generic."
         )
 
     explicit_bp_id: Optional[str] = None
@@ -4152,6 +4509,10 @@ def preview_import_directory(
         if selected_harness not in detected_harnesses:
             if selected_harness == "generic" and any(
                 (root / fn).is_file() for fn in ("AGENTS.md", "GEMINI.md", "CLAUDE.md", "mcp.json", ".mcp.json")
+            ):
+                pass
+            elif selected_harness in ("opencode", "opencode_v2") and any(
+                h in detected_harnesses for h in ("opencode", "opencode_v2")
             ):
                 pass
             else:
@@ -4207,10 +4568,21 @@ def preview_import_directory(
         parsed = _parse_antigravity_directory(
             root, selected_plugin_obj, discovered_files, warnings, link_skill_source_dirs
         )
-    elif selected_harness == "opencode":
-        parsed = _parse_opencode_directory(root, discovered_files, warnings, link_skill_source_dirs)
+    elif selected_harness in ("opencode", "opencode_v2"):
+        parsed = _parse_opencode_directory(
+            root,
+            discovered_files,
+            warnings,
+            link_skill_source_dirs,
+            harness_id=selected_harness,
+        )
     else:
-        parsed = _parse_generic_directory(root, discovered_files, warnings)
+        parsed = _parse_generic_directory(
+            root,
+            discovered_files,
+            warnings,
+            link_skill_source_dirs=link_skill_source_dirs,
+        )
 
     orchestrator: OrchestratorSpec = parsed["orchestrator"]
     subagents: List[SubagentSpec] = parsed["subagents"]

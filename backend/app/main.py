@@ -72,7 +72,7 @@ def health_check():
     return {
         "status": "ok",
         "service": "harnessforge",
-        "supported_harnesses": ["claude_code", "antigravity", "opencode"],
+        "supported_harnesses": ["claude_code", "antigravity", "opencode", "opencode_v2"],
     }
 
 

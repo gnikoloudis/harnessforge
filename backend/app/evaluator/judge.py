@@ -84,6 +84,7 @@ def _try_invoke_llm_json(prompt: str) -> Optional[Tuple[dict, str, str]]:
         binary_map = {
             "claude_code": settings.claude_binary,
             "opencode": settings.opencode_binary,
+            "opencode_v2": settings.opencode_binary,
             "antigravity": settings.antigravity_binary,
         }
         bin_name = binary_map.get(cfg.harness_cli, "claude")
@@ -92,7 +93,7 @@ def _try_invoke_llm_json(prompt: str) -> Optional[Tuple[dict, str, str]]:
             try:
                 if cfg.harness_cli == "claude_code":
                     cmd = [resolved, "-p", prompt, "--output-format", "text"]
-                elif cfg.harness_cli == "opencode":
+                elif cfg.harness_cli in ("opencode", "opencode_v2"):
                     cmd = [resolved, "run", prompt]
                 else:
                     cmd = [resolved, "-p", prompt, "--output-format", "text"]

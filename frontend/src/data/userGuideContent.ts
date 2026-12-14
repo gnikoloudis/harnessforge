@@ -558,17 +558,17 @@ npm run dev`,
         practicalBullets: [
           "Roles (RolesManagerPanel): Create a Role once (e.g. 'QA Critic'), set recommended model tier, default tools, and permissions, then link subagents to it via role_id.",
           "Unresolved Role Quick-Fix: If a subagent references a missing role_id, an amber banner offers one-click 'Create Role' or 'Unlink'.",
-          "Skills: Author inline instructions or point source_dir to a local skill folder containing SKILL.md and helper scripts/references.",
+          "Skills & Multi-File Skill Bundles: Click 'Import Skill' in the left sidebar to upload an entire skill folder (SKILL.md + references/, scripts/, assets/), or edit files & preview images inline in SkillBundleEditor (1-click '+ Create' fills missing referenced files).",
           "Cmds Panel (CommandsManagerPanel): Customize, scope, clone, or disable shipped built-in commands (/verify-setup, /evaluate-project) and author custom blueprint slash commands (such as /generate-tba-pack in TBA presets) with clickable {{var}} / $ARGUMENTS chips, Bypass Stop Workflow Gates, and Live Compiled Preview.",
-          "Inspector & Canvas Badges: Toggle per-agent assignments under Assigned Slash Commands in the Node Inspector (AgentCommandsConfigPanel) and see Amber /<slug> badges directly on Orchestrator and Subagent cards.",
+          "Inspector & Canvas Badges: Toggle per-agent assignments under Assigned Slash Commands in the Node Inspector (AgentCommandsConfigPanel) and see Amber /<slug> badges directly on Orchestrator and Subagent cards, plus bundle counts on Skill cards.",
         ],
         technicalSummary:
-          "RoleSpec entries compile into '## Role Definition', while built-in & custom commands resolve via resolve_effective_commands and single-pass render_command_template across all 3 harnesses.",
+          "RoleSpec entries compile into '## Role Definition', SkillSpec supports embedded SkillSpec.files bundles + optional source_dir overlays, and built-in/custom commands resolve via resolve_effective_commands and single-pass render_command_template across all 4 targets.",
         technicalBullets: [
           "SubagentSpec.role_id links to Blueprint.roles[].id; compilers inject '## Role Definition' automatically.",
-          "SkillSpec supports inline instructions plus source_dir directory bundles (copied into .claude/skills/, .agents/plugins/<arch_id>/skills/, or .opencode/skills/).",
-          "Sparse built-in overrides compact cleanly in blueprint_to_yaml; 10 {{var}} tokens + $ARGUMENTS render single-pass into .claude/commands/<id>.md, .opencode/command/<id>.md (with agent: frontmatter), and .agents/plugins/<arch_id>/skills/<id>/SKILL.md via upsert_compiled_file (overriding colliding skill mirrors cleanly).",
-          "Compilers emit Section 5b (Executable Slash Commands) and agent ## Assigned Commands while preserving Section 1 & Section 3 parsing; topology_config.json persists bypass_stop_gate_commands for boundary-safe hook_runner.py Stop-gate bypass.",
+          "SkillSpec.files stores portable UTF-8 text or base64 binary assets (1 MB/file, 5 MB/bundle, 100 files) uploaded via POST /api/blueprints/parse-skill-upload, inspect_skill_dir, or MCP import_skill_directory; deploy_compiled_files() enforces traversal safety, decodes binaries, sets POSIX 0o755 on scripts, and sweeps stale skill folders across all 4 targets.",
+          "Sparse built-in overrides compact cleanly in blueprint_to_yaml; 10 {{var}} tokens + $ARGUMENTS render single-pass into .claude/commands/<id>.md, .opencode/command/<id>.md (V1) or .opencode/commands/<id>.md (V2, with agent: frontmatter), and .agents/plugins/<arch_id>/skills/<id>/SKILL.md via upsert_compiled_file.",
+          "Built-in /verify-setup separates Configuration Integrity (flagging orphan root mcp.json on OpenCode) from Workspace Environment Preconditions (git rev-parse --is-inside-work-tree, pytest --collect-only exit code 5 WARN); topology_config.json persists enabled commands & bypass_stop_gate_commands for hook_runner.py.",
         ],
       },
       {
@@ -652,7 +652,7 @@ hooks:
           "3 Memory Backends: 'file' (Markdown/JSON workspace files with optional seed content), 'native' (harness built-in project/user/local memory), and self-contained single-box 'mcp' (`MemoryStoreSpec.mcp_server` inline for Knowledge Graph, Obsidian Vault / REST API, SQLite, Mem0, or custom MCP — no standalone Purple MCP node required).",
           "4 Memory Kinds: 'semantic' (facts & architecture invariants), 'episodic' (session lessons & bug retrospectives), 'working' (ephemeral run scratchpads), and 'procedural' (how-to workflows).",
           "Memory-to-Memory Flows: Drag from one Memory Store handle to another on the canvas (or edit in the Memory tab / Inspector) to define `promote`, `summarize`, `sync`, or `archive` flows with triggers (`on_stop_or_compact`, `on_stop`, `on_compact`, `on_demand`) and optional strict Stop gates (`require_target_write_on_stop`).",
-          "Least-Privilege R vs. RW Enforcement: Grant Read-Only (R) to Reviewers/Planners and Read/Write (RW) to Builders/Coordinators — runtime hooks block unauthorized writes to R stores.",
+          "Least-Privilege R vs. RW Enforcement & Contradiction Helper: Grant Read-Only (R) to Reviewers/Planners and Read/Write (RW) to Builders/Coordinators. Toggling R <-> RW updates stale guidance automatically, and Memory Manager shows an amber banner with a 1-click 'Fix Wording' button if shared RW grants conflict with read-only role/prompt text.",
           "Automatic Flush Triggers: Enable 'Flush on Compact' (triggers at orchestrator.budgets.context_compaction_threshold_pct via PreCompact) and 'Flush on Stop' so important discoveries aren't lost.",
           "One-Click /remember & /recall Skills: Toggle 'auto_generate_memory_skills' to compile ready-to-use /remember and /recall slash skills from your blueprint's memory bindings and active memory flows.",
           "Shared vs. Agent Private: Shared stores appear as Rose canvas nodes wired to multiple agents; Agent Private stores stay encapsulated inside one agent unless promoted to Shared.",
@@ -725,7 +725,8 @@ memory_flows:
         technicalBullets: [
           "Claude Code targets: CLAUDE.md, .claude/agents/*.md, .claude/skills/*/SKILL.md, .claude/commands/*.md, .claude/settings.local.json, .mcp.json.",
           "Antigravity (AGY) targets: GEMINI.md, .agents/plugins/<arch_id>/plugin.json, rules/AGENTS.md, rules/MEMORY.md, agents/*.md, skills/*/SKILL.md (incl. /commands), hooks.json, mcp_config.json, and .harness-eval/.",
-          "OpenCode targets: AGENTS.md, opencode.json, .opencode/agent/*.md, .opencode/skills/*/SKILL.md, .opencode/command/*.md, .opencode/plugin/harness_eval_telemetry.ts (OpenCode v2 export default { id, setup(ctx) } module).",
+          "OpenCode v1 (`opencode`) targets: AGENTS.md, opencode.json (`agent`/`permission`/`mcp`), .opencode/agent/*.md, .opencode/skills/**, .opencode/command/*.md, .opencode/plugin/harness_eval_telemetry.ts (`HarnessForgeEvalPlugin`).",
+          "OpenCode v2 (`opencode_v2`) targets: AGENTS.md, opencode.json (`default_agent`/`agents`/`permissions` using `shell`/`mcp.servers`), .opencode/agents/*.md, .opencode/skills/**, .opencode/commands/*.md, .opencode/plugins/harness_eval_telemetry.ts (`export default { id, setup(ctx) }`) — with scoped memory write/edit rules, narrowed read-only MCP tool allowlists, hardened shell allowlists, portable root cwd handling, and orphan root mcp.json cleanup.",
         ],
       },
       {
@@ -740,8 +741,8 @@ memory_flows:
         technicalSummary:
           "Reverse-compiler (`app.importers.directory_importer`) invokes POST /api/blueprints/import-directory/preview & /api/blueprints/import-directory with lossless `.harness-eval/topology_config.json` restoration when present or heuristic graph/pattern inference otherwise.",
         technicalBullets: [
-          "Separates private embedded MCP servers (`<agent_id>__<mcp>` or Section 6b scope) from shared `blueprint.mcp_servers[]` and redacts literal `env`/`headers` secrets into `${ENV_VAR}` placeholders.",
-          "Restores `commands` losslessly from `.harness-eval/topology_config.json`, and in markdown heuristic fallback reconstructs Antigravity `# Command: /<slug>` skills, Section 5b / `## Assigned Commands` scoping, `bypass_stop_gates`, OpenCode `cwd` wrappers, and customized/disabled built-in overrides (`verify-setup`, `evaluate-project`) while omitting unmodified built-ins.",
+          "Separates private embedded MCP servers (<agent_id>__<mcp> or Section 6b scope) from shared blueprint.mcp_servers[], redacts literal env/headers secrets into ${ENV_VAR} placeholders, and auto-detects OpenCode v1 vs. v2 directory layouts (restoring scoped allow_write=False memory permissions, read-only MCP allowlists, and deduplicated allowed_commands).",
+          "Preserves embedded SkillSpec.files bundles even when link_skill_source_dirs=False, restores commands losslessly from .harness-eval/topology_config.json (including is_builtin/is_customized reconciliation), and skips OpenCode/Antigravity built-in command skill mirrors during heuristic fallback.",
         ],
       },
     ],
@@ -1047,11 +1048,11 @@ verifiers:
     order: "07",
     title: "MCP Server & CLI Reference",
     shortTitle: "MCP & CLI",
-    subtitle: "All 20 MCP tools, mcp.json config, harnessforge CLI & harness playbooks",
+    subtitle: "All 21 MCP tools, mcp.json config, harnessforge CLI & harness playbooks",
     practicalSummary:
       "Prefer driving HarnessForge directly from your AI coding assistant or PowerShell? Connect HarnessForge as an MCP Server or use the `harnessforge` command-line tool.",
     technicalSummary:
-      "FastMCP server (`harnessforge-mcp` / `app.mcp.server`) exposing 20 architecture/import/MCP/memory/task/evaluation tools over stdio or SSE, paired with the Typer CLI (`harnessforge`) and harness prompt playbooks.",
+      "FastMCP server (`harnessforge-mcp` / `app.mcp.server`) exposing 21 architecture/import/MCP/memory/task/evaluation tools over stdio or SSE, paired with the Typer CLI (`harnessforge`) and harness prompt playbooks.",
     targetTab: "studio",
     targetTabLabel: "Return to Studio",
     sections: [
@@ -1088,33 +1089,33 @@ verifiers:
         ],
       },
       {
-        id: "mcp-20-tools",
-        title: "All 20 HarnessForge MCP Tools",
+        id: "mcp-21-tools",
+        title: "All 21 HarnessForge MCP Tools",
         practicalSummary:
-          "Your AI assistant gains 20 tools grouped into Discovery, Blueprint Authoring & Directory Import, MCP Scope Management, Blueprint Memory, Deployment, Benchmarking, Evaluation, and Coaching.",
+          "Your AI assistant gains 21 tools grouped into Discovery, Blueprint Authoring & Directory/Skill Import, MCP Scope Management, Blueprint Memory, Deployment, Benchmarking, Evaluation, and Coaching.",
         practicalBullets: [
           "Discovery (4): list_mcp_catalog, list_architecture_patterns, list_blueprints_and_tasks, inspect_blueprint.",
-          "Authoring, CRUD & Directory Import (6): describe_and_build_system, save_blueprint, update_blueprint, delete_blueprint, validate_and_save_blueprint, import_blueprint_from_directory.",
+          "Authoring, CRUD & Import (7): describe_and_build_system, save_blueprint, update_blueprint, delete_blueprint, validate_and_save_blueprint, import_blueprint_from_directory, import_skill_directory.",
           "MCP Scope Management (3): upsert_blueprint_mcp_server, convert_blueprint_mcp_scope, remove_blueprint_mcp_server.",
           "Blueprint Memory (2): upsert_blueprint_memory, remove_blueprint_memory.",
           "Deploy, Benchmark, Evaluate & Advise (5): compile_and_deploy_system, create_benchmark_task, run_benchmark_task, evaluate_workspace_deliverables, get_advisor_recommendations.",
         ],
         technicalSummary:
-          "Complete reference of all 20 `@mcp_server.tool()` endpoints in `backend/app/mcp/server.py`:",
+          "Complete reference of all 21 `@mcp_server.tool()` endpoints in `backend/app/mcp/server.py`:",
         technicalBullets: [
           "1. `list_mcp_catalog(workspace_dir='')` — Lists 13 built-in presets (including `memory-obsidian-vault` & `memory-obsidian-rest`) and host-detected MCP servers.",
           "2. `list_architecture_patterns()` — Returns all 7 canonical patterns, trade-offs, and default_pattern_config.",
           "3. `list_blueprints_and_tasks()` — Summarizes saved blueprints (with MCP bindings) and benchmark tasks.",
           "4. `inspect_blueprint(blueprint_id)` — Returns full YAML, topology, roles, skills, commands, hooks, memory, and MCP summaries.",
-          "5. `describe_and_build_system(...)` — Scaffolds or builds full custom AgentArchitecture blueprints (patterns, custom agents/roles/skills/`commands_json`/hooks/edges, `memory_stores_json`, `memory_flows_json`, `auto_generate_memory_skills`, independent & embedded MCPs, `save=True`, emitting command agent validation warnings).",
+          "5. `describe_and_build_system(...)` — Scaffolds or builds full custom AgentArchitecture blueprints (patterns, custom agents/roles/skills with optional `files`/`commands_json`/hooks/edges, `memory_stores_json`, `memory_flows_json`, `auto_generate_memory_skills`, independent & embedded MCPs, `save=True`, emitting memory contradiction & command agent warnings).",
           "6. `save_blueprint(blueprint_yaml, blueprint_spec, ...)` — Creates or upserts a validated blueprint from YAML or JSON.",
           "7. `update_blueprint(blueprint_id, patch_spec, patch_yaml, merge_lists_by_id, ...)` — Deep-merges partial patches onto an existing blueprint.",
           "8. `delete_blueprint(blueprint_id)` — Deletes a saved blueprint YAML file.",
-          "9. `validate_and_save_blueprint(...)` — Schema-validates YAML/spec, preserves/populates visual layout, returns authoring warnings (including unknown command `agent` and `assigned_agents` references), and saves.",
+          "9. `validate_and_save_blueprint(...)` — Schema-validates YAML/spec, preserves/populates visual layout, returns authoring warnings (including memory grant contradictions and unknown command `agent` / `assigned_agents` references), and saves.",
           "10. `upsert_blueprint_mcp_server(blueprint_id, mcp_id, scope, owner_agent_id, ...)` — Adds/updates an independent or embedded MCP server.",
           "11. `convert_blueprint_mcp_scope(blueprint_id, mcp_id, target_scope, agent_id, keep_shared_copy)` — Converts MCPs between embedded and independent scopes.",
           "12. `remove_blueprint_mcp_server(blueprint_id, mcp_id, scope, agent_id, detach_only)` — Removes or detaches an MCP server.",
-          "13. `compile_and_deploy_system(blueprint_id, harness, target_workspace_dir, external_docs_dir, ..., skip_global_mcp_duplicates=True, preserve_existing_memory=True)` — Compiles & deploys native files + external docs manifests (reusing global Antigravity MCPs and preserving persistent memory files by default).",
+          "13. `compile_and_deploy_system(blueprint_id, harness, target_workspace_dir, external_docs_dir, ..., skip_global_mcp_duplicates=True, preserve_existing_memory=True)` — Compiles & deploys native files for `claude_code`, `antigravity`, `opencode`, or `opencode_v2` + external docs manifests (reusing global Antigravity MCPs and preserving persistent memory files by default).",
           "14. `import_blueprint_from_directory(directory_path, harness='auto', plugin_id='', blueprint_id='', name='', dry_run=False, overwrite=False, redact_secrets=True, link_skill_source_dirs=True)` — Reverse-compiles an existing project directory into a validated blueprint.",
           "15. `create_benchmark_task(task_id, name, description, prompt, verifiers_json, workspace_source, rubric_dimensions_json)` — Saves a new TaskSpec YAML.",
           "16. `run_benchmark_task(blueprint_id, task_id, harness, mode, custom_prompt_override)` — Runs a sandboxed benchmark execution.",
@@ -1122,6 +1123,7 @@ verifiers:
           "18. `get_advisor_recommendations(run_id)` — Generates AI Advisor diagnoses and proposed v2 YAML.",
           "19. `upsert_blueprint_memory(blueprint_id, memory_id, scope, ..., mcp_server_json='', mcp_write_scope='', ...)` — Creates or updates a shared or private memory store (including single-box inline `mcp_server_json` and folder-scoped `mcp_write_scope`) with least-privilege agent bindings.",
           "20. `remove_blueprint_memory(blueprint_id, memory_id, scope='auto', owner_agent_id='', detach_only=False)` — Removes a shared/private memory store (pruning orphaned `memory_flows`) or detaches an agent binding.",
+          "21. `import_skill_directory(architecture_id, source_dir, embed_files=True, link_source_dir=False, assign_to_agents=None)` — Imports a local multi-file skill folder (`SKILL.md` + `references/`, `scripts/`, `assets/`, `resources/`) directly into a blueprint's `SkillSpec.files`.",
         ],
       },
       {
@@ -1139,8 +1141,8 @@ verifiers:
         technicalBullets: [
           "`harnessforge serve [--host 127.0.0.1] [--port 8765] [--reload]` — Start FastAPI backend server.",
           "`harnessforge list` — Print tables of available blueprints and benchmark tasks.",
-          "`harnessforge compile <arch_id> --harness <claude_code|antigravity|opencode> [--output <dir>] [--skip-global-mcp-duplicates/--include-global-mcp-duplicates] [--preserve-existing-memory/--no-preserve-existing-memory]` — Preview or deploy compiled native files.",
-          "`harnessforge import-dir <directory> [--harness auto|antigravity|claude_code|opencode|generic] [--plugin <id>] [--id <slug>] [--name <title>] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` — Reverse-compile an existing directory into a blueprint YAML.",
+          "`harnessforge compile <arch_id> --harness <claude_code|antigravity|opencode|opencode_v2> [--output <dir>] [--skip-global-mcp-duplicates/--include-global-mcp-duplicates] [--preserve-existing-memory/--no-preserve-existing-memory]` — Preview or deploy compiled native files.",
+          "`harnessforge import-dir <directory> [--harness auto|antigravity|claude_code|opencode|opencode_v2|generic] [--plugin <id>] [--id <slug>] [--name <title>] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` — Reverse-compile an existing directory into a blueprint YAML.",
           "`harnessforge run <arch_id> <task_id> --harness <...> [--mode simulated_benchmark|headless|interactive] [--advisor/--no-advisor]` — Execute & grade in sandbox.",
           "`harnessforge evaluate-dir <project_dir> [--task <task_id>]` — Score a deployed folder and generate AI Advisor diagnoses.",
           "`harnessforge mcp start [--transport stdio|sse] [--port 8766]` / `harnessforge mcp list` — Start FastMCP server or list MCP catalog.",
@@ -1225,7 +1227,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "A specialist AI team member with its own job description, tools, model tier, and write/shell permissions.",
     technicalDefinition:
-      "SubagentSpec compiled to native subagent manifests (.claude/agents, .agents/plugins/<arch_id>/agents, .opencode/agent) with role_id, tools, permissions, and max_turns.",
+      "SubagentSpec compiled to native subagent manifests (.claude/agents, .agents/plugins/<arch_id>/agents, .opencode/agent or .opencode/agents) with role_id, tools, permissions/steps, and max_turns.",
   },
   {
     term: "Artifact-Only Pipeline",
@@ -1391,9 +1393,9 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     term: "Harness",
     category: "MCP & Harness",
     practicalDefinition:
-      "The underlying AI coding application running your compiled team: Claude Code, Antigravity (AGY), or OpenCode.",
+      "The underlying AI coding application running your compiled team: Claude Code, Antigravity (AGY), OpenCode v1, or OpenCode v2.",
     technicalDefinition:
-      "Target execution platform (`claude_code | antigravity | opencode`) supported by dedicated compiler adapters and CLI runners.",
+      "Target execution platform (`claude_code | antigravity | opencode | opencode_v2`) supported by dedicated compiler adapters (`opencode_v2` sharing model catalog/pricing via `canonicalModelHarness`) and CLI runners.",
   },
   {
     term: "MCP Server",
@@ -1401,7 +1403,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "A Model Context Protocol plug-in that connects AI specialists to tools like CodeGraph, GitHub, Figma, or databases (or exposes HarnessForge itself).",
     technicalDefinition:
-      "External `stdio`, `sse`, or `http` tool server; HarnessForge also exposes 20 authoring, reverse-compilation, memory & evaluation tools via `harnessforge-mcp`.",
+      "External `stdio`, `sse`, or `http` tool server; HarnessForge also exposes 21 authoring, reverse-compilation, skill-bundle import, memory & evaluation tools via `harnessforge-mcp`.",
   },
   {
     term: "Model Tier",
@@ -1457,7 +1459,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "A reusable playbook, checklist, or folder of templates assigned to specific specialists.",
     technicalDefinition:
-      "`SkillSpec` (inline instructions or `source_dir` folder bundle) attached via Agent -> Skill canvas edges.",
+      "`SkillSpec` (inline instructions, portable embedded `SkillSpec.files[]` supporting `references/`, `scripts/`, `assets/`, `resources/`, and optional `source_dir` folder overlay) attached via Agent -> Skill canvas edges.",
   },
   {
     term: "Slash Command (Built-In & Custom)",
@@ -1465,7 +1467,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "One-click /command shortcuts managed in the Cmds panel: every blueprint includes built-in /verify-setup and /evaluate-project (customizable, scopeable, or disableable), plus custom blueprint commands like /generate-tba-pack shown as Amber badges on assigned agent cards.",
     technicalDefinition:
-      "`CommandSpec` merged with shipped `BUILTIN_COMMANDS` via `resolve_effective_commands` and single-pass `render_command_template` (10 `{{var}}` tokens + `$ARGUMENTS`); compiled via `upsert_compiled_file` to `.claude/commands/<slug>.md`, `.opencode/command/<slug>.md`, or `.agents/plugins/<arch_id>/skills/<slug>/SKILL.md`, with `bypass_stop_gate_commands` enforced in `hook_runner.py`.",
+      "`CommandSpec` merged with shipped `BUILTIN_COMMANDS` via `resolve_effective_commands` and single-pass `render_command_template` (10 `{{var}}` tokens + `$ARGUMENTS`); compiled via `upsert_compiled_file` to `.claude/commands/<slug>.md`, `.opencode/command/<slug>.md` (V1), `.opencode/commands/<slug>.md` (V2), or `.agents/plugins/<arch_id>/skills/<slug>/SKILL.md`, with `bypass_stop_gate_commands` enforced in `hook_runner.py`.",
   },
   {
     term: "Swarm P2P",

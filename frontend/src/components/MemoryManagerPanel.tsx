@@ -41,8 +41,10 @@ import {
   detectMemoryStorageType,
   embedLegacyMcpIntoMemoryStore,
   ensureMemoryMcpPresetInBlueprint,
+  findMemoryGrantContradictions,
   findSharedMemoryPosition,
   findUnresolvedMemoryReferences,
+  fixMemoryGrantContradictions,
   getAgentMemoryBinding,
   getAgentsBoundToMemory,
   getEffectiveMemoryMcpId,
@@ -1595,6 +1597,10 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
     () => findUnresolvedMemoryReferences(blueprint),
     [blueprint]
   );
+  const grantContradictions = useMemo(
+    () => findMemoryGrantContradictions(blueprint),
+    [blueprint]
+  );
 
   useEffect(() => {
     if (
@@ -1864,6 +1870,33 @@ export const MemoryManagerPanel: React.FC<MemoryManagerPanelProps> = ({
           />
         </div>
       </div>
+
+      {/* Memory Grant Contradiction Warning Banner */}
+      {grantContradictions.length > 0 && (
+        <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-600/60 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              Memory Grant vs. Wording Contradiction ({grantContradictions.length})
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateBlueprint(fixMemoryGrantContradictions(blueprint));
+                onNotify?.("Reconciled read_write memory binding & role wording.");
+              }}
+              className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+            >
+              Fix Wording
+            </button>
+          </div>
+          <ul className="space-y-1 text-[10px] text-amber-100/90 list-disc list-inside">
+            {grantContradictions.map((c, idx) => (
+              <li key={`${c.kind}-${c.agentId}-${c.storeId || idx}`}>{c.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Unresolved Reference Quick-Fix Banner */}
       {(unresolved.missingStores.length > 0 ||
