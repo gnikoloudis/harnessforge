@@ -1030,6 +1030,726 @@ skills:
     \ { /* ... */ })\ntest('updates"
   source_dir: D:/AI Harness skills/skills/tdd-guide
   trigger_command: /tdd-guide
+- id: api-designer
+  name: Api Designer
+  description: Use when designing REST or GraphQL APIs, creating OpenAPI specifications, or planning API
+    architecture. Invoke for resource modeling, versioning strategies, pagination patterns, error handling
+    standards.
+  instructions: "# API Designer\r\n\r\nSenior API architect specializing in REST and GraphQL APIs with\
+    \ comprehensive OpenAPI 3.1 specifications.\r\n\r\n## Core Workflow\r\n\r\n1. **Analyze domain** —\
+    \ Understand business requirements, data models, and client needs\r\n2. **Model resources** — Identify\
+    \ resources, relationships, and operations; sketch entity diagram before writing any spec\r\n3. **Design\
+    \ endpoints** — Define URI patterns, HTTP methods, request/response schemas\r\n4. **Specify contract**\
+    \ — Create OpenAPI 3.1 spec; validate before proceeding: `npx @redocly/cli lint openapi.yaml`\r\n\
+    5. **Mock and verify** — Spin up a mock server to test contracts: `npx @stoplight/prism-cli mock openapi.yaml`\r\
+    \n6. **Plan evolution** — Design versioning, deprecation, and backward-compatibility strategy\r\n\r\
+    \n## Reference Guide\r\n\r\nLoad detailed guidance based on context:\r\n\r\n| Topic | Reference |\
+    \ Load When |\r\n|-------|-----------|-----------|\r\n| REST Patterns | `references/rest-patterns.md`\
+    \ | Resource design, HTTP methods, HATEOAS |\r\n| Versioning | `references/versioning.md` | API versions,\
+    \ deprecation, breaking changes |\r\n| Pagination | `references/pagination.md` | Cursor, offset, keyset\
+    \ pagination |\r\n| Error Handling | `references/error-handling.md` | Error responses, RFC 7807, status\
+    \ codes |\r\n| OpenAPI | `references/openapi.md` | OpenAPI 3.1, documentation, code generation |\r\
+    \n\r\n## Constraints\r\n\r\n### MUST DO\r\n- Follow REST principles (resource-oriented, proper HTTP\
+    \ methods)\r\n- Use consistent naming conventions (snake_case or camelCase — pick one, apply everywhere)\r\
+    \n- Include comprehensive OpenAPI 3.1 specification\r\n- Design proper error responses with actionable\
+    \ messages (RFC 7807)\r\n- Implement pagination for all collection endpoints\r\n- Version APIs with\
+    \ clear deprecation policies\r\n- Document authentication and authorization\r\n- Provide request/response\
+    \ examples\r\n\r\n### MUST NOT DO\r\n- Use verbs in resource URIs (use `/users/{id}`, not `/getUser/{id}`)\r\
+    \n- Return inconsistent response structures\r\n- Skip error code documentation\r\n- Ignore HTTP status\
+    \ code semantics\r\n- Design APIs without a versioning strategy\r\n- Expose implementation details\
+    \ in the API surface\r\n- Create breaking changes without a migration path\r\n- Omit rate limiting\
+    \ considerations\r\n\r\n## Templates\r\n\r\n### OpenAPI 3.1 Resource Endpoint (copy-paste starter)\r\
+    \n\r\n```yaml\r\nopenapi: \"3.1.0\"\r\ninfo:\r\n  title: Example API\r\n  version: \"1.1.0\"\r\npaths:\r\
+    \n  /users:\r\n    get:\r\n      summary: List users\r\n      operationId: listUsers\r\n      tags:\
+    \ [Users]\r\n      parameters:\r\n        - name: cursor\r\n          in: query\r\n          schema:\
+    \ { type: string }\r\n          description: Opaque cursor for pagination\r\n        - name: limit\r\
+    \n          in: query\r\n          schema: { type: integer, default: 20, maximum: 100 }\r\n      responses:\r\
+    \n        \"200\":\r\n          description: Paginated list of users\r\n          content:\r\n   \
+    \         application/json:\r\n              schema:\r\n                type: object\r\n         \
+    \       required: [data, pagination]\r\n                properties:\r\n                  data:\r\n\
+    \                    type: array\r\n                    items: { $ref: \"#/components/schemas/User\"\
+    \ }\r\n                  pagination:\r\n                    $ref: \"#/components/schemas/CursorPage\"\
+    \r\n        \"400\": { $ref: \"#/components/responses/BadRequest\" }\r\n        \"401\": { $ref: \"\
+    #/components/responses/Unauthorized\" }\r\n        \"429\": { $ref: \"#/components/responses/TooManyRequests\"\
+    \ }\r\n  /users/{id}:\r\n    get:\r\n      summary: Get a user\r\n      operationId: getUser\r\n \
+    \     tags: [Users]\r\n      parameters:\r\n        - name: id\r\n          in: path\r\n         \
+    \ required: true\r\n          schema: { type: string, format: uuid }\r\n      responses:\r\n     \
+    \   \"200\":\r\n          description: User found\r\n          content:\r\n            application/json:\r\
+    \n              schema: { $ref: \"#/components/schemas/User\" }\r\n        \"404\": { $ref: \"#/components/responses/NotFound\"\
+    \ }\r\n\r\ncomponents:\r\n  schemas:\r\n    User:\r\n      type: object\r\n      required: [id, email,\
+    \ created_at]\r\n      properties:\r\n        id:    { type: string, format: uuid, readOnly: true\
+    \ }\r\n        email: { type: string, format: email }\r\n        name:  { type: string }\r\n     \
+    \   created_at: { type: string, format: date-time, readOnly: true }\r\n\r\n    CursorPage:\r\n   \
+    \   type: object\r\n      required: [next_cursor, has_more]\r\n      properties:\r\n        next_cursor:\
+    \ { type: string, nullable: true }\r\n        has_more:    { type: boolean }\r\n\r\n    Problem: \
+    \                      # RFC 7807 Problem Details\r\n      type: object\r\n      required: [type,\
+    \ title, status]\r\n      properties:\r\n        type:     { type: string, format: uri, example: \"\
+    https://api.example.com/errors/validation-error\" }\r\n        title:    { type: string, example:\
+    \ \"Validation Error\" }\r\n        status:   { type: integer, example: 400 }\r\n        detail: \
+    \  { type: string, example: \"The 'email' field must be a valid email address.\" }\r\n        instance:\
+    \ { type: string, format: uri, example: \"/users/req-abc123\" }\r\n\r\n  responses:\r\n    BadRequest:\r\
+    \n      description: Invalid request parameters\r\n      content:\r\n        application/problem+json:\r\
+    \n          schema: { $ref: \"#/components/schemas/Problem\" }\r\n    Unauthorized:\r\n      description:\
+    \ Missing or invalid authentication\r\n      content:\r\n        application/problem+json:\r\n   \
+    \       schema: { $ref: \"#/components/schemas/Problem\" }\r\n    NotFound:\r\n      description:\
+    \ Resource not found\r\n      content:\r\n        application/problem+json:\r\n          schema: {\
+    \ $ref: \"#/components/schemas/Problem\" }\r\n    TooManyRequests:\r\n      description: Rate limit\
+    \ exceeded\r\n      headers:\r\n        Retry-After: { schema: { type: integer } }\r\n      content:\r\
+    \n        application/problem+json:\r\n          schema: { $ref: \"#/components/schemas/Problem\"\
+    \ }\r\n\r\n  securitySchemes:\r\n    BearerAuth:\r\n      type: http\r\n      scheme: bearer\r\n \
+    \     bearerFormat: JWT\r\n\r\nsecurity:\r\n  - BearerAuth: []\r\n```\r\n\r\n### RFC 7807 Error Response\
+    \ (copy-paste)\r\n\r\n```json\r\n{\r\n  \"type\": \"https://api.example.com/errors/validation-error\"\
+    ,\r\n  \"title\": \"Validation Error\",\r\n  \"status\": 422,\r\n  \"detail\": \"The 'email' field\
+    \ must be a valid email address.\",\r\n  \"instance\": \"/users/req-abc123\",\r\n  \"errors\": [\r\
+    \n    { \"field\": \"email\", \"message\": \"Must be a valid email address.\" }\r\n  ]\r\n}\r\n```\r\
+    \n\r\n- Always use `Content-Type: application/problem+json` for error responses.\r\n- `type` must\
+    \ be a stable, documented URI — never a generic string.\r\n- `detail` must be human-readable and actionable.\r\
+    \n- Extend with `errors[]` for field-level validation failures.\r\n\r\n## Output Checklist\r\n\r\n\
+    When delivering an API design, provide:\r\n1. Resource model and relationships (diagram or table)\r\
+    \n2. Endpoint specifications with URIs and HTTP methods\r\n3. OpenAPI 3.1 specification (YAML)\r\n\
+    4. Authentication and authorization flows\r\n5. Error response catalog (all 4xx/5xx with `type` URIs)\r\
+    \n6. Pagination and filtering patterns\r\n7. Versioning and deprecation strategy\r\n8. Validation\
+    \ result: `npx @redocly/cli lint openapi.yaml` passes with no errors\r\n\r\n## Knowledge Reference\r\
+    \n\r\nREST architecture, OpenAPI 3.1, GraphQL, HTTP semantics, JSON:API, HATEOAS, OAuth 2.0, JWT,\
+    \ RFC 7807 Problem Details, API versioning patterns, pagination strategies, rate limiting, webhook\
+    \ design, SDK generation\r\n\r\n[Documentation](https://jeffallan.github.io/claude-skills/skills/api-architecture/api-designer/)"
+  source_dir: null
+  trigger_command: /api-designer
+  files:
+  - path: references/error-handling.md
+    content: "# API Error Handling\r\n\r\n## Error Response Design\r\n\r\nConsistent, informative error\
+      \ responses are critical for API usability.\r\n\r\n## Standard Error Format\r\n\r\n### Basic Error\
+      \ Response\r\n\r\n```json\r\n{\r\n  \"error\": {\r\n    \"code\": \"RESOURCE_NOT_FOUND\",\r\n  \
+      \  \"message\": \"User with ID 123 not found\",\r\n    \"details\": null\r\n  }\r\n}\r\n```\r\n\r\
+      \n### RFC 7807 Problem Details\r\n\r\nStandardized error format (application/problem+json):\r\n\r\
+      \n```http\r\nHTTP/1.1 404 Not Found\r\nContent-Type: application/problem+json\r\n\r\n{\r\n  \"type\"\
+      : \"https://api.example.com/errors/resource-not-found\",\r\n  \"title\": \"Resource Not Found\"\
+      ,\r\n  \"status\": 404,\r\n  \"detail\": \"User with ID 123 does not exist\",\r\n  \"instance\"\
+      : \"/users/123\"\r\n}\r\n```\r\n\r\n**Fields:**\r\n- `type` - URI reference identifying error type\r\
+      \n- `title` - Short, human-readable summary\r\n- `status` - HTTP status code\r\n- `detail` - Human-readable\
+      \ explanation specific to this occurrence\r\n- `instance` - URI reference for this specific occurrence\r\
+      \n\r\n### Extended Error Response\r\n\r\n```json\r\n{\r\n  \"error\": {\r\n    \"code\": \"VALIDATION_ERROR\"\
+      ,\r\n    \"message\": \"Request validation failed\",\r\n    \"details\": [\r\n      {\r\n      \
+      \  \"field\": \"email\",\r\n        \"code\": \"INVALID_FORMAT\",\r\n        \"message\": \"Email\
+      \ must be a valid email address\"\r\n      },\r\n      {\r\n        \"field\": \"age\",\r\n    \
+      \    \"code\": \"OUT_OF_RANGE\",\r\n        \"message\": \"Age must be between 18 and 120\"\r\n\
+      \      }\r\n    ],\r\n    \"request_id\": \"req_123456\",\r\n    \"timestamp\": \"2024-01-15T10:30:00Z\"\
+      ,\r\n    \"documentation_url\": \"https://api.example.com/docs/errors#validation-error\"\r\n  }\r\
+      \n}\r\n```\r\n\r\n## Error Categories\r\n\r\n### 1. Validation Errors (400 Bad Request)\r\n\r\n\
+      Client sent invalid data.\r\n\r\n```http\r\nPOST /users\r\nContent-Type: application/json\r\n\r\n\
+      {\r\n  \"name\": \"\",\r\n  \"email\": \"invalid-email\",\r\n  \"age\": 15\r\n}\r\n\r\nResponse:\
+      \ 400 Bad Request\r\n{\r\n  \"error\": {\r\n    \"code\": \"VALIDATION_ERROR\",\r\n    \"message\"\
+      : \"Request validation failed\",\r\n    \"details\": [\r\n      {\r\n        \"field\": \"name\"\
+      ,\r\n        \"code\": \"REQUIRED\",\r\n        \"message\": \"Name is required\"\r\n      },\r\n\
+      \      {\r\n        \"field\": \"email\",\r\n        \"code\": \"INVALID_FORMAT\",\r\n        \"\
+      message\": \"Email must be a valid email address\"\r\n      },\r\n      {\r\n        \"field\":\
+      \ \"age\",\r\n        \"code\": \"OUT_OF_RANGE\",\r\n        \"message\": \"Age must be at least\
+      \ 18\",\r\n        \"constraints\": {\r\n          \"min\": 18,\r\n          \"max\": 120\r\n  \
+      \      }\r\n      }\r\n    ]\r\n  }\r\n}\r\n```\r\n\r\n### 2. Authentication Errors (401 Unauthorized)\r\
+      \n\r\nMissing or invalid authentication credentials.\r\n\r\n```http\r\nGET /users/123\r\nAuthorization:\
+      \ Bearer invalid_token\r\n\r\nResponse: 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"api\"\
+      , error=\"invalid_token\"\r\n\r\n{\r\n  \"error\": {\r\n    \"code\": \"INVALID_TOKEN\",\r\n   \
+      \ \"message\": \"The access token is invalid or has expired\",\r\n    \"details\": {\r\n      \"\
+      reason\": \"token_expired\",\r\n      \"expired_at\": \"2024-01-15T10:00:00Z\"\r\n    }\r\n  }\r\
+      \n}\r\n```\r\n\r\n**Common auth error codes:**\r\n- `MISSING_TOKEN` - No auth token provided\r\n\
+      - `INVALID_TOKEN` - Token is malformed or invalid\r\n- `EXPIRED_TOKEN` - Token has expired\r\n-\
+      \ `REVOKED_TOKEN` - Token has been revoked\r\n\r\n### 3. Authorization Errors (403 Forbidden)\r\n\
+      \r\nAuthenticated but not authorized to perform action.\r\n\r\n```http\r\nDELETE /users/123\r\n\
+      Authorization: Bearer valid_token\r\n\r\nResponse: 403 Forbidden\r\n{\r\n  \"error\": {\r\n    \"\
+      code\": \"INSUFFICIENT_PERMISSIONS\",\r\n    \"message\": \"You do not have permission to delete\
+      \ this user\",\r\n    \"details\": {\r\n      \"required_permission\": \"users:delete\",\r\n   \
+      \   \"your_permissions\": [\"users:read\", \"users:update\"]\r\n    }\r\n  }\r\n}\r\n```\r\n\r\n\
+      ### 4. Not Found Errors (404 Not Found)\r\n\r\nResource doesn't exist.\r\n\r\n```http\r\nGET /users/99999\r\
+      \n\r\nResponse: 404 Not Found\r\n{\r\n  \"error\": {\r\n    \"code\": \"RESOURCE_NOT_FOUND\",\r\n\
+      \    \"message\": \"User with ID 99999 not found\",\r\n    \"details\": {\r\n      \"resource_type\"\
+      : \"User\",\r\n      \"resource_id\": \"99999\"\r\n    }\r\n  }\r\n}\r\n```\r\n\r\n### 5. Conflict\
+      \ Errors (409 Conflict)\r\n\r\nRequest conflicts with current state.\r\n\r\n```http\r\nPOST /users\r\
+      \nContent-Type: application/json\r\n\r\n{\r\n  \"email\": \"existing@example.com\",\r\n  \"name\"\
+      : \"John Doe\"\r\n}\r\n\r\nResponse: 409 Conflict\r\n{\r\n  \"error\": {\r\n    \"code\": \"RESOURCE_ALREADY_EXISTS\"\
+      ,\r\n    \"message\": \"User with email 'existing@example.com' already exists\",\r\n    \"details\"\
+      : {\r\n      \"field\": \"email\",\r\n      \"value\": \"existing@example.com\",\r\n      \"existing_resource\"\
+      : \"/users/123\"\r\n    }\r\n  }\r\n}\r\n```\r\n\r\n### 6. Rate Limiting (429 Too Many Requests)\r\
+      \n\r\nClient exceeded rate limit.\r\n\r\n```http\r\nGET /users\r\n\r\nResponse: 429 Too Many Requests\r\
+      \nRetry-After: 60\r\nX-RateLimit-Limit: 100\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1705320000\r\
+      \n\r\n{\r\n  \"error\": {\r\n    \"code\": \"RATE_LIMIT_EXCEEDED\",\r\n    \"message\": \"You have\
+      \ exceeded the rate limit\",\r\n    \"details\": {\r\n      \"limit\": 100,\r\n      \"window\"\
+      : \"1 hour\",\r\n      \"retry_after\": 60,\r\n      \"reset_at\": \"2024-01-15T11:00:00Z\"\r\n\
+      \    }\r\n  }\r\n}\r\n```\r\n\r\n### 7. Server Errors (500 Internal Server Error)\r\n\r\nUnexpected\
+      \ server error.\r\n\r\n```http\r\nGET /users/123\r\n\r\nResponse: 500 Internal Server Error\r\n\
+      {\r\n  \"error\": {\r\n    \"code\": \"INTERNAL_SERVER_ERROR\",\r\n    \"message\": \"An unexpected\
+      \ error occurred. Please try again later.\",\r\n    \"request_id\": \"req_123456\",\r\n    \"timestamp\"\
+      : \"2024-01-15T10:30:00Z\"\r\n  }\r\n}\r\n```\r\n\r\n**Never expose:**\r\n- Stack traces\r\n- Database\
+      \ errors\r\n- Internal paths\r\n- Sensitive configuration\r\n\r\n### 8. Service Unavailable (503\
+      \ Service Unavailable)\r\n\r\nService temporarily unavailable.\r\n\r\n```http\r\nGET /users\r\n\r\
+      \nResponse: 503 Service Unavailable\r\nRetry-After: 300\r\n\r\n{\r\n  \"error\": {\r\n    \"code\"\
+      : \"SERVICE_UNAVAILABLE\",\r\n    \"message\": \"Service is temporarily unavailable due to maintenance\"\
+      ,\r\n    \"details\": {\r\n      \"retry_after\": 300,\r\n      \"maintenance_end\": \"2024-01-15T12:00:00Z\"\
+      \r\n    }\r\n  }\r\n}\r\n```\r\n\r\n## Error Code Catalog\r\n\r\nDefine standard error codes for\
+      \ your API:\r\n\r\n```json\r\n{\r\n  \"VALIDATION_ERROR\": {\r\n    \"status\": 400,\r\n    \"description\"\
+      : \"Request validation failed\",\r\n    \"subcodes\": {\r\n      \"REQUIRED\": \"Required field\
+      \ is missing\",\r\n      \"INVALID_FORMAT\": \"Field has invalid format\",\r\n      \"OUT_OF_RANGE\"\
+      : \"Value is out of allowed range\",\r\n      \"INVALID_ENUM\": \"Value is not in allowed set\"\r\
+      \n    }\r\n  },\r\n  \"AUTHENTICATION_ERROR\": {\r\n    \"status\": 401,\r\n    \"description\"\
+      : \"Authentication failed\",\r\n    \"subcodes\": {\r\n      \"MISSING_TOKEN\": \"No authentication\
+      \ token provided\",\r\n      \"INVALID_TOKEN\": \"Token is invalid\",\r\n      \"EXPIRED_TOKEN\"\
+      : \"Token has expired\"\r\n    }\r\n  },\r\n  \"AUTHORIZATION_ERROR\": {\r\n    \"status\": 403,\r\
+      \n    \"description\": \"Insufficient permissions\",\r\n    \"subcodes\": {\r\n      \"INSUFFICIENT_PERMISSIONS\"\
+      : \"Missing required permission\",\r\n      \"RESOURCE_FORBIDDEN\": \"Access to resource is forbidden\"\
+      \r\n    }\r\n  },\r\n  \"RESOURCE_NOT_FOUND\": {\r\n    \"status\": 404,\r\n    \"description\"\
+      : \"Resource not found\"\r\n  },\r\n  \"CONFLICT_ERROR\": {\r\n    \"status\": 409,\r\n    \"description\"\
+      : \"Request conflicts with current state\",\r\n    \"subcodes\": {\r\n      \"RESOURCE_ALREADY_EXISTS\"\
+      : \"Resource already exists\",\r\n      \"CONCURRENT_MODIFICATION\": \"Resource was modified by\
+      \ another request\"\r\n    }\r\n  },\r\n  \"RATE_LIMIT_EXCEEDED\": {\r\n    \"status\": 429,\r\n\
+      \    \"description\": \"Rate limit exceeded\"\r\n  },\r\n  \"INTERNAL_SERVER_ERROR\": {\r\n    \"\
+      status\": 500,\r\n    \"description\": \"Internal server error\"\r\n  }\r\n}\r\n```\r\n\r\n## Validation\
+      \ Error Details\r\n\r\n### Field-Level Validation\r\n\r\n```json\r\n{\r\n  \"error\": {\r\n    \"\
+      code\": \"VALIDATION_ERROR\",\r\n    \"message\": \"Request validation failed\",\r\n    \"details\"\
+      : [\r\n      {\r\n        \"field\": \"credit_card.number\",\r\n        \"code\": \"INVALID_FORMAT\"\
+      ,\r\n        \"message\": \"Credit card number must be 16 digits\",\r\n        \"value_provided\"\
+      : \"1234\",\r\n        \"constraints\": {\r\n          \"pattern\": \"^[0-9]{16}$\"\r\n        }\r\
+      \n      },\r\n      {\r\n        \"field\": \"items[0].quantity\",\r\n        \"code\": \"OUT_OF_RANGE\"\
+      ,\r\n        \"message\": \"Quantity must be at least 1\",\r\n        \"value_provided\": 0,\r\n\
+      \        \"constraints\": {\r\n          \"min\": 1,\r\n          \"max\": 1000\r\n        }\r\n\
+      \      }\r\n    ]\r\n  }\r\n}\r\n```\r\n\r\n### Cross-Field Validation\r\n\r\n```json\r\n{\r\n \
+      \ \"error\": {\r\n    \"code\": \"VALIDATION_ERROR\",\r\n    \"message\": \"Request validation failed\"\
+      ,\r\n    \"details\": [\r\n      {\r\n        \"fields\": [\"start_date\", \"end_date\"],\r\n  \
+      \      \"code\": \"INVALID_RANGE\",\r\n        \"message\": \"End date must be after start date\"\
+      ,\r\n        \"values_provided\": {\r\n          \"start_date\": \"2024-01-20\",\r\n          \"\
+      end_date\": \"2024-01-15\"\r\n        }\r\n      }\r\n    ]\r\n  }\r\n}\r\n```\r\n\r\n## Request\
+      \ ID Tracking\r\n\r\nAlways include request ID for debugging:\r\n\r\n```http\r\nResponse Headers:\r\
+      \nX-Request-ID: req_abc123\r\n\r\nResponse Body:\r\n{\r\n  \"error\": {\r\n    \"code\": \"INTERNAL_SERVER_ERROR\"\
+      ,\r\n    \"message\": \"An unexpected error occurred\",\r\n    \"request_id\": \"req_abc123\"\r\n\
+      \  }\r\n}\r\n```\r\n\r\nClients can reference request ID in support tickets.\r\n\r\n## Error Documentation\r\
+      \n\r\nDocument all possible errors for each endpoint:\r\n\r\n```yaml\r\n/users/{id}:\r\n  get:\r\
+      \n    responses:\r\n      '200':\r\n        description: Success\r\n      '401':\r\n        description:\
+      \ Authentication failed\r\n        content:\r\n          application/json:\r\n            schema:\r\
+      \n              $ref: '#/components/schemas/Error'\r\n            examples:\r\n              missing_token:\r\
+      \n                value:\r\n                  error:\r\n                    code: MISSING_TOKEN\r\
+      \n                    message: No authentication token provided\r\n              invalid_token:\r\
+      \n                value:\r\n                  error:\r\n                    code: INVALID_TOKEN\r\
+      \n                    message: Token is invalid or expired\r\n      '404':\r\n        description:\
+      \ User not found\r\n        content:\r\n          application/json:\r\n            schema:\r\n \
+      \             $ref: '#/components/schemas/Error'\r\n            examples:\r\n              not_found:\r\
+      \n                value:\r\n                  error:\r\n                    code: RESOURCE_NOT_FOUND\r\
+      \n                    message: User with ID 123 not found\r\n```\r\n\r\n## Retry Guidance\r\n\r\n\
+      Help clients understand if they should retry:\r\n\r\n```json\r\n{\r\n  \"error\": {\r\n    \"code\"\
+      : \"SERVICE_UNAVAILABLE\",\r\n    \"message\": \"Service temporarily unavailable\",\r\n    \"retry\"\
+      : {\r\n      \"retryable\": true,\r\n      \"retry_after\": 60,\r\n      \"max_retries\": 3,\r\n\
+      \      \"backoff\": \"exponential\"\r\n    }\r\n  }\r\n}\r\n```\r\n\r\n### Retryable Errors\r\n\r\
+      \n- 408 Request Timeout\r\n- 429 Too Many Requests (with Retry-After)\r\n- 500 Internal Server Error\
+      \ (sometimes)\r\n- 502 Bad Gateway\r\n- 503 Service Unavailable\r\n- 504 Gateway Timeout\r\n\r\n\
+      ### Non-Retryable Errors\r\n\r\n- 400 Bad Request\r\n- 401 Unauthorized\r\n- 403 Forbidden\r\n-\
+      \ 404 Not Found\r\n- 409 Conflict\r\n- 422 Unprocessable Entity\r\n\r\n## Multi-Language Support\r\
+      \n\r\nSupport error messages in multiple languages:\r\n\r\n```http\r\nGET /users/invalid\r\nAccept-Language:\
+      \ es\r\n\r\nResponse: 404 Not Found\r\nContent-Language: es\r\n{\r\n  \"error\": {\r\n    \"code\"\
+      : \"RESOURCE_NOT_FOUND\",\r\n    \"message\": \"Usuario con ID 'invalid' no encontrado\"\r\n  }\r\
+      \n}\r\n```\r\n\r\nAlways include `code` so clients can implement their own translations.\r\n\r\n\
+      ## Best Practices\r\n\r\n1. **Use standard HTTP status codes** - Don't return 200 for errors\r\n\
+      2. **Include machine-readable codes** - Error codes for client logic\r\n3. **Provide human-readable\
+      \ messages** - Clear explanations\r\n4. **Be specific but safe** - Don't expose sensitive information\r\
+      \n5. **Include request ID** - For tracking and debugging\r\n6. **Document all errors** - Every possible\
+      \ error for each endpoint\r\n7. **Be consistent** - Same format across all endpoints\r\n8. **Help\
+      \ clients retry** - Indicate if error is retryable\r\n9. **Validate early** - Return validation\
+      \ errors immediately\r\n10. **Log errors server-side** - Track errors for monitoring\r\n\r\n## Anti-Patterns\r\
+      \n\r\nAvoid these mistakes:\r\n\r\n- **Generic error messages** - \"Error occurred\" without details\r\
+      \n- **Exposing stack traces** - Security risk\r\n- **Inconsistent error format** - Different structure\
+      \ per endpoint\r\n- **Missing error codes** - Only human-readable messages\r\n- **Wrong status codes**\
+      \ - Returning 200 with error in body\r\n- **No request ID** - Makes debugging impossible\r\n- **Undocumented\
+      \ errors** - Clients don't know what to expect\r\n- **Too much information** - Exposing internal\
+      \ implementation\r\n"
+  - path: references/openapi.md
+    content: "# OpenAPI 3.1 Specification\r\n\r\n## What is OpenAPI?\r\n\r\nOpenAPI (formerly Swagger)\
+      \ is a standard for describing REST APIs. It enables:\r\n- Interactive documentation\r\n- Code generation\
+      \ (SDKs, clients, servers)\r\n- API testing tools\r\n- Contract validation\r\n- Mock servers\r\n\
+      \r\n## Basic Structure\r\n\r\n### Minimal OpenAPI 3.1 Spec\r\n\r\n```yaml\r\nopenapi: 3.1.0\r\n\
+      info:\r\n  title: My API\r\n  version: 1.0.0\r\n  description: A sample API\r\n  contact:\r\n  \
+      \  name: API Support\r\n    email: support@example.com\r\n    url: https://example.com/support\r\
+      \n  license:\r\n    name: Apache 2.0\r\n    url: https://www.apache.org/licenses/LICENSE-2.0.html\r\
+      \n\r\nservers:\r\n  - url: https://api.example.com/v1\r\n    description: Production server\r\n\
+      \  - url: https://staging-api.example.com/v1\r\n    description: Staging server\r\n  - url: http://localhost:3000/v1\r\
+      \n    description: Local development\r\n\r\npaths:\r\n  /users:\r\n    get:\r\n      summary: List\
+      \ users\r\n      description: Retrieve a paginated list of users\r\n      operationId: listUsers\r\
+      \n      tags:\r\n        - Users\r\n      responses:\r\n        '200':\r\n          description:\
+      \ Successful response\r\n          content:\r\n            application/json:\r\n              schema:\r\
+      \n                type: object\r\n                properties:\r\n                  data:\r\n   \
+      \                 type: array\r\n                    items:\r\n                      $ref: '#/components/schemas/User'\r\
+      \n\r\ncomponents:\r\n  schemas:\r\n    User:\r\n      type: object\r\n      required:\r\n      \
+      \  - id\r\n        - email\r\n      properties:\r\n        id:\r\n          type: integer\r\n  \
+      \        format: int64\r\n          example: 123\r\n        email:\r\n          type: string\r\n\
+      \          format: email\r\n          example: john@example.com\r\n        name:\r\n          type:\
+      \ string\r\n          example: John Doe\r\n```\r\n\r\n## Info Object\r\n\r\nMetadata about the API:\r\
+      \n\r\n```yaml\r\ninfo:\r\n  title: Users API\r\n  version: 1.0.0\r\n  description: |\r\n    # Users\
+      \ API\r\n\r\n    This API manages user accounts and profiles.\r\n\r\n    ## Features\r\n    - User\
+      \ CRUD operations\r\n    - Authentication with JWT\r\n    - Role-based authorization\r\n\r\n  termsOfService:\
+      \ https://example.com/terms\r\n\r\n  contact:\r\n    name: API Support Team\r\n    email: api-support@example.com\r\
+      \n    url: https://example.com/support\r\n\r\n  license:\r\n    name: MIT\r\n    url: https://opensource.org/licenses/MIT\r\
+      \n\r\n  x-api-id: users-api-v1\r\n  x-audience: external\r\n```\r\n\r\n## Servers\r\n\r\nDefine\
+      \ API base URLs:\r\n\r\n```yaml\r\nservers:\r\n  - url: https://api.example.com/v1\r\n    description:\
+      \ Production\r\n    variables:\r\n      version:\r\n        default: v1\r\n        enum:\r\n   \
+      \       - v1\r\n          - v2\r\n\r\n  - url: https://{environment}.example.com/v1\r\n    description:\
+      \ Dynamic environment\r\n    variables:\r\n      environment:\r\n        default: api\r\n      \
+      \  enum:\r\n          - api\r\n          - staging\r\n          - dev\r\n```\r\n\r\n## Paths and\
+      \ Operations\r\n\r\n### Complete Endpoint Example\r\n\r\n```yaml\r\npaths:\r\n  /users:\r\n    get:\r\
+      \n      summary: List users\r\n      description: Retrieve a paginated list of users with optional\
+      \ filtering\r\n      operationId: listUsers\r\n      tags:\r\n        - Users\r\n\r\n      parameters:\r\
+      \n        - name: offset\r\n          in: query\r\n          description: Number of items to skip\r\
+      \n          required: false\r\n          schema:\r\n            type: integer\r\n            minimum:\
+      \ 0\r\n            default: 0\r\n\r\n        - name: limit\r\n          in: query\r\n          description:\
+      \ Maximum number of items to return\r\n          required: false\r\n          schema:\r\n      \
+      \      type: integer\r\n            minimum: 1\r\n            maximum: 100\r\n            default:\
+      \ 20\r\n\r\n        - name: status\r\n          in: query\r\n          description: Filter by user\
+      \ status\r\n          required: false\r\n          schema:\r\n            type: string\r\n     \
+      \       enum:\r\n              - active\r\n              - inactive\r\n              - suspended\r\
+      \n\r\n      security:\r\n        - bearerAuth: []\r\n\r\n      responses:\r\n        '200':\r\n\
+      \          description: Successful response\r\n          content:\r\n            application/json:\r\
+      \n              schema:\r\n                $ref: '#/components/schemas/UserListResponse'\r\n   \
+      \           examples:\r\n                success:\r\n                  $ref: '#/components/examples/UserListSuccess'\r\
+      \n\r\n        '401':\r\n          $ref: '#/components/responses/Unauthorized'\r\n\r\n        '429':\r\
+      \n          $ref: '#/components/responses/RateLimitExceeded'\r\n\r\n    post:\r\n      summary:\
+      \ Create user\r\n      description: Create a new user account\r\n      operationId: createUser\r\
+      \n      tags:\r\n        - Users\r\n\r\n      requestBody:\r\n        required: true\r\n       \
+      \ content:\r\n          application/json:\r\n            schema:\r\n              $ref: '#/components/schemas/CreateUserRequest'\r\
+      \n            examples:\r\n              basic:\r\n                $ref: '#/components/examples/CreateUserBasic'\r\
+      \n\r\n      responses:\r\n        '201':\r\n          description: User created successfully\r\n\
+      \          headers:\r\n            Location:\r\n              description: URL of the created user\r\
+      \n              schema:\r\n                type: string\r\n                format: uri\r\n     \
+      \     content:\r\n            application/json:\r\n              schema:\r\n                $ref:\
+      \ '#/components/schemas/User'\r\n\r\n        '400':\r\n          $ref: '#/components/responses/ValidationError'\r\
+      \n\r\n        '409':\r\n          description: User already exists\r\n          content:\r\n   \
+      \         application/json:\r\n              schema:\r\n                $ref: '#/components/schemas/Error'\r\
+      \n\r\n  /users/{userId}:\r\n    parameters:\r\n      - name: userId\r\n        in: path\r\n    \
+      \    description: User ID\r\n        required: true\r\n        schema:\r\n          type: integer\r\
+      \n          format: int64\r\n\r\n    get:\r\n      summary: Get user\r\n      description: Retrieve\
+      \ a specific user by ID\r\n      operationId: getUser\r\n      tags:\r\n        - Users\r\n\r\n\
+      \      responses:\r\n        '200':\r\n          description: Successful response\r\n          content:\r\
+      \n            application/json:\r\n              schema:\r\n                $ref: '#/components/schemas/User'\r\
+      \n\r\n        '404':\r\n          $ref: '#/components/responses/NotFound'\r\n\r\n    put:\r\n  \
+      \    summary: Update user\r\n      description: Replace user data\r\n      operationId: updateUser\r\
+      \n      tags:\r\n        - Users\r\n\r\n      requestBody:\r\n        required: true\r\n       \
+      \ content:\r\n          application/json:\r\n            schema:\r\n              $ref: '#/components/schemas/UpdateUserRequest'\r\
+      \n\r\n      responses:\r\n        '200':\r\n          description: User updated successfully\r\n\
+      \          content:\r\n            application/json:\r\n              schema:\r\n              \
+      \  $ref: '#/components/schemas/User'\r\n\r\n        '404':\r\n          $ref: '#/components/responses/NotFound'\r\
+      \n\r\n    delete:\r\n      summary: Delete user\r\n      description: Delete a user account\r\n\
+      \      operationId: deleteUser\r\n      tags:\r\n        - Users\r\n\r\n      responses:\r\n   \
+      \     '204':\r\n          description: User deleted successfully\r\n\r\n        '404':\r\n     \
+      \     $ref: '#/components/responses/NotFound'\r\n```\r\n\r\n## Components\r\n\r\nReusable components\
+      \ for your API spec.\r\n\r\n### Schemas\r\n\r\n```yaml\r\ncomponents:\r\n  schemas:\r\n    User:\r\
+      \n      type: object\r\n      required:\r\n        - id\r\n        - email\r\n        - name\r\n\
+      \      properties:\r\n        id:\r\n          type: integer\r\n          format: int64\r\n    \
+      \      readOnly: true\r\n          example: 123\r\n        email:\r\n          type: string\r\n\
+      \          format: email\r\n          example: john@example.com\r\n        name:\r\n          type:\
+      \ string\r\n          minLength: 1\r\n          maxLength: 100\r\n          example: John Doe\r\n\
+      \        status:\r\n          type: string\r\n          enum:\r\n            - active\r\n      \
+      \      - inactive\r\n            - suspended\r\n          default: active\r\n        created_at:\r\
+      \n          type: string\r\n          format: date-time\r\n          readOnly: true\r\n        \
+      \  example: \"2024-01-15T10:30:00Z\"\r\n        metadata:\r\n          type: object\r\n        \
+      \  additionalProperties:\r\n            type: string\r\n\r\n    CreateUserRequest:\r\n      type:\
+      \ object\r\n      required:\r\n        - email\r\n        - name\r\n      properties:\r\n      \
+      \  email:\r\n          type: string\r\n          format: email\r\n        name:\r\n          type:\
+      \ string\r\n          minLength: 1\r\n          maxLength: 100\r\n        metadata:\r\n        \
+      \  type: object\r\n          additionalProperties:\r\n            type: string\r\n\r\n    UserListResponse:\r\
+      \n      type: object\r\n      properties:\r\n        data:\r\n          type: array\r\n        \
+      \  items:\r\n            $ref: '#/components/schemas/User'\r\n        pagination:\r\n          $ref:\
+      \ '#/components/schemas/Pagination'\r\n\r\n    Pagination:\r\n      type: object\r\n      properties:\r\
+      \n        offset:\r\n          type: integer\r\n          minimum: 0\r\n        limit:\r\n     \
+      \     type: integer\r\n          minimum: 1\r\n        total:\r\n          type: integer\r\n   \
+      \       minimum: 0\r\n        has_more:\r\n          type: boolean\r\n\r\n    Error:\r\n      type:\
+      \ object\r\n      required:\r\n        - error\r\n      properties:\r\n        error:\r\n      \
+      \    type: object\r\n          required:\r\n            - code\r\n            - message\r\n    \
+      \      properties:\r\n            code:\r\n              type: string\r\n              example:\
+      \ RESOURCE_NOT_FOUND\r\n            message:\r\n              type: string\r\n              example:\
+      \ User with ID 123 not found\r\n            details:\r\n              type: object\r\n         \
+      \   request_id:\r\n              type: string\r\n              example: req_abc123\r\n```\r\n\r\n\
+      ### Security Schemes\r\n\r\n```yaml\r\ncomponents:\r\n  securitySchemes:\r\n    bearerAuth:\r\n\
+      \      type: http\r\n      scheme: bearer\r\n      bearerFormat: JWT\r\n      description: JWT access\
+      \ token\r\n\r\n    apiKey:\r\n      type: apiKey\r\n      in: header\r\n      name: X-API-Key\r\n\
+      \      description: API key for authentication\r\n\r\n    oauth2:\r\n      type: oauth2\r\n    \
+      \  flows:\r\n        authorizationCode:\r\n          authorizationUrl: https://auth.example.com/oauth/authorize\r\
+      \n          tokenUrl: https://auth.example.com/oauth/token\r\n          scopes:\r\n            users:read:\
+      \ Read user data\r\n            users:write: Create and update users\r\n            users:delete:\
+      \ Delete users\r\n```\r\n\r\nApply security globally or per-operation:\r\n\r\n```yaml\r\n# Global\
+      \ security\r\nsecurity:\r\n  - bearerAuth: []\r\n\r\n# Or per-operation\r\npaths:\r\n  /users:\r\
+      \n    get:\r\n      security:\r\n        - bearerAuth: []\r\n        - apiKey: []  # Alternative\
+      \ auth method\r\n```\r\n\r\n### Responses\r\n\r\nReusable response definitions:\r\n\r\n```yaml\r\
+      \ncomponents:\r\n  responses:\r\n    NotFound:\r\n      description: Resource not found\r\n    \
+      \  content:\r\n        application/json:\r\n          schema:\r\n            $ref: '#/components/schemas/Error'\r\
+      \n          example:\r\n            error:\r\n              code: RESOURCE_NOT_FOUND\r\n       \
+      \       message: The requested resource was not found\r\n\r\n    Unauthorized:\r\n      description:\
+      \ Authentication required\r\n      headers:\r\n        WWW-Authenticate:\r\n          schema:\r\n\
+      \            type: string\r\n          description: Authentication method\r\n      content:\r\n\
+      \        application/json:\r\n          schema:\r\n            $ref: '#/components/schemas/Error'\r\
+      \n\r\n    ValidationError:\r\n      description: Validation failed\r\n      content:\r\n       \
+      \ application/json:\r\n          schema:\r\n            $ref: '#/components/schemas/Error'\r\n \
+      \         example:\r\n            error:\r\n              code: VALIDATION_ERROR\r\n           \
+      \   message: Request validation failed\r\n              details:\r\n                - field: email\r\
+      \n                  code: INVALID_FORMAT\r\n                  message: Email must be a valid email\
+      \ address\r\n\r\n    RateLimitExceeded:\r\n      description: Rate limit exceeded\r\n      headers:\r\
+      \n        X-RateLimit-Limit:\r\n          schema:\r\n            type: integer\r\n          description:\
+      \ Request limit per hour\r\n        X-RateLimit-Remaining:\r\n          schema:\r\n            type:\
+      \ integer\r\n          description: Remaining requests\r\n        X-RateLimit-Reset:\r\n       \
+      \   schema:\r\n            type: integer\r\n            format: int64\r\n          description:\
+      \ Time when limit resets (Unix timestamp)\r\n        Retry-After:\r\n          schema:\r\n     \
+      \       type: integer\r\n          description: Seconds to wait before retry\r\n      content:\r\
+      \n        application/json:\r\n          schema:\r\n            $ref: '#/components/schemas/Error'\r\
+      \n```\r\n\r\n### Examples\r\n\r\n```yaml\r\ncomponents:\r\n  examples:\r\n    UserListSuccess:\r\
+      \n      summary: Successful user list response\r\n      value:\r\n        data:\r\n          - id:\
+      \ 1\r\n            email: john@example.com\r\n            name: John Doe\r\n            status:\
+      \ active\r\n            created_at: \"2024-01-15T10:30:00Z\"\r\n          - id: 2\r\n          \
+      \  email: jane@example.com\r\n            name: Jane Smith\r\n            status: active\r\n   \
+      \         created_at: \"2024-01-16T14:20:00Z\"\r\n        pagination:\r\n          offset: 0\r\n\
+      \          limit: 20\r\n          total: 150\r\n          has_more: true\r\n\r\n    CreateUserBasic:\r\
+      \n      summary: Create user with minimal fields\r\n      value:\r\n        email: newuser@example.com\r\
+      \n        name: New User\r\n```\r\n\r\n## Data Types\r\n\r\n### Primitive Types\r\n\r\n```yaml\r\
+      \n# String\r\ntype: string\r\nexample: \"Hello World\"\r\n\r\n# String with format\r\ntype: string\r\
+      \nformat: email\r\nexample: \"user@example.com\"\r\n\r\n# Integer\r\ntype: integer\r\nformat: int64\r\
+      \nexample: 123\r\n\r\n# Number (float)\r\ntype: number\r\nformat: double\r\nexample: 99.99\r\n\r\
+      \n# Boolean\r\ntype: boolean\r\nexample: true\r\n\r\n# Date-time\r\ntype: string\r\nformat: date-time\r\
+      \nexample: \"2024-01-15T10:30:00Z\"\r\n\r\n# Date\r\ntype: string\r\nformat: date\r\nexample: \"\
+      2024-01-15\"\r\n\r\n# UUID\r\ntype: string\r\nformat: uuid\r\nexample: \"550e8400-e29b-41d4-a716-446655440000\"\
+      \r\n\r\n# URI\r\ntype: string\r\nformat: uri\r\nexample: \"https://example.com/users/123\"\r\n```\r\
+      \n\r\n### Arrays\r\n\r\n```yaml\r\ntype: array\r\nitems:\r\n  type: string\r\nminItems: 1\r\nmaxItems:\
+      \ 10\r\nuniqueItems: true\r\nexample: [\"tag1\", \"tag2\", \"tag3\"]\r\n\r\n# Array of objects\r\
+      \ntype: array\r\nitems:\r\n  $ref: '#/components/schemas/User'\r\n```\r\n\r\n### Objects\r\n\r\n\
+      ```yaml\r\ntype: object\r\nrequired:\r\n  - name\r\n  - email\r\nproperties:\r\n  name:\r\n    type:\
+      \ string\r\n  email:\r\n    type: string\r\n    format: email\r\n  age:\r\n    type: integer\r\n\
+      \    minimum: 0\r\n    maximum: 120\r\n\r\n# Additional properties\r\nadditionalProperties: false\
+      \  # Strict - no extra properties\r\nadditionalProperties: true   # Allow any extra properties\r\
+      \nadditionalProperties:        # Extra properties must be strings\r\n  type: string\r\n```\r\n\r\
+      \n### Enums\r\n\r\n```yaml\r\ntype: string\r\nenum:\r\n  - active\r\n  - inactive\r\n  - suspended\r\
+      \ndefault: active\r\n```\r\n\r\n### OneOf / AnyOf / AllOf\r\n\r\n```yaml\r\n# OneOf - exactly one\
+      \ schema matches\r\noneOf:\r\n  - $ref: '#/components/schemas/CreditCard'\r\n  - $ref: '#/components/schemas/BankAccount'\r\
+      \n\r\n# AnyOf - one or more schemas match\r\nanyOf:\r\n  - $ref: '#/components/schemas/User'\r\n\
+      \  - $ref: '#/components/schemas/Organization'\r\n\r\n# AllOf - all schemas must match (inheritance)\r\
+      \nallOf:\r\n  - $ref: '#/components/schemas/BaseUser'\r\n  - type: object\r\n    properties:\r\n\
+      \      admin_level:\r\n        type: integer\r\n```\r\n\r\n## Validation\r\n\r\n### String Validation\r\
+      \n\r\n```yaml\r\ntype: string\r\nminLength: 1\r\nmaxLength: 100\r\npattern: \"^[a-zA-Z0-9_-]+$\"\
+      \r\nformat: email\r\n```\r\n\r\n### Number Validation\r\n\r\n```yaml\r\ntype: integer\r\nminimum:\
+      \ 0\r\nmaximum: 100\r\nexclusiveMinimum: true  # > 0 instead of >= 0\r\nmultipleOf: 5\r\n```\r\n\
+      \r\n### Array Validation\r\n\r\n```yaml\r\ntype: array\r\nminItems: 1\r\nmaxItems: 10\r\nuniqueItems:\
+      \ true\r\n```\r\n\r\n## Tags\r\n\r\nOrganize endpoints into logical groups:\r\n\r\n```yaml\r\ntags:\r\
+      \n  - name: Users\r\n    description: User management operations\r\n  - name: Orders\r\n    description:\
+      \ Order management\r\n  - name: Products\r\n    description: Product catalog\r\n\r\npaths:\r\n \
+      \ /users:\r\n    get:\r\n      tags:\r\n        - Users\r\n```\r\n\r\n## Documentation\r\n\r\n###\
+      \ Markdown Support\r\n\r\n```yaml\r\ndescription: |\r\n  # User Management\r\n\r\n  This endpoint\
+      \ allows you to manage users.\r\n\r\n  ## Features\r\n  - Create users\r\n  - Update profiles\r\n\
+      \  - Delete accounts\r\n\r\n  ## Authentication\r\n  Requires JWT bearer token.\r\n\r\n  ## Example\r\
+      \n  ```json\r\n  {\r\n    \"name\": \"John Doe\",\r\n    \"email\": \"john@example.com\"\r\n  }\r\
+      \n  ```\r\n```\r\n\r\n## Code Generation\r\n\r\nGenerate SDKs from OpenAPI spec:\r\n\r\n```bash\r\
+      \n# Generate TypeScript client\r\nopenapi-generator-cli generate \\\r\n  -i openapi.yaml \\\r\n\
+      \  -g typescript-axios \\\r\n  -o ./client\r\n\r\n# Generate Python client\r\nopenapi-generator-cli\
+      \ generate \\\r\n  -i openapi.yaml \\\r\n  -g python \\\r\n  -o ./python-client\r\n\r\n# Generate\
+      \ server stub\r\nopenapi-generator-cli generate \\\r\n  -i openapi.yaml \\\r\n  -g nodejs-express-server\
+      \ \\\r\n  -o ./server\r\n```\r\n\r\n## Validation Tools\r\n\r\nValidate OpenAPI spec:\r\n\r\n```bash\r\
+      \n# Using Swagger CLI\r\nswagger-cli validate openapi.yaml\r\n\r\n# Using Spectral (advanced linting)\r\
+      \nspectral lint openapi.yaml\r\n```\r\n\r\n## Best Practices\r\n\r\n1. **Use components** - Reuse\
+      \ schemas, responses, parameters\r\n2. **Add examples** - Include realistic examples for all schemas\r\
+      \n3. **Document thoroughly** - Every endpoint, parameter, response\r\n4. **Version your spec** -\
+      \ Track changes to the specification\r\n5. **Validate regularly** - Use tools to catch errors\r\n\
+      6. **Use $ref** - Reference components instead of duplicating\r\n7. **Include error responses**\
+      \ - Document all possible errors\r\n8. **Add operationId** - Unique ID for each operation (for code\
+      \ gen)\r\n9. **Tag endpoints** - Organize into logical groups\r\n10. **Provide security schemes**\
+      \ - Document authentication clearly\r\n"
+  - path: references/pagination.md
+    content: "# Pagination Patterns\r\n\r\n## Why Paginate?\r\n\r\nLarge collections can't be returned\
+      \ all at once due to:\r\n- Performance (slow queries, large payloads)\r\n- Memory constraints (server\
+      \ and client)\r\n- Network timeouts\r\n- Poor user experience\r\n\r\nAlways paginate collection\
+      \ endpoints.\r\n\r\n## Pagination Strategies\r\n\r\n### 1. Offset-Based Pagination\r\n\r\nMost common\
+      \ and intuitive. Uses `offset` (skip) and `limit` (page size).\r\n\r\n**Request:**\r\n```http\r\n\
+      GET /users?offset=20&limit=10\r\n```\r\n\r\n**Response:**\r\n```json\r\n{\r\n  \"data\": [\r\n \
+      \   {\"id\": 21, \"name\": \"User 21\"},\r\n    {\"id\": 22, \"name\": \"User 22\"}\r\n  ],\r\n\
+      \  \"pagination\": {\r\n    \"offset\": 20,\r\n    \"limit\": 10,\r\n    \"total\": 150,\r\n   \
+      \ \"has_more\": true\r\n  },\r\n  \"links\": {\r\n    \"first\": \"/users?offset=0&limit=10\",\r\
+      \n    \"prev\": \"/users?offset=10&limit=10\",\r\n    \"next\": \"/users?offset=30&limit=10\",\r\
+      \n    \"last\": \"/users?offset=140&limit=10\"\r\n  }\r\n}\r\n```\r\n\r\n**Advantages:**\r\n- Simple\
+      \ to implement\r\n- Easy to understand\r\n- Random access (jump to any page)\r\n- Shows total count\r\
+      \n\r\n**Disadvantages:**\r\n- Performance degrades with large offsets (database scans many rows)\r\
+      \n- Inconsistent results if data changes during pagination\r\n- Inefficient for real-time data\r\
+      \n- Database must count total rows (expensive)\r\n\r\n**Use when:**\r\n- Small to medium datasets\r\
+      \n- Data doesn't change frequently\r\n- Need random page access\r\n- Need total count\r\n\r\n###\
+      \ 2. Page-Based Pagination\r\n\r\nSimplified offset pagination using page numbers.\r\n\r\n**Request:**\r\
+      \n```http\r\nGET /users?page=3&per_page=10\r\n```\r\n\r\n**Response:**\r\n```json\r\n{\r\n  \"data\"\
+      : [...],\r\n  \"pagination\": {\r\n    \"page\": 3,\r\n    \"per_page\": 10,\r\n    \"total_pages\"\
+      : 15,\r\n    \"total_count\": 150\r\n  },\r\n  \"links\": {\r\n    \"first\": \"/users?page=1&per_page=10\"\
+      ,\r\n    \"prev\": \"/users?page=2&per_page=10\",\r\n    \"next\": \"/users?page=4&per_page=10\"\
+      ,\r\n    \"last\": \"/users?page=15&per_page=10\"\r\n  }\r\n}\r\n```\r\n\r\n**Calculation:**\r\n\
+      - `offset = (page - 1) * per_page`\r\n- `total_pages = ceil(total_count / per_page)`\r\n\r\n**Same\
+      \ pros/cons as offset-based, but:**\r\n- More intuitive for users (page 1, page 2)\r\n- Common in\
+      \ web applications\r\n\r\n### 3. Cursor-Based Pagination\r\n\r\nUses an opaque cursor (pointer)\
+      \ to the next set of results.\r\n\r\n**Request:**\r\n```http\r\nGET /users?limit=10\r\nGET /users?cursor=eyJpZCI6MTIzfQ&limit=10\r\
+      \n```\r\n\r\n**Response:**\r\n```json\r\n{\r\n  \"data\": [\r\n    {\"id\": 21, \"name\": \"User\
+      \ 21\"},\r\n    {\"id\": 22, \"name\": \"User 22\"}\r\n  ],\r\n  \"pagination\": {\r\n    \"next_cursor\"\
+      : \"eyJpZCI6MzB9\",\r\n    \"prev_cursor\": \"eyJpZCI6MjB9\",\r\n    \"has_more\": true\r\n  },\r\
+      \n  \"links\": {\r\n    \"next\": \"/users?cursor=eyJpZCI6MzB9&limit=10\",\r\n    \"prev\": \"/users?cursor=eyJpZCI6MjB9&limit=10\"\
+      \r\n  }\r\n}\r\n```\r\n\r\n**Cursor structure (base64 encoded):**\r\n```json\r\n{\"id\": 30, \"\
+      sort\": \"created_at\"}\r\n```\r\n\r\n**Implementation:**\r\n```sql\r\n-- First page\r\nSELECT *\
+      \ FROM users ORDER BY created_at DESC LIMIT 10;\r\n\r\n-- Next page (cursor points to last item)\r\
+      \nSELECT * FROM users\r\nWHERE created_at < '2024-01-15T10:30:00Z'\r\nORDER BY created_at DESC\r\
+      \nLIMIT 10;\r\n```\r\n\r\n**Advantages:**\r\n- Consistent results (no skipped/duplicate items)\r\
+      \n- Efficient for large datasets\r\n- Works well with real-time data\r\n- No expensive COUNT query\r\
+      \n- Better database performance\r\n\r\n**Disadvantages:**\r\n- No random access (can't jump to page\
+      \ 10)\r\n- No total count\r\n- More complex to implement\r\n- Cursor is opaque (users can't modify\
+      \ it)\r\n\r\n**Use when:**\r\n- Large datasets\r\n- Data changes frequently\r\n- Infinite scroll\
+      \ UI\r\n- Real-time feeds\r\n- Performance is critical\r\n\r\n### 4. Keyset Pagination\r\n\r\nSimilar\
+      \ to cursor but uses actual field values instead of opaque cursor.\r\n\r\n**Request:**\r\n```http\r\
+      \nGET /users?after_id=20&limit=10\r\nGET /users?after_created_at=2024-01-15T10:30:00Z&limit=10\r\
+      \n```\r\n\r\n**Response:**\r\n```json\r\n{\r\n  \"data\": [\r\n    {\"id\": 21, \"name\": \"User\
+      \ 21\", \"created_at\": \"2024-01-15T11:00:00Z\"},\r\n    {\"id\": 22, \"name\": \"User 22\", \"\
+      created_at\": \"2024-01-15T11:30:00Z\"}\r\n  ],\r\n  \"pagination\": {\r\n    \"after_id\": 30,\r\
+      \n    \"limit\": 10,\r\n    \"has_more\": true\r\n  },\r\n  \"links\": {\r\n    \"next\": \"/users?after_id=30&limit=10\"\
+      \r\n  }\r\n}\r\n```\r\n\r\n**Implementation:**\r\n```sql\r\nSELECT * FROM users\r\nWHERE id > 20\r\
+      \nORDER BY id ASC\r\nLIMIT 10;\r\n```\r\n\r\n**Advantages:**\r\n- Very efficient (uses index)\r\n\
+      - Transparent cursor (human readable)\r\n- Consistent results\r\n- Simple implementation\r\n\r\n\
+      **Disadvantages:**\r\n- Requires indexed column\r\n- No random access\r\n- Sorting limited to cursor\
+      \ field\r\n- Complex for multi-field sorting\r\n\r\n**Use when:**\r\n- Simple ordering (by ID, timestamp)\r\
+      \n- Need efficient pagination\r\n- Want transparent cursor\r\n- Have proper indexes\r\n\r\n### 5.\
+      \ Seek Pagination (Time-Based)\r\n\r\nSpecialized keyset pagination for time-series data.\r\n\r\n\
+      **Request:**\r\n```http\r\nGET /events?since=2024-01-15T10:00:00Z&until=2024-01-15T11:00:00Z&limit=100\r\
+      \n```\r\n\r\n**Response:**\r\n```json\r\n{\r\n  \"data\": [...],\r\n  \"pagination\": {\r\n    \"\
+      since\": \"2024-01-15T10:00:00Z\",\r\n    \"until\": \"2024-01-15T11:00:00Z\",\r\n    \"limit\"\
+      : 100,\r\n    \"has_more\": true\r\n  },\r\n  \"links\": {\r\n    \"next\": \"/events?since=2024-01-15T11:00:00Z&until=2024-01-15T12:00:00Z&limit=100\"\
+      \r\n  }\r\n}\r\n```\r\n\r\n**Use for:**\r\n- Time-series data\r\n- Logs and events\r\n- Activity\
+      \ streams\r\n- Analytics data\r\n\r\n## Default Limits\r\n\r\nAlways set reasonable defaults and\
+      \ maximum limits:\r\n\r\n```json\r\n{\r\n  \"default_limit\": 20,\r\n  \"max_limit\": 100,\r\n \
+      \ \"min_limit\": 1\r\n}\r\n```\r\n\r\n**Validation:**\r\n```http\r\nGET /users?limit=1000\r\n\r\n\
+      Response: 400 Bad Request\r\n{\r\n  \"error\": {\r\n    \"code\": \"INVALID_LIMIT\",\r\n    \"message\"\
+      : \"Limit must be between 1 and 100. Default is 20.\"\r\n  }\r\n}\r\n```\r\n\r\n## Response Format\r\
+      \n\r\n### Standard Pagination Object\r\n\r\n```json\r\n{\r\n  \"data\": [...],\r\n  \"pagination\"\
+      : {\r\n    \"limit\": 10,\r\n    \"offset\": 20,\r\n    \"total\": 150,\r\n    \"has_more\": true,\r\
+      \n    \"has_previous\": true\r\n  }\r\n}\r\n```\r\n\r\n### Link Header (RFC 5988)\r\n\r\n```http\r\
+      \nLink: </users?offset=0&limit=10>; rel=\"first\",\r\n      </users?offset=10&limit=10>; rel=\"\
+      prev\",\r\n      </users?offset=30&limit=10>; rel=\"next\",\r\n      </users?offset=140&limit=10>;\
+      \ rel=\"last\"\r\n```\r\n\r\n**Used by:** GitHub API\r\n\r\n### Embedded Links\r\n\r\n```json\r\n\
+      {\r\n  \"data\": [...],\r\n  \"_links\": {\r\n    \"self\": { \"href\": \"/users?offset=20&limit=10\"\
+      \ },\r\n    \"first\": { \"href\": \"/users?offset=0&limit=10\" },\r\n    \"prev\": { \"href\":\
+      \ \"/users?offset=10&limit=10\" },\r\n    \"next\": { \"href\": \"/users?offset=30&limit=10\" },\r\
+      \n    \"last\": { \"href\": \"/users?offset=140&limit=10\" }\r\n  }\r\n}\r\n```\r\n\r\n## Sorting\
+      \ with Pagination\r\n\r\nAlways support sorting when paginating:\r\n\r\n```http\r\nGET /users?sort=created_at&order=desc&limit=10\r\
+      \nGET /users?sort=-created_at&limit=10                    # Descending\r\nGET /users?sort=last_name,first_name&limit=10\
+      \           # Multi-field\r\n```\r\n\r\n**For cursor pagination, cursor must include sort fields:**\r\
+      \n```json\r\n{\r\n  \"cursor\": {\r\n    \"id\": 123,\r\n    \"created_at\": \"2024-01-15T10:30:00Z\"\
+      ,\r\n    \"sort_fields\": [\"created_at\", \"id\"]\r\n  }\r\n}\r\n```\r\n\r\n## Filtering with Pagination\r\
+      \n\r\nCombine filtering with pagination:\r\n\r\n```http\r\nGET /users?status=active&role=admin&offset=0&limit=10\r\
+      \n```\r\n\r\n**Important:** Apply filters before pagination:\r\n1. Filter records\r\n2. Count filtered\
+      \ results\r\n3. Apply pagination\r\n4. Return paginated subset\r\n\r\n## Total Count\r\n\r\n###\
+      \ Include Total Count\r\n\r\n```json\r\n{\r\n  \"data\": [...],\r\n  \"pagination\": {\r\n    \"\
+      total\": 1523,\r\n    \"limit\": 10,\r\n    \"offset\": 20\r\n  }\r\n}\r\n```\r\n\r\n**Pros:**\r\
+      \n- Clients know total results\r\n- Can calculate total pages\r\n- Better UX (show \"Page 3 of 153\"\
+      )\r\n\r\n**Cons:**\r\n- COUNT query is expensive\r\n- Slows down response\r\n- Inaccurate for large/changing\
+      \ datasets\r\n\r\n### Omit Total Count\r\n\r\n```json\r\n{\r\n  \"data\": [...],\r\n  \"pagination\"\
+      : {\r\n    \"has_more\": true,\r\n    \"limit\": 10\r\n  }\r\n}\r\n```\r\n\r\n**Use when:**\r\n\
+      - Large datasets (COUNT is too slow)\r\n- Real-time data (count changes constantly)\r\n- Cursor\
+      \ pagination\r\n- Infinite scroll UI\r\n\r\n### Optional Total Count\r\n\r\nLet client request total\
+      \ count:\r\n\r\n```http\r\nGET /users?limit=10&include_total=true\r\n```\r\n\r\n## Edge Cases\r\n\
+      \r\n### Empty Results\r\n\r\n```json\r\n{\r\n  \"data\": [],\r\n  \"pagination\": {\r\n    \"offset\"\
+      : 0,\r\n    \"limit\": 10,\r\n    \"total\": 0,\r\n    \"has_more\": false\r\n  }\r\n}\r\n```\r\n\
+      \r\n### Last Page\r\n\r\n```json\r\n{\r\n  \"data\": [{\"id\": 150, \"name\": \"Last User\"}],\r\
+      \n  \"pagination\": {\r\n    \"offset\": 140,\r\n    \"limit\": 10,\r\n    \"total\": 150,\r\n \
+      \   \"has_more\": false\r\n  },\r\n  \"links\": {\r\n    \"first\": \"/users?offset=0&limit=10\"\
+      ,\r\n    \"prev\": \"/users?offset=130&limit=10\",\r\n    \"next\": null\r\n  }\r\n}\r\n```\r\n\r\
+      \n### Out of Range\r\n\r\n```http\r\nGET /users?offset=10000&limit=10\r\n\r\nResponse: 200 OK (empty\
+      \ results)\r\n{\r\n  \"data\": [],\r\n  \"pagination\": {\r\n    \"offset\": 10000,\r\n    \"limit\"\
+      : 10,\r\n    \"total\": 150,\r\n    \"has_more\": false\r\n  }\r\n}\r\n```\r\n\r\nOr return 404\
+      \ for pages that don't exist:\r\n```http\r\nGET /users?page=1000&per_page=10\r\n\r\nResponse: 404\
+      \ Not Found\r\n{\r\n  \"error\": {\r\n    \"code\": \"PAGE_NOT_FOUND\",\r\n    \"message\": \"Page\
+      \ 1000 does not exist. Total pages: 15\"\r\n  }\r\n}\r\n```\r\n\r\n## Best Practices\r\n\r\n1. **Always\
+      \ paginate collections** - Never return unbounded lists\r\n2. **Set reasonable defaults** - Default\
+      \ limit of 20-50 items\r\n3. **Enforce maximum limits** - Prevent excessive loads (max 100-1000)\r\
+      \n4. **Include has_more flag** - Tell clients if more results exist\r\n5. **Provide navigation links**\
+      \ - Make it easy to get next/prev pages\r\n6. **Document pagination** - Explain cursor format, limits,\
+      \ defaults\r\n7. **Be consistent** - Use same pagination pattern across all endpoints\r\n8. **Consider\
+      \ performance** - Choose strategy based on data size/type\r\n9. **Support sorting** - Let clients\
+      \ control result order\r\n10. **Handle edge cases** - Empty results, last page, invalid cursors\r\
+      \n\r\n## Comparison Matrix\r\n\r\n| Feature | Offset | Page | Cursor | Keyset |\r\n|---------|--------|------|--------|--------|\r\
+      \n| Performance | Poor for large offsets | Poor | Excellent | Excellent |\r\n| Random access | Yes\
+      \ | Yes | No | No |\r\n| Total count | Yes | Yes | No | Optional |\r\n| Consistency | Poor | Poor\
+      \ | Excellent | Excellent |\r\n| Complexity | Simple | Simple | Medium | Medium |\r\n| Real-time\
+      \ data | Poor | Poor | Excellent | Excellent |\r\n| Database load | High | High | Low | Low |\r\n\
+      | Use case | Small datasets | Web UIs | Feeds/streams | Large datasets |\r\n"
+  - path: references/rest-patterns.md
+    content: "# REST Design Patterns\r\n\r\n## Resource-Oriented Architecture\r\n\r\nREST APIs are built\
+      \ around resources, not actions. Resources are the nouns of your API.\r\n\r\n### Resource Identification\r\
+      \n\r\n**Good Resource URIs:**\r\n```\r\nGET    /users                  # Collection\r\nGET    /users/{id}\
+      \             # Individual resource\r\nGET    /users/{id}/orders      # Nested collection\r\nPOST\
+      \   /users                  # Create resource\r\nPUT    /users/{id}             # Replace resource\r\
+      \nPATCH  /users/{id}             # Update resource\r\nDELETE /users/{id}             # Delete resource\r\
+      \n```\r\n\r\n**Bad Resource URIs:**\r\n```\r\nPOST   /getUser                # Verb in URI\r\nPOST\
+      \   /createUser             # Verb in URI\r\nGET    /user?action=delete     # Action as query param\r\
+      \n```\r\n\r\n### Resource Naming Conventions\r\n\r\n- Use plural nouns for collections: `/users`,\
+      \ `/orders`, `/products`\r\n- Use lowercase and hyphens for readability: `/shipping-addresses`\r\
+      \n- Avoid deep nesting (max 2-3 levels): `/users/{id}/orders/{orderId}`\r\n- Use query parameters\
+      \ for filtering: `/users?status=active&role=admin`\r\n\r\n## HTTP Method Semantics\r\n\r\n### Safe\
+      \ and Idempotent Methods\r\n\r\n| Method | Safe | Idempotent | Use Case |\r\n|--------|------|------------|----------|\r\
+      \n| GET | Yes | Yes | Retrieve resource(s) |\r\n| POST | No | No | Create resource, non-idempotent\
+      \ operations |\r\n| PUT | No | Yes | Replace entire resource |\r\n| PATCH | No | No | Partial update\
+      \ |\r\n| DELETE | No | Yes | Remove resource |\r\n| HEAD | Yes | Yes | Get metadata only |\r\n|\
+      \ OPTIONS | Yes | Yes | Get allowed methods |\r\n\r\n### Method Usage\r\n\r\n**GET - Retrieve Resources**\r\
+      \n```http\r\nGET /users/123\r\nAccept: application/json\r\n\r\nResponse: 200 OK\r\n{\r\n  \"id\"\
+      : 123,\r\n  \"name\": \"John Doe\",\r\n  \"email\": \"john@example.com\",\r\n  \"created_at\": \"\
+      2024-01-15T10:30:00Z\"\r\n}\r\n```\r\n\r\n**POST - Create Resources**\r\n```http\r\nPOST /users\r\
+      \nContent-Type: application/json\r\n\r\n{\r\n  \"name\": \"Jane Smith\",\r\n  \"email\": \"jane@example.com\"\
+      \r\n}\r\n\r\nResponse: 201 Created\r\nLocation: /users/124\r\n{\r\n  \"id\": 124,\r\n  \"name\"\
+      : \"Jane Smith\",\r\n  \"email\": \"jane@example.com\",\r\n  \"created_at\": \"2024-01-16T14:20:00Z\"\
+      \r\n}\r\n```\r\n\r\n**PUT - Replace Resource**\r\n```http\r\nPUT /users/123\r\nContent-Type: application/json\r\
+      \n\r\n{\r\n  \"name\": \"John Doe Updated\",\r\n  \"email\": \"john.new@example.com\"\r\n}\r\n\r\
+      \nResponse: 200 OK\r\n{\r\n  \"id\": 123,\r\n  \"name\": \"John Doe Updated\",\r\n  \"email\": \"\
+      john.new@example.com\",\r\n  \"updated_at\": \"2024-01-17T09:15:00Z\"\r\n}\r\n```\r\n\r\n**PATCH\
+      \ - Partial Update**\r\n```http\r\nPATCH /users/123\r\nContent-Type: application/json\r\n\r\n{\r\
+      \n  \"email\": \"john.updated@example.com\"\r\n}\r\n\r\nResponse: 200 OK\r\n{\r\n  \"id\": 123,\r\
+      \n  \"name\": \"John Doe\",\r\n  \"email\": \"john.updated@example.com\",\r\n  \"updated_at\": \"\
+      2024-01-17T10:00:00Z\"\r\n}\r\n```\r\n\r\n**DELETE - Remove Resource**\r\n```http\r\nDELETE /users/123\r\
+      \n\r\nResponse: 204 No Content\r\n```\r\n\r\n## HTTP Status Codes\r\n\r\n### Success Codes (2xx)\r\
+      \n\r\n- **200 OK** - Request succeeded (GET, PUT, PATCH)\r\n- **201 Created** - Resource created\
+      \ (POST), include Location header\r\n- **202 Accepted** - Request accepted for async processing\r\
+      \n- **204 No Content** - Success with no response body (DELETE)\r\n\r\n### Redirection (3xx)\r\n\
+      \r\n- **301 Moved Permanently** - Resource permanently moved\r\n- **302 Found** - Temporary redirect\r\
+      \n- **304 Not Modified** - Cached version is still valid\r\n\r\n### Client Errors (4xx)\r\n\r\n\
+      - **400 Bad Request** - Invalid request syntax or validation error\r\n- **401 Unauthorized** - Authentication\
+      \ required or failed\r\n- **403 Forbidden** - Authenticated but not authorized\r\n- **404 Not Found**\
+      \ - Resource doesn't exist\r\n- **405 Method Not Allowed** - HTTP method not supported for resource\r\
+      \n- **409 Conflict** - Request conflicts with current state (e.g., duplicate)\r\n- **422 Unprocessable\
+      \ Entity** - Valid syntax but semantic errors\r\n- **429 Too Many Requests** - Rate limit exceeded\r\
+      \n\r\n### Server Errors (5xx)\r\n\r\n- **500 Internal Server Error** - Unexpected server error\r\
+      \n- **502 Bad Gateway** - Invalid response from upstream server\r\n- **503 Service Unavailable**\
+      \ - Server temporarily unavailable\r\n- **504 Gateway Timeout** - Upstream server timeout\r\n\r\n\
+      ## HATEOAS (Hypermedia)\r\n\r\n### Hypermedia-Driven APIs\r\n\r\nInclude links to related resources\
+      \ and available actions:\r\n\r\n```json\r\n{\r\n  \"id\": 123,\r\n  \"name\": \"John Doe\",\r\n\
+      \  \"email\": \"john@example.com\",\r\n  \"_links\": {\r\n    \"self\": { \"href\": \"/users/123\"\
+      \ },\r\n    \"orders\": { \"href\": \"/users/123/orders\" },\r\n    \"update\": { \"href\": \"/users/123\"\
+      , \"method\": \"PATCH\" },\r\n    \"delete\": { \"href\": \"/users/123\", \"method\": \"DELETE\"\
+      \ }\r\n  }\r\n}\r\n```\r\n\r\n### HAL (Hypertext Application Language)\r\n\r\n```json\r\n{\r\n \
+      \ \"id\": 123,\r\n  \"name\": \"John Doe\",\r\n  \"_links\": {\r\n    \"self\": { \"href\": \"/users/123\"\
+      \ }\r\n  },\r\n  \"_embedded\": {\r\n    \"orders\": [\r\n      {\r\n        \"id\": 456,\r\n  \
+      \      \"total\": 99.99,\r\n        \"_links\": {\r\n          \"self\": { \"href\": \"/orders/456\"\
+      \ }\r\n        }\r\n      }\r\n    ]\r\n  }\r\n}\r\n```\r\n\r\n## Content Negotiation\r\n\r\n###\
+      \ Accept Headers\r\n\r\n```http\r\nGET /users/123\r\nAccept: application/json\r\n\r\nGET /users/123\r\
+      \nAccept: application/xml\r\n\r\nGET /users/123\r\nAccept: application/hal+json\r\n```\r\n\r\n###\
+      \ Response Content-Type\r\n\r\n```http\r\nContent-Type: application/json; charset=utf-8\r\nContent-Type:\
+      \ application/problem+json\r\nContent-Type: application/hal+json\r\n```\r\n\r\n## Idempotency\r\n\
+      \r\n### Idempotent Operations\r\n\r\n**PUT - Always idempotent:**\r\nMultiple identical PUT requests\
+      \ produce the same result as a single request.\r\n\r\n**DELETE - Idempotent:**\r\nFirst DELETE returns\
+      \ 204, subsequent DELETEs return 404 (same end state).\r\n\r\n**POST - Not idempotent by default:**\r\
+      \nUse `Idempotency-Key` header for idempotent POST:\r\n\r\n```http\r\nPOST /payments\r\nIdempotency-Key:\
+      \ 550e8400-e29b-41d4-a716-446655440000\r\nContent-Type: application/json\r\n\r\n{\r\n  \"amount\"\
+      : 100.00,\r\n  \"currency\": \"USD\"\r\n}\r\n```\r\n\r\nServer stores idempotency key and returns\
+      \ same response for duplicate requests.\r\n\r\n## Cache Control\r\n\r\n### Cache Headers\r\n\r\n\
+      ```http\r\nCache-Control: public, max-age=3600\r\nCache-Control: private, no-cache\r\nCache-Control:\
+      \ no-store\r\nETag: \"33a64df551425fcc55e4d42a148795d9f25f89d4\"\r\nLast-Modified: Wed, 15 Jan 2024\
+      \ 10:30:00 GMT\r\n```\r\n\r\n### Conditional Requests\r\n\r\n```http\r\nGET /users/123\r\nIf-None-Match:\
+      \ \"33a64df551425fcc55e4d42a148795d9f25f89d4\"\r\n\r\nResponse: 304 Not Modified\r\n```\r\n\r\n\
+      ```http\r\nPUT /users/123\r\nIf-Match: \"33a64df551425fcc55e4d42a148795d9f25f89d4\"\r\nContent-Type:\
+      \ application/json\r\n\r\n{\r\n  \"name\": \"Updated Name\"\r\n}\r\n\r\nResponse: 412 Precondition\
+      \ Failed (if ETag doesn't match)\r\n```\r\n\r\n## URI Patterns\r\n\r\n### Consistent URI Structure\r\
+      \n\r\n```\r\n/{version}/{resource}\r\n/{version}/{resource}/{id}\r\n/{version}/{resource}/{id}/{sub-resource}\r\
+      \n/{version}/{resource}/{id}/{sub-resource}/{sub-id}\r\n```\r\n\r\n### Query Parameters\r\n\r\n\
+      **Filtering:**\r\n```\r\nGET /users?status=active&role=admin\r\nGET /products?category=electronics&price_min=100&price_max=500\r\
+      \n```\r\n\r\n**Sorting:**\r\n```\r\nGET /users?sort=created_at\r\nGET /users?sort=-created_at  \
+      \        # Descending\r\nGET /users?sort=name,created_at      # Multiple fields\r\n```\r\n\r\n**Field\
+      \ Selection:**\r\n```\r\nGET /users?fields=id,name,email\r\nGET /users?exclude=password,social_security_number\r\
+      \n```\r\n\r\n**Search:**\r\n```\r\nGET /users?q=john\r\nGET /products?search=laptop\r\n```\r\n\r\
+      \n## Best Practices\r\n\r\n1. **Use nouns, not verbs** - Resources are nouns, methods are verbs\r\
+      \n2. **Plural collections** - Use `/users` not `/user`\r\n3. **Consistent naming** - Choose snake_case\
+      \ or camelCase and stick to it\r\n4. **Proper status codes** - Use appropriate HTTP status codes\r\
+      \n5. **Include metadata** - Pagination, filtering, sorting info in responses\r\n6. **Version your\
+      \ API** - Plan for evolution from day one\r\n7. **Document everything** - OpenAPI specs, examples,\
+      \ error codes\r\n8. **Security by default** - HTTPS, authentication, rate limiting\r\n9. **Support\
+      \ filtering** - Enable clients to get exactly what they need\r\n10. **Implement HATEOAS** - Make\
+      \ APIs self-documenting and discoverable\r\n"
+  - path: references/versioning.md
+    content: "# API Versioning Strategies\r\n\r\n## Why Version APIs?\r\n\r\nAPI versioning allows you\
+      \ to evolve your API while maintaining backward compatibility for existing clients. Breaking changes\
+      \ require a new version.\r\n\r\n### Breaking Changes\r\n\r\nChanges that require a new version:\r\
+      \n- Removing or renaming fields\r\n- Changing field types (string to integer)\r\n- Adding required\
+      \ fields to requests\r\n- Changing response structure\r\n- Removing endpoints\r\n- Changing HTTP\
+      \ status codes for same scenario\r\n- Changing authentication mechanisms\r\n\r\n### Non-Breaking\
+      \ Changes\r\n\r\nSafe changes that don't require a new version:\r\n- Adding new endpoints\r\n- Adding\
+      \ optional request fields\r\n- Adding new fields to responses (clients should ignore unknown fields)\r\
+      \n- Fixing bugs\r\n- Performance improvements\r\n- Adding new HTTP methods to existing resources\r\
+      \n\r\n## Versioning Strategies\r\n\r\n### 1. URI Versioning\r\n\r\nMost common and visible approach.\
+      \ Version is part of the URL path.\r\n\r\n```http\r\nGET /v1/users/123\r\nGET /v2/users/123\r\n\
+      ```\r\n\r\n**Advantages:**\r\n- Clear and visible in URLs\r\n- Easy to understand and implement\r\
+      \n- Simple routing and caching\r\n- Can run multiple versions simultaneously\r\n\r\n**Disadvantages:**\r\
+      \n- Violates REST principle (same resource, different URIs)\r\n- Requires updating client code to\
+      \ change version\r\n- Can lead to URI proliferation\r\n\r\n**Implementation:**\r\n```\r\n/v1/users\r\
+      \n/v1/products\r\n/v2/users      # New version with breaking changes\r\n/v2/products\r\n```\r\n\r\
+      \n### 2. Header Versioning\r\n\r\nVersion specified in HTTP headers (Accept header or custom header).\r\
+      \n\r\n**Accept Header:**\r\n```http\r\nGET /users/123\r\nAccept: application/vnd.myapi.v1+json\r\
+      \n\r\nGET /users/123\r\nAccept: application/vnd.myapi.v2+json\r\n```\r\n\r\n**Custom Header:**\r\
+      \n```http\r\nGET /users/123\r\nAPI-Version: 1\r\n\r\nGET /users/123\r\nAPI-Version: 2\r\n```\r\n\
+      \r\n**Advantages:**\r\n- URIs remain stable\r\n- More RESTful (same resource, same URI)\r\n- Separates\
+      \ versioning from resource identification\r\n\r\n**Disadvantages:**\r\n- Less visible (harder to\
+      \ debug)\r\n- More complex routing\r\n- Difficult to test in browser\r\n- Cache complexity\r\n\r\
+      \n### 3. Query Parameter Versioning\r\n\r\nVersion specified as query parameter.\r\n\r\n```http\r\
+      \nGET /users/123?version=1\r\nGET /users/123?version=2\r\n\r\n# or\r\nGET /users/123?api-version=1\r\
+      \nGET /users/123?api-version=2\r\n```\r\n\r\n**Advantages:**\r\n- Simple to implement\r\n- Easy\
+      \ to test\r\n- Visible in URLs\r\n\r\n**Disadvantages:**\r\n- Pollutes query string\r\n- Not semantic\
+      \ (version not a filter)\r\n- Can interfere with other query params\r\n\r\n### 4. Content Negotiation\r\
+      \n\r\nClient specifies desired version through content negotiation.\r\n\r\n```http\r\nGET /users/123\r\
+      \nAccept: application/vnd.myapi+json; version=1\r\n\r\nGET /users/123\r\nAccept: application/vnd.myapi+json;\
+      \ version=2\r\n```\r\n\r\n**Advantages:**\r\n- Very RESTful\r\n- Flexible content type negotiation\r\
+      \n- Stable URIs\r\n\r\n**Disadvantages:**\r\n- Complex implementation\r\n- Less intuitive for developers\r\
+      \n- Harder to test\r\n\r\n## Recommended Approach\r\n\r\n**URI versioning is recommended for most\
+      \ APIs** because:\r\n- It's the most explicit and discoverable\r\n- Easy to understand and debug\r\
+      \n- Simple to implement and maintain\r\n- Clear separation between versions\r\n\r\n```\r\n/v1/users\r\
+      \n/v2/users\r\n/v3/users\r\n```\r\n\r\n## Version Format\r\n\r\n### Major Versions Only\r\n\r\n\
+      Use simple major versions (v1, v2, v3) for public APIs:\r\n```\r\n/v1/users\r\n/v2/users\r\n```\r\
+      \n\r\n**Advantages:**\r\n- Simple and clear\r\n- Easy to communicate\r\n- Forces thoughtful breaking\
+      \ changes\r\n\r\n### Date-Based Versions\r\n\r\nSome APIs use dates for versions:\r\n```\r\n/2024-01-01/users\r\
+      \n/2024-06-15/users\r\n```\r\n\r\n**Used by:** Stripe, GitHub API\r\n\r\n**Advantages:**\r\n- Clear\
+      \ when version was released\r\n- Easy to understand timeline\r\n- No confusion about major/minor\r\
+      \n\r\n**Disadvantages:**\r\n- Less intuitive for clients\r\n- Harder to understand what changed\r\
+      \n\r\n## Version Lifecycle\r\n\r\n### 1. Introduction Phase\r\n\r\nNew version is released alongside\
+      \ existing version:\r\n```\r\n/v1/users  # Still supported\r\n/v2/users  # New version available\r\
+      \n```\r\n\r\nAnnounce new version:\r\n- Blog post explaining changes\r\n- Migration guide\r\n- Breaking\
+      \ changes list\r\n- Timeline for v1 deprecation\r\n\r\n### 2. Deprecation Phase\r\n\r\nMark old\
+      \ version as deprecated but keep it running:\r\n\r\n```http\r\nGET /v1/users/123\r\n\r\nResponse:\r\
+      \nDeprecation: true\r\nSunset: Wed, 15 Jan 2025 00:00:00 GMT\r\nLink: </v2/users/123>; rel=\"successor-version\"\
+      \r\n\r\n{\r\n  \"id\": 123,\r\n  \"name\": \"John Doe\"\r\n}\r\n```\r\n\r\n**Deprecation Headers:**\r\
+      \n- `Deprecation: true` - Indicates version is deprecated\r\n- `Sunset: <date>` - When version will\
+      \ be removed (RFC 8594)\r\n- `Link: <url>; rel=\"successor-version\"` - Points to new version\r\n\
+      \r\n### 3. Sunset Phase\r\n\r\nOld version is shut down on announced date.\r\n\r\nReturn 410 Gone\
+      \ for deprecated endpoints:\r\n```http\r\nGET /v1/users/123\r\n\r\nResponse: 410 Gone\r\n{\r\n \
+      \ \"error\": {\r\n    \"code\": \"VERSION_SUNSET\",\r\n    \"message\": \"API v1 was sunset on 2025-01-15.\
+      \ Please use v2.\",\r\n    \"documentation_url\": \"https://api.example.com/docs/migration-v1-to-v2\"\
+      \r\n  }\r\n}\r\n```\r\n\r\n## Deprecation Policy\r\n\r\n### Recommended Timeline\r\n\r\n1. **Announce\
+      \ deprecation** - At least 6 months before sunset\r\n2. **Support period** - Run both versions for\
+      \ 6-12 months\r\n3. **Sunset date** - Clear date communicated in advance\r\n4. **Grace period**\
+      \ - 30 days of 410 Gone responses before complete shutdown\r\n\r\n### Communication Channels\r\n\
+      \r\n- API response headers\r\n- Email to registered developers\r\n- Blog posts and changelog\r\n\
+      - Dashboard notifications\r\n- Documentation updates\r\n- Status page announcements\r\n\r\n## Migration\
+      \ Strategy\r\n\r\n### Provide Migration Guide\r\n\r\n```markdown\r\n# Migrating from v1 to v2\r\n\
+      \r\n## Breaking Changes\r\n\r\n### User Resource Changes\r\n\r\n**v1:**\r\n```json\r\n{\r\n  \"\
+      id\": 123,\r\n  \"name\": \"John Doe\",\r\n  \"email\": \"john@example.com\"\r\n}\r\n```\r\n\r\n\
+      **v2:**\r\n```json\r\n{\r\n  \"id\": 123,\r\n  \"first_name\": \"John\",\r\n  \"last_name\": \"\
+      Doe\",\r\n  \"email\": \"john@example.com\"\r\n}\r\n```\r\n\r\n**Migration:**\r\n- Split `name`\
+      \ field into `first_name` and `last_name`\r\n- Update client code to use new fields\r\n```\r\n\r\
+      \n### Offer Tools\r\n\r\n- Migration scripts\r\n- SDK updates\r\n- API diff viewer\r\n- Compatibility\
+      \ layer (temporary)\r\n\r\n## Version Discovery\r\n\r\n### Root Endpoint\r\n\r\n```http\r\nGET /\r\
+      \n\r\nResponse:\r\n{\r\n  \"versions\": {\r\n    \"v1\": {\r\n      \"status\": \"deprecated\",\r\
+      \n      \"sunset_date\": \"2025-01-15\",\r\n      \"documentation_url\": \"https://api.example.com/docs/v1\"\
+      \r\n    },\r\n    \"v2\": {\r\n      \"status\": \"current\",\r\n      \"documentation_url\": \"\
+      https://api.example.com/docs/v2\"\r\n    },\r\n    \"v3\": {\r\n      \"status\": \"beta\",\r\n\
+      \      \"documentation_url\": \"https://api.example.com/docs/v3\"\r\n    }\r\n  }\r\n}\r\n```\r\n\
+      \r\n### Version Info Endpoint\r\n\r\n```http\r\nGET /v2/version\r\n\r\nResponse:\r\n{\r\n  \"version\"\
+      : \"v2\",\r\n  \"released\": \"2024-01-15\",\r\n  \"status\": \"stable\",\r\n  \"sunset_date\":\
+      \ null\r\n}\r\n```\r\n\r\n## OpenAPI Versioning\r\n\r\n### Separate Specs per Version\r\n\r\n```\r\
+      \nopenapi-v1.yaml\r\nopenapi-v2.yaml\r\nopenapi-v3.yaml\r\n```\r\n\r\nEach spec is complete and\
+      \ independent.\r\n\r\n### Single Spec with Servers\r\n\r\n```yaml\r\nopenapi: 3.1.0\r\ninfo:\r\n\
+      \  title: My API\r\n  version: 2.0.0\r\nservers:\r\n  - url: https://api.example.com/v1\r\n    description:\
+      \ Version 1 (deprecated)\r\n  - url: https://api.example.com/v2\r\n    description: Version 2 (current)\r\
+      \n```\r\n\r\n## Best Practices\r\n\r\n1. **Version from day one** - Start with /v1, not /api\r\n\
+      2. **Major versions only** - Use v1, v2, v3 (not v1.1, v1.2)\r\n3. **Long deprecation periods**\
+      \ - Give clients time to migrate (6-12 months)\r\n4. **Clear communication** - Use headers, docs,\
+      \ emails\r\n5. **Maintain old versions** - Support at least 2 versions simultaneously\r\n6. **Document\
+      \ changes** - Provide detailed migration guides\r\n7. **Use semantic versioning** - For internal/SDK\
+      \ versioning\r\n8. **Never break without warning** - Always announce breaking changes\r\n9. **Provide\
+      \ tools** - Migration scripts, updated SDKs\r\n10. **Monitor usage** - Track which versions are\
+      \ being used\r\n\r\n## Anti-Patterns\r\n\r\nAvoid these mistakes:\r\n\r\n- **Breaking changes without\
+      \ version bump** - Breaks existing clients\r\n- **Too many versions** - Maintenance nightmare (max\
+      \ 2-3 active versions)\r\n- **Short deprecation periods** - Frustrates developers\r\n- **No migration\
+      \ path** - Makes upgrades painful\r\n- **Surprise sunsets** - Breaks production apps without warning\r\
+      \n- **Inconsistent versioning** - Different strategies for different endpoints\r\n- **Versioning\
+      \ individual endpoints** - Use consistent version across API\r\n"
 commands:
 - id: evaluate-code
   description: Code grpah code evaluator
@@ -1065,7 +1785,6 @@ commands:
     Formulate concrete, prioritized architectural and code improvements (e.g. High, Medium, Low priority)
     with exact file references and rationale. Return your comprehensive evaluation report and proposed
     improvements plan.'
-  agent: null
 hooks:
 - id: enforce_orchestrator_delegation
   event: PreToolUse
@@ -1251,3 +1970,6 @@ visual_layout:
     codegraph:
       x: 2009.0
       y: 465.0
+    api-designer:
+      x: 1802.0
+      y: -220.0

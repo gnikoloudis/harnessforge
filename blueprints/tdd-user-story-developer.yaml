@@ -42,6 +42,7 @@ orchestrator:
   - glob
   - subagent
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -58,6 +59,7 @@ orchestrator:
 subagents:
 - id: test_suite_author
   name: TDD Test Suite Author (Red Phase)
+  role_id: null
   role: Reads user stories and acceptance criteria, then drafts comprehensive pytest suites before implementation
     begins.
   model: coding
@@ -72,6 +74,7 @@ subagents:
   - grep
   - glob
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: true
@@ -83,6 +86,7 @@ subagents:
   max_turns: 15
 - id: feature_developer
   name: Feature Implementation Developer (Green Phase)
+  role_id: null
   role: Implements minimal clean code to make all test cases pass without modifying the tests.
   model: coding
   harness_models:
@@ -96,6 +100,7 @@ subagents:
   - grep
   - glob
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: true
@@ -107,6 +112,7 @@ subagents:
   max_turns: 25
 - id: refactor_and_verifier
   name: TDD Refactorer & Coverage Verifier (Refactor Phase)
+  role_id: null
   role: Runs pytest suites, audits code coverage, refactors code for cleanliness, and validates final
     pass verdict.
   model: reasoning
@@ -120,6 +126,7 @@ subagents:
   - edit
   - bash
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: true
@@ -129,6 +136,7 @@ subagents:
     - rm -rf /
     - git push --force
   max_turns: 15
+roles: []
 skills: []
 commands: []
 hooks: []

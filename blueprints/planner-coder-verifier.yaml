@@ -41,6 +41,7 @@ orchestrator:
   - glob
   - subagent
   mcp_servers: []
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -56,6 +57,7 @@ orchestrator:
 subagents:
 - id: planner
   name: Architecture Planner
+  role_id: null
   role: Read-only codebase researcher that identifies root causes and writes an exact file-by-file change
     plan
   model: reasoning
@@ -78,6 +80,7 @@ subagents:
   - glob
   mcp_servers:
   - code-graph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: false
     allow_write: false
@@ -87,6 +90,7 @@ subagents:
   max_turns: 12
 - id: coder
   name: Implementation Engineer
+  role_id: null
   role: Hands-on software engineer that implements code and unit test updates following the Planner's
     blueprint
   model: coding
@@ -111,6 +115,7 @@ subagents:
   - bash
   mcp_servers:
   - code-graph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: true
@@ -121,6 +126,7 @@ subagents:
   max_turns: 20
 - id: verifier
   name: QA & Verification Critic
+  role_id: null
   role: Independent testing and code review critic that executes pytest and audits git diff
   model: fast
   harness_models: {}
@@ -145,6 +151,7 @@ subagents:
   mcp_servers:
   - playwright
   - code-graph
+  embedded_mcp_servers: []
   permissions:
     allow_shell: true
     allow_write: false
@@ -156,6 +163,7 @@ subagents:
     - git status
     blocked_commands: []
   max_turns: 12
+roles: []
 skills:
 - id: diff-audit
   name: Git Diff & Regression Audit
@@ -995,7 +1003,9 @@ mcp_servers:
   args:
   - -y
   - '@playwright/mcp@latest'
+  cwd: null
   url: null
+  headers: {}
   env: {}
 - id: code-graph
   description: Code graph for more efficeint code search and understanding
@@ -1004,7 +1014,9 @@ mcp_servers:
   args:
   - '@cartographai/mcp-server-codegraph'
   - ${WORKSPACE}
+  cwd: null
   url: null
+  headers: {}
   env: {}
 topology:
   pattern: sequential-pipeline
