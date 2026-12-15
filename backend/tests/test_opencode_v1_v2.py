@@ -1225,3 +1225,198 @@ def test_remediation_optional_hygiene_commands_extdir_and_skill_spaces():
         assert cmd_ids == ["evaluate-project", "custom-check"]
         assert "verify-setup" not in cmd_ids
         assert any("contains spaces in its filename" in note for note in res.notes)
+
+
+@pytest.mark.parametrize("harness", ["opencode", "opencode_v2"])
+def test_opencode_windows_console_suppression_and_startup_idle_guard(tmp_path: Path, harness: str):
+    """Verify Windows console-suppression flags, backend/.venv discovery, startup session.idle guard, and MCP cwd round-trip."""
+    import os
+    import shutil
+
+    bp = _build_v1_v2_test_blueprint(with_mcps=False)
+    bp.mcp_servers = [
+        MCPServerSpec(
+            id="win-backend-srv",
+            description="Windows cwd MCP server",
+            transport="stdio",
+            command="python",
+            args=["-m", "my_srv"],
+            cwd="D:\\Work\\My Repo\\backend",
+        )
+    ]
+    bp.orchestrator.mcp_servers = ["win-backend-srv"]
+    bp.topology.edges = []
+
+    ws = tmp_path / f"win_hide_{harness}"
+    res = compile_architecture(bp, harness=harness, run_id=f"win-hide-{harness}", workspace_dir=str(ws))  # type: ignore[arg-type]
+    deploy_compiled_files(res, ws)
+
+    is_v2 = harness == "opencode_v2"
+    plugin_rel = ".opencode/plugins/harness_eval_telemetry.ts" if is_v2 else ".opencode/plugin/harness_eval_telemetry.ts"
+    ts_code = (ws / plugin_rel).read_text(encoding="utf-8")
+
+    # 1. TS plugin Windows console suppression + backend/.venv candidates + startup idle guard
+    assert 'path.join(workDir, "backend", ".venv", "Scripts", "python.exe")' in ts_code
+    assert 'path.join(workDir, "backend", ".venv", "bin", "python")' in ts_code
+    assert 'process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]' in ts_code
+    assert ts_code.count("windowsHide: true") >= 2
+    assert "let lastHandledStopSeq = 0;" in ts_code
+    assert "let lastHandledStopSeq = -1;" not in ts_code
+
+    # 2. hook_runner.py deterministic gate includes CREATE_NO_WINDOW
+    hook_py_code = (ws / ".harness-eval" / "hook_runner.py").read_text(encoding="utf-8")
+    assert 'getattr(subprocess, "CREATE_NO_WINDOW", 0)' in hook_py_code
+
+    # 3. opencode.json Windows cwd MCP wrapper includes -WindowStyle Hidden and round-trips via preview_import_directory
+    oc_json = json.loads((ws / "opencode.json").read_text(encoding="utf-8"))
+    mcp_cfg = oc_json["mcp"]["servers"] if is_v2 else oc_json["mcp"]
+    win_cmd = mcp_cfg["win-backend-srv"]["command"]
+    assert win_cmd[:7] == [
+        "powershell",
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+    ]
+    assert "Set-Location -LiteralPath 'D:\\Work\\My Repo\\backend'" in win_cmd[7]
+
+    prev = preview_import_directory(str(ws), harness=harness)  # type: ignore[arg-type]
+    imp_srv = next(m for m in prev.blueprint.mcp_servers if m.id == "win-backend-srv")
+    assert imp_srv.command == "python"
+    assert imp_srv.args == ["-m", "my_srv"]
+    assert imp_srv.cwd == "D:\\Work\\My Repo\\backend"
+
+    # 4. Execute the generated TS plugin under Node (when --experimental-strip-types is available)
+    #    to verify startup session.idle is guarded while prompt/tool turns invoke Stop cleanly.
+    node_bin = shutil.which("node")
+    if node_bin:
+        probe = subprocess.run(
+            [node_bin, "--experimental-strip-types", "-e", "const x: number = 1;"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            (ws / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+            telemetry_log = ws / ".harness-eval" / "telemetry.jsonl"
+            if telemetry_log.exists():
+                telemetry_log.unlink()
+
+            plugin_url = (ws / plugin_rel).resolve().as_uri()
+            telemetry_log_js = json.dumps(str(telemetry_log))
+            count_helper_js = f"""
+import fs from "node:fs";
+const countStopEvents = () => {{
+  if (!fs.existsSync({telemetry_log_js})) return 0;
+  return fs
+    .readFileSync({telemetry_log_js}, "utf-8")
+    .split(/\\r?\\n/)
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l))
+    .filter((ev) => ev.event_type === "SessionStop").length;
+}};
+"""
+            if is_v2:
+                driver_js = f"""
+import assert from "node:assert/strict";
+import plugin from {json.dumps(plugin_url)};
+{count_helper_js}
+
+let execBeforeCb = null;
+let stoppingCb = null;
+let busCb = null;
+
+await plugin.setup({{
+  location: {{ directory: {json.dumps(str(ws))} }},
+  tool: {{
+    hook: async (name, cb) => {{
+      if (name === "execute.before") execBeforeCb = cb;
+    }},
+  }},
+  session: {{
+    hook: async (name, cb) => {{
+      if (name === "experimental.stopping") stoppingCb = cb;
+    }},
+  }},
+  bus: {{
+    subscribe: async (cb) => {{
+      busCb = cb;
+    }},
+  }},
+}});
+
+// Startup session.idle & empty experimental.stopping must NOT trigger Stop
+await busCb({{ type: "session.idle", properties: {{}} }});
+await stoppingCb({{}});
+assert.equal(countStopEvents(), 0);
+
+// Turn 1: Pure-text turn (prompt event with zero tool calls) -> Stop fires once
+await busCb({{ type: "message.updated", properties: {{ prompt: "Hello V2" }} }});
+await busCb({{ type: "session.idle", properties: {{}} }});
+await busCb({{ type: "session.idle", properties: {{}} }});
+assert.equal(countStopEvents(), 1);
+
+// Turn 2: Tool turn (execute.before -> experimental.stopping -> session.idle) -> Stop fires once
+await execBeforeCb({{ tool: "read", input: {{ path: "README.md" }} }});
+await stoppingCb({{}});
+await busCb({{ type: "session.idle", properties: {{}} }});
+assert.equal(countStopEvents(), 2);
+
+// Turn 3: Pure-text turn via experimental.stopping prompt -> session.idle -> Stop fires once
+await stoppingCb({{ prompt: "Follow-up question" }});
+await busCb({{ type: "session.idle", properties: {{}} }});
+assert.equal(countStopEvents(), 3);
+"""
+            else:
+                driver_js = f"""
+import assert from "node:assert/strict";
+import {{ HarnessForgeEvalPlugin }} from {json.dumps(plugin_url)};
+{count_helper_js}
+
+const hooks = await HarnessForgeEvalPlugin({{ directory: {json.dumps(str(ws))} }});
+
+// Startup session.idle (turnSeq === 0) must NOT trigger Stop
+await hooks.event({{ event: {{ type: "session.idle", properties: {{}} }} }});
+assert.equal(countStopEvents(), 0);
+
+// Turn 1: Pure-text turn (user prompt with zero tool calls) -> Stop fires once
+await hooks.event({{ event: {{ type: "message.updated", properties: {{ role: "user", text: "Hello V1" }} }} }});
+await hooks.event({{ event: {{ type: "session.idle", properties: {{}} }} }});
+await hooks.event({{ event: {{ type: "session.idle", properties: {{}} }} }});
+assert.equal(countStopEvents(), 1);
+
+// Turn 2: Tool turn -> Stop fires once
+await hooks["tool.execute.before"]({{ tool: "read", args: {{ path: "README.md" }} }}, {{}});
+await hooks.event({{ event: {{ type: "session.idle", properties: {{}} }} }});
+assert.equal(countStopEvents(), 2);
+
+// Turn 3: Repeated identical user prompt with zero tool calls -> Stop still fires once
+await hooks.event({{ event: {{ type: "message.updated", properties: {{ role: "user", text: "Hello V1" }} }} }});
+await hooks.event({{ event: {{ type: "session.idle", properties: {{}} }} }});
+assert.equal(countStopEvents(), 3);
+"""
+
+            driver_path = ws / "_test_plugin_driver.mjs"
+            driver_path.write_text(driver_js, encoding="utf-8")
+            env = os.environ.copy()
+            env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+            run_res = subprocess.run(
+                [node_bin, "--experimental-strip-types", str(driver_path)],
+                cwd=str(ws),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert run_res.returncode == 0, f"Node driver failed: stdout={run_res.stdout}\nstderr={run_res.stderr}"
+
+            assert telemetry_log.is_file()
+            stop_events = [
+                json.loads(line)
+                for line in telemetry_log.read_text(encoding="utf-8").splitlines()
+                if line.strip() and json.loads(line).get("event_type") == "SessionStop"
+            ]
+            assert len(stop_events) == 3
+

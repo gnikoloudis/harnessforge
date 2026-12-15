@@ -104,6 +104,7 @@ def _try_invoke_llm_json(prompt: str) -> Optional[Tuple[dict, str, str]]:
                     timeout=45,
                     encoding="utf-8",
                     errors="replace",
+                    creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0),
                 )
                 if proc.returncode == 0 and "{" in (proc.stdout or ""):
                     raw = sanitize_surrogates(proc.stdout)

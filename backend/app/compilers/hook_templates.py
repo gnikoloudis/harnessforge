@@ -1619,6 +1619,7 @@ def main() -> int:
                             encoding="utf-8",
                             errors="replace",
                             timeout=120,
+                            creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0),
                         )
                         rc = proc.returncode
                         out_txt = _sanitize_surrogates((proc.stdout or "")[-500:])

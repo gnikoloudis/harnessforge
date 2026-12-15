@@ -1420,6 +1420,7 @@ async def _execute_headless_or_simulated_run(
                     errors="replace",
                     bufsize=1,
                     shell=use_shell,
+                    creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0),
                 )
                 _active_processes[run_id] = proc
                 assert proc.stdout is not None

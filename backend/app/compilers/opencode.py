@@ -384,6 +384,8 @@ function findPythonBinary(workDir: string): string | null {
   const localCandidates = [
     path.join(workDir, ".venv", "Scripts", "python.exe"),
     path.join(workDir, ".venv", "bin", "python"),
+    path.join(workDir, "backend", ".venv", "Scripts", "python.exe"),
+    path.join(workDir, "backend", ".venv", "bin", "python"),
   ];
   for (const cand of localCandidates) {
     if (fs.existsSync(cand)) {
@@ -393,9 +395,14 @@ function findPythonBinary(workDir: string): string | null {
   if (CACHED_PATH_PYTHON !== undefined) {
     return CACHED_PATH_PYTHON;
   }
-  for (const binName of ["python3", "python"]) {
+  const probeNames = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  for (const binName of probeNames) {
     try {
-      const probe = spawnSync(binName, ["--version"], { encoding: "utf-8", timeout: 2000 });
+      const probe = spawnSync(binName, ["--version"], {
+        encoding: "utf-8",
+        timeout: 2000,
+        windowsHide: true,
+      });
       if (!probe.error && probe.status === 0) {
         CACHED_PATH_PYTHON = binName;
         return binName;
@@ -431,6 +438,7 @@ function runHookRunner(
       input: JSON.stringify(payload || {}),
       encoding: "utf-8",
       timeout: 15000,
+      windowsHide: true,
     });
     if (res.error) {
       return { available: false, status: -1, stdout: "", stderr: String(res.error) };
@@ -1150,7 +1158,7 @@ export const HarnessForgeEvalPlugin = async ({ directory }: { directory?: string
   const paths = resolvePaths(directory || process.cwd());
   const callCache = new Map<string, { args: Record<string, any>; agent?: string }>();
   let turnSeq = 0;
-  let lastHandledStopSeq = -1;
+  let lastHandledStopSeq = 0;
   let lastUserPrompt = "";
 
   return {
@@ -1212,10 +1220,17 @@ export const HarnessForgeEvalPlugin = async ({ directory }: { directory?: string
     event: async ({ event }: { event?: Record<string, any> } = {}) => {
       const evType = String(event?.type || "");
       const props = toRecord(event?.properties);
-      if (typeof props.prompt === "string" && props.prompt.trim()) {
-        lastUserPrompt = props.prompt;
-      } else if (typeof props.text === "string" && props.role === "user" && props.text.trim()) {
-        lastUserPrompt = props.text;
+      const nextPrompt =
+        typeof props.prompt === "string" && props.prompt.trim()
+          ? props.prompt
+          : typeof props.text === "string" && props.role === "user" && props.text.trim()
+            ? props.text
+            : null;
+      if (nextPrompt !== null) {
+        if (nextPrompt !== lastUserPrompt || turnSeq === lastHandledStopSeq) {
+          turnSeq += 1;
+        }
+        lastUserPrompt = nextPrompt;
       }
       if (evType !== "session.idle") return;
       if (lastHandledStopSeq === turnSeq) return;
@@ -1253,13 +1268,16 @@ export default {
   }) {
     const paths = resolvePaths(ctx?.location?.directory || process.cwd());
     let turnSeq = 0;
-    let lastHandledStopSeq = -1;
+    let lastHandledStopSeq = 0;
     let lastUserPrompt = "";
 
     const handleStop = async (event: Record<string, any> | undefined, allowThrow: boolean) => {
-      if (lastHandledStopSeq === turnSeq) return;
-      lastHandledStopSeq = turnSeq;
       const userInput = String(event?.lastUserInput || event?.prompt || lastUserPrompt || "");
+      if (turnSeq === lastHandledStopSeq) {
+        if (!userInput.trim() || !allowThrow) return;
+        turnSeq += 1;
+      }
+      lastHandledStopSeq = turnSeq;
       const hookRes = runHookRunner("Stop", { lastUserInput: userInput }, paths);
       if (hookRes.available) {
         if (allowThrow && hookRes.status === 2) {
@@ -1345,7 +1363,11 @@ export default {
             const ev = rawEv?.event && typeof rawEv.event === "object" ? rawEv.event : rawEv;
             const evType = String(ev?.type || ev?.event || "");
             if (typeof ev?.properties?.prompt === "string" && ev.properties.prompt.trim()) {
-              lastUserPrompt = ev.properties.prompt;
+              const observedPrompt = ev.properties.prompt;
+              if (observedPrompt !== lastUserPrompt || turnSeq === lastHandledStopSeq) {
+                turnSeq += 1;
+              }
+              lastUserPrompt = observedPrompt;
             }
             if (stopEventTypes.has(evType)) {
               await handleStop(ev, false);

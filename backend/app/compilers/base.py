@@ -232,6 +232,7 @@ def sync_models_from_installed_clis() -> Dict[str, Any]:
                 timeout=8,
                 encoding="utf-8",
                 errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
             if proc.returncode == 0:
                 existing_ids = {m["id"] for m in native.get("antigravity", [])}
@@ -260,6 +261,7 @@ def sync_models_from_installed_clis() -> Dict[str, Any]:
                 timeout=8,
                 encoding="utf-8",
                 errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
             if proc.returncode == 0:
                 existing_ids = {m["id"] for m in native.get("opencode", [])}
@@ -827,7 +829,7 @@ def build_opencode_local_command(
             f"$ErrorActionPreference = 'Stop'; "
             f"Set-Location -LiteralPath {_ps_single_quote(cwd)}; & {cmd_parts}"
         )
-        return ["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ps_script]
+        return ["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script]
     return ["sh", "-c", 'cd -- "$1" && shift && exec "$@"', "--", cwd, command, *args]
 
 

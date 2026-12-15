@@ -1122,17 +1122,19 @@ def test_mcp_cwd_windows_roundtrip_compile_and_export(client: TestClient, tmp_pa
                 assert "cwd" not in oc_cpv
                 assert oc_cpv["type"] == "local"
                 assert oc_cpv["environment"] == {"PYTHONUNBUFFERED": "1"}
-                assert oc_cpv["command"][:5] == [
+                assert oc_cpv["command"][:7] == [
                     "powershell",
                     "-NoLogo",
                     "-NoProfile",
                     "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
                     "-Command",
                 ]
-                assert "Set-Location -LiteralPath 'D:\\Python_Projects\\TED Business Intelligence'" in oc_cpv["command"][5]
+                assert "Set-Location -LiteralPath 'D:\\Python_Projects\\TED Business Intelligence'" in oc_cpv["command"][7]
                 assert (
                     "& 'python' 'D:\\Python_Projects\\TED Business Intelligence\\app\\mcp\\cpv_mcp_server.py'"
-                    in oc_cpv["command"][5]
+                    in oc_cpv["command"][7]
                 )
                 assert any("ted-cpv" in note and "cwd=" in note for note in prev_json["notes"])
                 assert "(cwd: `D:\\Python_Projects\\TED Business Intelligence`)" in files_map["AGENTS.md"]
@@ -1161,7 +1163,7 @@ def test_mcp_cwd_windows_roundtrip_compile_and_export(client: TestClient, tmp_pa
             elif harness == "opencode":
                 oc_exported = json.loads((target_dir / "opencode.json").read_text(encoding="utf-8"))["mcp"]
                 assert "cwd" not in oc_exported["ted-cpv"]
-                assert "Set-Location -LiteralPath 'D:\\Python_Projects\\TED Business Intelligence'" in oc_exported["ted-cpv"]["command"][5]
+                assert "Set-Location -LiteralPath 'D:\\Python_Projects\\TED Business Intelligence'" in oc_exported["ted-cpv"]["command"][7]
     finally:
         for rid in created_run_ids:
             client.delete(f"/api/runs/{rid}")
@@ -1182,9 +1184,9 @@ def test_opencode_cwd_shell_emulation_windows_posix_and_notes():
         ["D:\\Bob's Repo\\srv.py", "--flag"],
         "D:\\Bob's Repo",
     )
-    assert win_cmd[:5] == ["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
-    assert "Set-Location -LiteralPath 'D:\\Bob''s Repo'" in win_cmd[5]
-    assert "& 'python' 'D:\\Bob''s Repo\\srv.py' '--flag'" in win_cmd[5]
+    assert win_cmd[:7] == ["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"]
+    assert "Set-Location -LiteralPath 'D:\\Bob''s Repo'" in win_cmd[7]
+    assert "& 'python' 'D:\\Bob''s Repo\\srv.py' '--flag'" in win_cmd[7]
 
     # 3. POSIX path -> sh -c wrapper with positional args
     posix_cmd = build_opencode_local_command("python3", ["-m", "my_mcp"], "/opt/my app")
