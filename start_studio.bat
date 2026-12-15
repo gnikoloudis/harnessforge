@@ -1,11 +1,11 @@
 @echo off
-title HarnessForge - Agent Architecture Design & Evaluation Studio
+title HarnessForge - Agent Architecture Design and Evaluation Studio
 echo ============================================================================
-echo   HarnessForge - Multi-Harness Agent Architecture Design & Evaluation Tool
+echo   HarnessForge - Multi-Harness Agent Architecture Design and Evaluation Tool
 echo ============================================================================
 echo.
 echo [1/2] Starting FastAPI Backend Server on http://127.0.0.1:8765 ...
-start "HarnessForge Backend API" cmd /k "cd /d "%~dp0backend" && .\.venv\Scripts\harnessforge.exe serve --reload"
+start "HarnessForge Backend API" cmd /k "backend\.venv\Scripts\harnessforge.exe serve --reload"
 
 timeout /t 2 /nobreak >nul
 

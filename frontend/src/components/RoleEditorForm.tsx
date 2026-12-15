@@ -13,6 +13,7 @@ import {
   deleteRoleInBlueprint,
   renameRoleIdInBlueprint,
 } from "../utils/roles";
+import { ShellCommandsPolicyEditor } from "./ShellCommandsPolicyEditor";
 
 interface Props {
   role: RoleSpec;
@@ -269,59 +270,81 @@ export const RoleEditorForm: React.FC<Props> = ({
             <span>Default Permissions</span>
           </label>
           {hasPermsDefault && role.default_permissions && (
-            <div className="flex items-center flex-wrap gap-3 pl-4 text-[10px] text-slate-300">
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={role.default_permissions.allow_write}
-                  onChange={(e) =>
+            <>
+              <div className="flex items-center flex-wrap gap-3 pl-4 text-[10px] text-slate-300">
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={role.default_permissions.allow_write}
+                    onChange={(e) =>
+                      updateRole((r) => ({
+                        ...r,
+                        default_permissions: {
+                          ...(r.default_permissions || createDefaultPermissions()),
+                          allow_write: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="accent-teal-500"
+                  />
+                  <span>Allow Write</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={role.default_permissions.allow_shell}
+                    onChange={(e) =>
+                      updateRole((r) => ({
+                        ...r,
+                        default_permissions: {
+                          ...(r.default_permissions || createDefaultPermissions()),
+                          allow_shell: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="accent-teal-500"
+                  />
+                  <span>Allow Shell</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={role.default_permissions.allow_network}
+                    onChange={(e) =>
+                      updateRole((r) => ({
+                        ...r,
+                        default_permissions: {
+                          ...(r.default_permissions || createDefaultPermissions()),
+                          allow_network: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="accent-teal-500"
+                  />
+                  <span>Allow Network</span>
+                </label>
+              </div>
+              <div className="pl-4 pt-1">
+                <ShellCommandsPolicyEditor
+                  key={`role-shell-policy-${role.id}`}
+                  allowedCommands={role.default_permissions.allowed_commands || []}
+                  blockedCommands={role.default_permissions.blocked_commands || []}
+                  allowShell={role.default_permissions.allow_shell}
+                  accent="teal"
+                  compact
+                  onChange={({ allowed_commands, blocked_commands }) =>
                     updateRole((r) => ({
                       ...r,
                       default_permissions: {
                         ...(r.default_permissions || createDefaultPermissions()),
-                        allow_write: e.target.checked,
+                        allowed_commands,
+                        blocked_commands,
                       },
                     }))
                   }
-                  className="accent-teal-500"
                 />
-                <span>Allow Write</span>
-              </label>
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={role.default_permissions.allow_shell}
-                  onChange={(e) =>
-                    updateRole((r) => ({
-                      ...r,
-                      default_permissions: {
-                        ...(r.default_permissions || createDefaultPermissions()),
-                        allow_shell: e.target.checked,
-                      },
-                    }))
-                  }
-                  className="accent-teal-500"
-                />
-                <span>Allow Shell</span>
-              </label>
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={role.default_permissions.allow_network}
-                  onChange={(e) =>
-                    updateRole((r) => ({
-                      ...r,
-                      default_permissions: {
-                        ...(r.default_permissions || createDefaultPermissions()),
-                        allow_network: e.target.checked,
-                      },
-                    }))
-                  }
-                  className="accent-teal-500"
-                />
-                <span>Allow Network</span>
-              </label>
-            </div>
+              </div>
+            </>
           )}
         </div>
       </div>

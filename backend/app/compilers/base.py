@@ -580,6 +580,35 @@ def resolve_effective_skill_slug(sk: SkillSpec) -> str:
     return current_slug
 
 
+_GENERIC_SKILL_DESCRIPTION_EXACT = {"reusable domain skill, workflow, or document template for subagents"}
+_GENERIC_SKILL_DESCRIPTION_PREFIXES = ("use when <",)
+_GENERIC_SKILL_CONDITION_RE = re.compile(r"^(?:always|step\s+\d+\s+handoff)$", re.IGNORECASE)
+
+
+def is_generic_skill_description(description: Optional[str]) -> bool:
+    """Return True when a skill description is empty or still uses generic placeholder boilerplate."""
+    norm = normalize_single_line(description or "").strip().lower()
+    if not norm:
+        return True
+    if norm in _GENERIC_SKILL_DESCRIPTION_EXACT:
+        return True
+    return any(norm.startswith(prefix) for prefix in _GENERIC_SKILL_DESCRIPTION_PREFIXES)
+
+
+def is_custom_skill_edge_condition(condition: Optional[str], skill_slug: str) -> bool:
+    """Return True when a skill-binding edge carries a meaningful non-default trigger condition."""
+    cleaned = normalize_single_line(condition or "").strip()
+    if not cleaned:
+        return False
+    if _GENERIC_SKILL_CONDITION_RE.match(cleaned):
+        return False
+    slug_clean = (skill_slug or "").strip().lstrip("/").lower()
+    low = cleaned.lower()
+    if low in {f"applies /{slug_clean}", f"applies {slug_clean}"}:
+        return False
+    return True
+
+
 def find_missing_skill_references(bundle_files: List[CompiledFile], body: str) -> List[str]:
     """Scan backtick and Markdown link `references|scripts|assets|resources/...` paths in skill instructions and return any missing from `bundle_files`."""
     referenced: List[str] = []
@@ -1574,6 +1603,7 @@ def render_agent_runtime_constraints_markdown(
     blueprint: Optional[AgentArchitecture] = None,
     assigned_commands: Optional[List[Any]] = None,
     harness: str = "claude_code",
+    skill_conditions: Optional[Dict[str, str]] = None,
 ) -> str:
     """Render complete canvas-configured runtime constraints (tools, permissions, commands, skills, MCP, memory) for an agent."""
     effective_role = role_description if role_description is not None else agent_spec.role
@@ -1618,10 +1648,16 @@ def render_agent_runtime_constraints_markdown(
     if assigned_skills:
         lines.append("")
         lines.append("## Assigned Skills")
-        lines.append("Apply the following skills when executing your tasks:")
+        lines.append("Consult and apply an assigned skill ONLY when the task matches its trigger condition or description:")
         for sk in sorted(assigned_skills, key=lambda s: resolve_effective_skill_slug(s)):
             slug = resolve_effective_skill_slug(sk)
-            lines.append(f"- **`/{slug}`** (`{sk.name}`): {sk.description}")
+            raw_cond = (skill_conditions or {}).get(sk.id) or (skill_conditions or {}).get(slug) or ""
+            if is_custom_skill_edge_condition(raw_cond, slug):
+                lines.append(
+                    f"- **`/{slug}`** (`{sk.name}`): {sk.description} | *Trigger*: {normalize_single_line(raw_cond)}"
+                )
+            else:
+                lines.append(f"- **`/{slug}`** (`{sk.name}`): {sk.description}")
 
     eff_commands = list(assigned_commands) if assigned_commands is not None else []
     if assigned_commands is None and blueprint is not None:
@@ -1817,6 +1853,14 @@ def render_subagent_system_prompt_body(
         [sk for sk in effective_skills if sk.id in bound_skill_ids],
         key=lambda sk: sk.id.lower(),
     )
+    skill_by_id = {sk.id: sk for sk in effective_skills}
+    sa_skill_conditions: Dict[str, str] = {}
+    for e in effective_skill_edges:
+        if e.source == sa.id and (e.condition or "").strip():
+            sa_skill_conditions[e.target] = e.condition
+            sk_obj = skill_by_id.get(e.target)
+            if sk_obj is not None:
+                sa_skill_conditions[resolve_effective_skill_slug(sk_obj)] = e.condition
 
     sections: List[str] = []
     sys_prompt = (sa.system_prompt or "").strip()
@@ -1836,6 +1880,7 @@ def render_subagent_system_prompt_body(
         compiled_registry=registry,
         blueprint=blueprint,
         harness=harness,
+        skill_conditions=sa_skill_conditions,
     ).strip()
     if constraints_md:
         sections.append(constraints_md)
@@ -2069,6 +2114,7 @@ class HarnessAdapter(ABC):
                 lines.append(
                     f"> Note: Skills below are also mirrored as `/<slug>` slash commands under `{cmd_mirror_dir}`."
                 )
+            lines.append("Consult and apply a skill ONLY when the task matches its description or trigger condition:")
             for sk in effective_skills:
                 slug = resolve_effective_skill_slug(sk)
                 cmd = f" (`/{slug}`)"
@@ -2082,6 +2128,14 @@ class HarnessAdapter(ABC):
                     else " | **Assigned to**: *Available to all agents*"
                 )
                 lines.append(f"- **`{slug}`**{cmd}: {sk.description}{assigned_str}")
+                for edge in sorted(
+                    [e for e in skill_edges if e.target == sk.id],
+                    key=lambda e: e.source.lower(),
+                ):
+                    if is_custom_skill_edge_condition(edge.condition, slug):
+                        lines.append(
+                            f"  - *Trigger (`{edge.source}`)*: {normalize_single_line(edge.condition)}"
+                        )
             lines.append("")
 
         effective_commands = resolve_effective_commands(bp, include_disabled=False)

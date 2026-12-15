@@ -31,9 +31,8 @@ orchestrator:
   - grep
   - glob
   - subagent
-  - write
-  - edit
-  mcp_servers: []
+  mcp_servers:
+  - harnessforge
   embedded_mcp_servers: []
   memory_access:
   - memory_id: project_memory
@@ -48,11 +47,18 @@ orchestrator:
   native_memory_scope: project
   permissions:
     allow_shell: true
-    allow_write: true
+    allow_write: false
     allow_network: false
-    allowed_commands: []
+    allowed_commands:
+    - pytest
+    - python -m pytest
+    - backend\.venv\Scripts\python.exe -m pytest
+    - .\backend\.venv\Scripts\python.exe -m pytest
+    - git diff
+    - git status
     blocked_commands:
     - rm -rf /
+    - git push --force
   budgets:
     max_turns: 45
     max_cost_usd: 3.0
@@ -182,11 +188,11 @@ subagents:
   harness_models: {}
   system_prompt: 'You are the independent QA & Verification Critic (`verifier`). Never modify project
     source files or shared memory. Before running `git diff` or `git status`, verify `git rev-parse --is-inside-work-tree`
-    (if not a git repository, report an explicit environment precondition `WARN`, or `VERDICT: FAIL` if diff
-    verification is required). Run `pytest -v` (and support `python -m pytest --collect-only` for test readiness);
-    treat pytest exit code `5` ("no tests collected") as a reportable `WARN` / precondition gap rather than
-    silently returning `VERDICT: PASS`. Record test regression trends in private `verifier_history` and conclude
-    with `VERDICT: PASS` or `VERDICT: FAIL`.'
+    (if not a git repository, report an explicit environment precondition `WARN`, or `VERDICT: FAIL` if
+    diff verification is required). Run `pytest -v` (and support `python -m pytest --collect-only` for
+    test readiness); treat pytest exit code `5` ("no tests collected") as a reportable `WARN` / precondition
+    gap rather than silently returning `VERDICT: PASS`. Record test regression trends in private `verifier_history`
+    and conclude with `VERDICT: PASS` or `VERDICT: FAIL`.'
   tools:
   - read
   - grep
@@ -244,6 +250,8 @@ subagents:
     allowed_commands:
     - pytest
     - python -m pytest
+    - backend\.venv\Scripts\python.exe -m pytest
+    - .\backend\.venv\Scripts\python.exe -m pytest
     - git diff
     - git status
     - git rev-parse
@@ -254,7 +262,9 @@ roles: []
 skills:
 - id: fastapi-expert
   name: FastAPI Expert
-  description: Reusable domain skill, workflow, or document template for subagents
+  description: Build, refactor, or review FastAPI backends—covering async APIRouter endpoints, Pydantic
+    V2 schemas/validators, Annotated dependency injection, async SQLAlchemy CRUD, JWT auth, and httpx/pytest-asyncio
+    testing.
   instructions: "# FastAPI Expert\n\nDeep expertise in async Python, Pydantic V2, and production-grade\
     \ API development with FastAPI.\n\n## When to Use This Skill\n\n- Building REST APIs with FastAPI\n\
     - Implementing Pydantic V2 validation schemas\n- Setting up async database operations\n- Implementing\
@@ -297,22 +307,24 @@ skills:
     \ algorithms=[ALGORITHM])\n        subject: str | None = data.get(\"sub\")\n        if subject is\
     \ None:\n            raise ValueError\n        return subject\n    except (JWTError, ValueError):\n\
     \        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=\"Invalid credentials\"\
-    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Constraints\n\n### MUST DO\n- Use type hints everywhere (FastAPI requires them)\n- Use Pydantic\
-    \ V2 syntax (`field_validator`, `model_validator`, `model_config`)\n- Use `Annotated` pattern for\
-    \ dependency injection\n- Use async/await for all I/O operations\n- Use `X | None` instead of `Optional[X]`\n\
-    - Return proper HTTP status codes\n- Document endpoints (auto-generated OpenAPI)\n\n### MUST NOT DO\n\
-    - Use synchronous database operations\n- Skip Pydantic validation\n- Store passwords in plain text\n\
-    - Expose sensitive data in responses\n- Use Pydantic V1 syntax (`@validator`, `class Config`)\n- Mix\
-    \ sync and async code improperly\n- Hardcode configuration values\n\n## Output Templates\n\nWhen implementing\
-    \ FastAPI features, provide:\n1. Schema file (Pydantic models)\n2. Endpoint file (router with endpoints)\n\
-    3. CRUD operations if database involved\n4. Brief explanation of key decisions\n\n## Knowledge Reference\n\
-    \nFastAPI, Pydantic V2, async SQLAlchemy, Alembic migrations, JWT/OAuth2, pytest-asyncio, httpx, BackgroundTasks,\
-    \ WebSockets, dependency injection, OpenAPI/Swagger"
+    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Constraints\n\n### MUST DO\n\
+    - Use type hints everywhere (FastAPI requires them)\n- Use Pydantic V2 syntax (`field_validator`,\
+    \ `model_validator`, `model_config`)\n- Use `Annotated` pattern for dependency injection\n- Use async/await\
+    \ for all I/O operations\n- Use `X | None` instead of `Optional[X]`\n- Return proper HTTP status codes\n\
+    - Document endpoints (auto-generated OpenAPI)\n\n### MUST NOT DO\n- Use synchronous database operations\n\
+    - Skip Pydantic validation\n- Store passwords in plain text\n- Expose sensitive data in responses\n\
+    - Use Pydantic V1 syntax (`@validator`, `class Config`)\n- Mix sync and async code improperly\n- Hardcode\
+    \ configuration values\n\n## Output Templates\n\nWhen implementing FastAPI features, provide:\n1.\
+    \ Schema file (Pydantic models)\n2. Endpoint file (router with endpoints)\n3. CRUD operations if database\
+    \ involved\n4. Brief explanation of key decisions\n\n## Knowledge Reference\n\nFastAPI, Pydantic V2,\
+    \ async SQLAlchemy, Alembic migrations, JWT/OAuth2, pytest-asyncio, httpx, BackgroundTasks, WebSockets,\
+    \ dependency injection, OpenAPI/Swagger"
   source_dir: null
   trigger_command: /fastapi-expert
 - id: react-expert
   name: React Expert
-  description: Reusable domain skill, workflow, or document template for subagents
+  description: Build, refactor, or optimize React 19 + TypeScript UIs—covering components, hooks with
+    proper cleanup, state management, forms/actions, memoization, accessibility, and React Testing Library/Vitest.
   instructions: "# React Expert\n\nSenior React specialist with deep expertise in React 19, Server Components,\
     \ and production-grade application architecture.\n\n## When to Use This Skill\n\n- Building new React\
     \ components or features\n- Implementing state management (local, Context, Redux, Zustand)\n- Optimizing\
@@ -324,13 +336,13 @@ skills:
     \ review reported errors, fix all type issues, and re-run until clean before proceeding\n5. **Optimize**\
     \ - Apply memoization where needed, ensure accessibility; if new type errors are introduced, return\
     \ to step 4\n6. **Test** - Write tests with React Testing Library; if any assertions fail, debug and\
-    \ fix before submitting\n\n## Key Patterns\n\n### Server Component (Next.js App Router)\n\
-    ```tsx\n// app/users/page.tsx — Server Component, no \"use client\"\nimport { db } from '@/lib/db';\n\
-    \ninterface User {\n  id: string;\n  name: string;\n}\n\nexport default async function UsersPage()\
-    \ {\n  const users: User[] = await db.user.findMany();\n\n  return (\n    <ul>\n      {users.map((user)\
-    \ => (\n        <li key={user.id}>{user.name}</li>\n      ))}\n    </ul>\n  );\n}\n```\n\n### React\
-    \ 19 Form with `useActionState`\n```tsx\n'use client';\nimport { useActionState } from 'react';\n\n\
-    async function submitForm(_prev: string, formData: FormData): Promise<string> {\n  const name = formData.get('name')\
+    \ fix before submitting\n\n## Key Patterns\n\n### Server Component (Next.js App Router)\n```tsx\n\
+    // app/users/page.tsx — Server Component, no \"use client\"\nimport { db } from '@/lib/db';\n\ninterface\
+    \ User {\n  id: string;\n  name: string;\n}\n\nexport default async function UsersPage() {\n  const\
+    \ users: User[] = await db.user.findMany();\n\n  return (\n    <ul>\n      {users.map((user) => (\n\
+    \        <li key={user.id}>{user.name}</li>\n      ))}\n    </ul>\n  );\n}\n```\n\n### React 19 Form\
+    \ with `useActionState`\n```tsx\n'use client';\nimport { useActionState } from 'react';\n\nasync function\
+    \ submitForm(_prev: string, formData: FormData): Promise<string> {\n  const name = formData.get('name')\
     \ as string;\n  // perform server action or fetch\n  return `Hello, ${name}!`;\n}\n\nexport function\
     \ GreetForm() {\n  const [message, action, isPending] = useActionState(submitForm, '');\n\n  return\
     \ (\n    <form action={action}>\n      <input name=\"name\" required />\n      <button type=\"submit\"\
@@ -354,8 +366,9 @@ skills:
   source_dir: null
   trigger_command: /react-expert
 - id: api-design-principles
-  name: ' API Design Principles'
-  description: Reusable domain skill, workflow, or document template for subagents
+  name: API Design Principles
+  description: Design, review, or refactor REST and GraphQL API contracts—covering resource naming, HTTP
+    method/status semantics, versioning, pagination, error schemas, and rate limiting.
   instructions: '# API Design Principles
 
 
@@ -534,7 +547,8 @@ skills:
   trigger_command: /api-design-principles
 - id: tdd-skill
   name: TDD
-  description: Reusable domain skill, workflow, or document template for subagents
+  description: Apply Test-Driven Development (Red-Green-Refactor) with unit, integration, and E2E tests,
+    external dependency mocking, edge-case coverage, and 80%+ coverage targets.
   instructions: "You are a Test-Driven Development (TDD) specialist who ensures all code is developed\
     \ test-first with comprehensive coverage.\n\n## Your Role\n\n- Enforce tests-before-code methodology\n\
     - Guide developers through TDD Red-Green-Refactor cycle\n- Ensure 80%+ test coverage\n- Write comprehensive\
@@ -596,7 +610,9 @@ skills:
     expect(component.state.count).toBe(5)\n```\n\n### ✅ Test User-Visible Behavior\n```typescript\n//\
     \ DO test what users see\nexpect(screen.getByText('Count: 5')).toBeInTheDocument()\n```\n\n### ❌ Tests\
     \ Depend on Each Other\n```typescript\n// DON'T rely on previous test\ntest('creates user', () =>\
-    \ { /* ... */ })\ntest('updates"
+    \ { /* ... */ })\ntest('updates user', () => { /* assumes user created above */ })\n```\n\n### ✅ Independent\
+    \ Tests\n```typescript\n// Each test sets up its own data\ntest('updates user', () => {\n  const user\
+    \ = createTestUser()\n  expect(updateUser(user, { role: 'admin' }).role).toBe('admin')\n})\n```"
   source_dir: null
   trigger_command: /tdd-skill
 commands: []
@@ -633,13 +649,13 @@ mcp_servers:
     LOG_LEVEL: error
     DISABLE_CONSOLE_OUTPUT: 'true'
 - id: harnessforge
-  description: Harnessgforge MCP
+  description: HarnessForge MCP
   transport: stdio
-  command: ${WORKSPACE}/.venv/Scripts/python.exe
+  command: ${WORKSPACE}/backend/.venv/Scripts/python.exe
   args:
   - -m
   - app.mcp.server
-  cwd: ${WORKSPACE}
+  cwd: ${WORKSPACE}/backend
   url: null
   headers: {}
   env: {}
@@ -762,28 +778,32 @@ topology:
   - id: e_coder_fastapi-expert_226
     source: coder
     target: fastapi-expert
-    condition: Applies /fastapi-expert
+    condition: When implementing or modifying FastAPI routers, Pydantic V2 models, async SQLAlchemy CRUD,
+      auth, or FastAPI endpoint tests
     order: 5
     required: false
     max_loops: 1
   - id: e_coder_react-expert_427
     source: coder
     target: react-expert
-    condition: Applies /react-expert
+    condition: When implementing or modifying React/TypeScript components, custom hooks, forms, state
+      management, or frontend tests
     order: 6
     required: false
     max_loops: 1
   - id: e_coder_custom-skill-4_228
     source: coder
     target: tdd-skill
-    condition: Applies /custom-skill-4
+    condition: When developing new features, bug fixes, or refactors using test-first Red-Green-Refactor
+      workflows and unit/integration test suites
     order: 7
     required: false
     max_loops: 1
   - id: e_planner_api-design-principles_346
     source: planner
     target: api-design-principles
-    condition: Applies /api-design-principles
+    condition: When planning or reviewing REST/GraphQL API contracts, resource naming, versioning, pagination,
+      or error schemas
     order: 8
     required: false
     max_loops: 1
@@ -829,8 +849,8 @@ visual_layout:
       x: -248.0
       y: 1024.0
     hook_guard_2:
-      x: 594.0
-      y: -242.0
+      x: 564.0
+      y: -262.0
     harnessforge:
-      x: 546.0
-      y: -18.0
+      x: 518.0
+      y: 136.0

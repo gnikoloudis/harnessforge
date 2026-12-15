@@ -77,11 +77,13 @@ export const ImportDirectoryModal: React.FC<Props> = ({
   const [openSections, setOpenSections] = useState<{
     warnings: boolean;
     secrets: boolean;
+    shellPolicies: boolean;
     files: boolean;
     yaml: boolean;
   }>({
     warnings: true,
     secrets: false,
+    shellPolicies: false,
     files: false,
     yaml: false,
   });
@@ -108,6 +110,7 @@ export const ImportDirectoryModal: React.FC<Props> = ({
     setOpenSections({
       warnings: res.diagnostics.warnings.length > 0,
       secrets: res.diagnostics.redacted_secrets.length > 0,
+      shellPolicies: false,
       files: false,
       yaml: false,
     });
@@ -162,6 +165,16 @@ export const ImportDirectoryModal: React.FC<Props> = ({
     return (
       (bp.orchestrator.embedded_mcp_servers?.length || 0) +
       bp.subagents.reduce((acc, sa) => acc + (sa.embedded_mcp_servers?.length || 0), 0)
+    );
+  }, [preview]);
+
+  const shellPolicyAgents = useMemo(() => {
+    if (!preview) return [];
+    const bp = preview.blueprint;
+    return [bp.orchestrator, ...bp.subagents].filter(
+      (ag) =>
+        (ag.permissions?.allowed_commands?.length || 0) > 0 ||
+        (ag.permissions?.blocked_commands?.length || 0) > 0
     );
   }, [preview]);
 
@@ -468,6 +481,19 @@ export const ImportDirectoryModal: React.FC<Props> = ({
                   <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-semibold">
                     Edges ({preview.blueprint.topology.edges.length})
                   </span>
+                  {shellPolicyAgents.length > 0 && (
+                    <span
+                      title={shellPolicyAgents
+                        .map(
+                          (ag) =>
+                            `${ag.id}: ${ag.permissions?.allowed_commands?.length || 0} allow, ${ag.permissions?.blocked_commands?.length || 0} block`
+                        )
+                        .join("\n")}
+                      className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-200 text-[10px] font-semibold"
+                    >
+                      Shell Rules ({shellPolicyAgents.length})
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -570,6 +596,78 @@ export const ImportDirectoryModal: React.FC<Props> = ({
                             [{sec.mcp_id}.{sec.field}] {sec.key} → {sec.replacement}
                           </div>
                         ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {shellPolicyAgents.length > 0 && (
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenSections((s) => ({ ...s, shellPolicies: !s.shellPolicies }))
+                      }
+                      className="w-full px-3 py-2 flex items-center justify-between text-left text-[11px] font-semibold text-slate-200 hover:bg-slate-900 cursor-pointer"
+                    >
+                      <span>Shell Command Policies ({shellPolicyAgents.length})</span>
+                      {openSections.shellPolicies ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    {openSections.shellPolicies && (
+                      <div className="px-3 pb-2.5 space-y-2 border-t border-slate-800/80 pt-2">
+                        {shellPolicyAgents.map((ag) => {
+                          const allowed = ag.permissions?.allowed_commands || [];
+                          const blocked = ag.permissions?.blocked_commands || [];
+                          return (
+                            <div
+                              key={ag.id}
+                              className="rounded-md bg-slate-900/70 border border-slate-800/80 px-2.5 py-2 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono font-semibold text-slate-200">
+                                  {ag.id}
+                                </span>
+                                <span className="text-[10px] text-slate-400">
+                                  allow_shell={ag.permissions?.allow_shell ? "true" : "false"}
+                                </span>
+                              </div>
+                              {allowed.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="text-[10px] font-semibold text-emerald-300/90 mr-1">
+                                    Allowed:
+                                  </span>
+                                  {allowed.map((cmd, idx) => (
+                                    <code
+                                      key={`${ag.id}-allow-${idx}`}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-200 font-mono text-[10px]"
+                                    >
+                                      {cmd}
+                                    </code>
+                                  ))}
+                                </div>
+                              )}
+                              {blocked.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="text-[10px] font-semibold text-rose-300/90 mr-1">
+                                    Blocked:
+                                  </span>
+                                  {blocked.map((cmd, idx) => (
+                                    <code
+                                      key={`${ag.id}-block-${idx}`}
+                                      className="px-1.5 py-0.5 rounded bg-rose-950/80 border border-rose-700/60 text-rose-200 font-mono text-[10px]"
+                                    >
+                                      {cmd}
+                                    </code>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

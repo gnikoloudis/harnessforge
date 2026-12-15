@@ -128,6 +128,8 @@ interface CustomNodeData extends Record<string, unknown> {
   allowWrite?: boolean;
   allowShell?: boolean;
   allowNetwork?: boolean;
+  allowedCommands?: string[];
+  blockedCommands?: string[];
   toolsCount?: number;
   connectedAgentsCount?: number;
   assignedCommands?: string[];
@@ -225,6 +227,8 @@ function areNodeDataEqual(a: CustomNodeData, b: CustomNodeData): boolean {
     Boolean(a.isSelected) === Boolean(b.isSelected) &&
     a.onSelectAgentMcp === b.onSelectAgentMcp &&
     areStringArraysEqual(a.assignedCommands, b.assignedCommands) &&
+    areStringArraysEqual(a.allowedCommands, b.allowedCommands) &&
+    areStringArraysEqual(a.blockedCommands, b.blockedCommands) &&
     areMcpBindingsEqual(a.mcpBindings, b.mcpBindings)
   );
 }
@@ -269,6 +273,8 @@ function ArchitectureNodeCard({ data }: { data: CustomNodeData }) {
   const mcpBindings = data.mcpBindings || [];
   const hasMcps = mcpBindings.length > 0;
   const privateMemCount = data.privateMemoryCount ?? 0;
+  const allowedCommands = data.allowedCommands || [];
+  const blockedCommands = data.blockedCommands || [];
 
   return (
     <div
@@ -470,6 +476,22 @@ function ArchitectureNodeCard({ data }: { data: CustomNodeData }) {
               <Terminal className="w-2.5 h-2.5" />
               {data.allowShell ? "Shell: ON" : "No Shell"}
             </span>
+            {allowedCommands.length > 0 && (
+              <span
+                title={`Allowed shell commands:\n${allowedCommands.join("\n")}`}
+                className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-700/50 font-mono"
+              >
+                {allowedCommands.length} allow
+              </span>
+            )}
+            {blockedCommands.length > 0 && (
+              <span
+                title={`Blocked shell commands:\n${blockedCommands.join("\n")}`}
+                className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-300 border border-rose-700/50 font-mono"
+              >
+                {blockedCommands.length} block
+              </span>
+            )}
             {data.allowNetwork && (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-950/80 text-sky-300 border border-sky-700/50">
                 <Globe className="w-2.5 h-2.5" />
@@ -810,6 +832,8 @@ export const ArchitectureCanvas: React.FC<Props> = ({
         allowWrite: blueprint.orchestrator.permissions.allow_write,
         allowShell: blueprint.orchestrator.permissions.allow_shell,
         allowNetwork: blueprint.orchestrator.permissions.allow_network,
+        allowedCommands: blueprint.orchestrator.permissions.allowed_commands || [],
+        blockedCommands: blueprint.orchestrator.permissions.blocked_commands || [],
         toolsCount: (blueprint.orchestrator.tools || []).length,
         assignedCommands: getAgentAssignedCommands(
           blueprint,
@@ -853,6 +877,8 @@ export const ArchitectureCanvas: React.FC<Props> = ({
           allowWrite: sa.permissions.allow_write,
           allowShell: sa.permissions.allow_shell,
           allowNetwork: sa.permissions.allow_network,
+          allowedCommands: sa.permissions.allowed_commands || [],
+          blockedCommands: sa.permissions.blocked_commands || [],
           toolsCount: (sa.tools || []).length,
           assignedCommands: getAgentAssignedCommands(
             blueprint,
@@ -1071,11 +1097,23 @@ export const ArchitectureCanvas: React.FC<Props> = ({
         const isReversed = skillIds.has(e.source) && agentIds.has(e.target);
         const agentId = isReversed ? e.target : e.source;
         const skillId = isReversed ? e.source : e.target;
+        const cond = (e.condition || "").trim();
+        const condLower = cond.toLowerCase();
+        const isDefaultCond =
+          !cond ||
+          condLower === "always" ||
+          condLower === `applies /${skillId.toLowerCase()}` ||
+          condLower === `applies ${skillId.toLowerCase()}`;
+        const label = isDefaultCond
+          ? `Uses Skill: /${skillId}`
+          : cond.length > 40
+            ? `${cond.slice(0, 38)}…`
+            : cond;
         return {
           id: e.id,
           source: agentCanvasKey(agentId),
           target: makeCanvasNodeKey("skill", skillId),
-          label: `Uses Skill: /${skillId}`,
+          label,
           animated: false,
           style: {
             stroke: "#10b981",

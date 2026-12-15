@@ -628,6 +628,7 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
         "topology": {},
         "edges": [],
         "skill_edges": [],
+        "skill_edge_conditions": {},
         "skills_meta": {},
         "commands": [],
         "has_sec5b": False,
@@ -871,11 +872,25 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
         sk_line_re = re.compile(
             r"^-\s+\*\*`([^`]+)`\*\*(?:\s*\(`([^`]+)`\))?:\s*(.*?)(?:\s*\|\s*\*\*Assigned to\*\*:\s*(.*))?$"
         )
+        trigger_re = re.compile(r"^-\s+\*Trigger\s*\(`([^`]+)`\)\*:\s*(.+)$")
+        current_slug: Optional[str] = None
         for line in sec5.splitlines():
-            m_sk = sk_line_re.match(line.strip())
+            stripped = line.strip()
+            if current_slug:
+                m_tr = trigger_re.match(stripped)
+                if m_tr:
+                    ag_id = m_tr.group(1).strip()
+                    cond = m_tr.group(2).strip()
+                    if ag_id and cond:
+                        result["skill_edge_conditions"][(ag_id, current_slug)] = cond
+                        if (ag_id, current_slug) not in result["skill_edges"]:
+                            result["skill_edges"].append((ag_id, current_slug))
+                    continue
+            m_sk = sk_line_re.match(stripped)
             if not m_sk:
                 continue
             slug = m_sk.group(1).strip()
+            current_slug = slug
             desc = (m_sk.group(3) or "").strip()
             assigned_raw = (m_sk.group(4) or "").strip()
             result["skills_meta"][slug] = {"description": desc}
@@ -1216,6 +1231,7 @@ def _extract_subagent_body_sections(raw_body: str, fallback_id: str) -> Dict[str
         "blocked_commands": None,
         "assigned_skills": [],
         "skill_details": {},
+        "skill_edge_conditions": {},
         "assigned_commands": [],
         "shared_mcps": [],
         "embedded_mcps": [],
@@ -1281,8 +1297,10 @@ def _extract_subagent_body_sections(raw_body: str, fallback_id: str) -> Dict[str
         if m_tools:
             raw_t = m_tools.group(1).strip()
             out["tools"] = [] if raw_t == "None" else re.findall(r"`([^`]+)`", raw_t)
+        # Optional parenthetical tolerates scoped-memory write notices emitted by
+        # render_agent_runtime_constraints_markdown() after allow_write=(True|False).
         m_perms = re.search(
-            r"-\s+\*\*Permissions\*\*:\s*`allow_write=(True|False)`,\s*`allow_shell=(True|False)`,\s*`allow_network=(True|False)`",
+            r"-\s+\*\*Permissions\*\*:\s*`allow_write=(True|False)`(?:\s*\([^)]*\))?,\s*`allow_shell=(True|False)`,\s*`allow_network=(True|False)`",
             rt_sec,
         )
         if m_perms:
@@ -1306,11 +1324,19 @@ def _extract_subagent_body_sections(raw_body: str, fallback_id: str) -> Dict[str
             )
             if m_sk:
                 slug = m_sk.group(1).strip()
+                raw_rest = m_sk.group(3).strip()
+                parts = re.split(r"\s*\|\s*\*Trigger\*:\s*", raw_rest, maxsplit=1)
+                desc = parts[0].strip()
                 out["assigned_skills"].append(slug)
-                out["skill_details"][slug] = {
+                detail: Dict[str, str] = {
                     "name": m_sk.group(2).strip(),
-                    "description": m_sk.group(3).strip(),
+                    "description": desc,
                 }
+                if len(parts) > 1 and parts[1].strip():
+                    cond = parts[1].strip()
+                    detail["condition"] = cond
+                    out["skill_edge_conditions"][slug] = cond
+                out["skill_details"][slug] = detail
 
     # Parse ## Assigned Commands
     cmd_sec = sec_map.get("Assigned Commands", "")
@@ -2501,6 +2527,7 @@ def _parse_claude_code_directory(
     subagents: List[SubagentSpec] = []
     roles_by_id: Dict[str, RoleSpec] = {}
     skill_edges: List[tuple[str, str]] = list(contract.get("skill_edges", []))
+    skill_edge_conditions: Dict[tuple[str, str], str] = dict(contract.get("skill_edge_conditions") or {})
     for sk_id in orch_c.get("skill_ids", []):
         skill_edges.append((orch_id, sk_id))
 
@@ -2610,6 +2637,9 @@ def _parse_claude_code_directory(
 
             for sk_slug in [*body_info["assigned_skills"], *roster_info.get("skill_ids", [])]:
                 skill_edges.append((sa_id, sk_slug))
+            for sk_slug, cond in (body_info.get("skill_edge_conditions") or {}).items():
+                if cond:
+                    skill_edge_conditions[(sa_id, sk_slug)] = cond
 
             sa_prompt = body_info["system_prompt"] or f"Execute tasks assigned to {sa_name}."
             raw_fm_mem = str(meta.get("memory") or "").strip().lower()
@@ -2802,6 +2832,7 @@ def _parse_claude_code_directory(
         "mcp_specs": mcp_specs,
         "contract": contract,
         "skill_edges": skill_edges,
+        "skill_edge_conditions": skill_edge_conditions,
         "agent_shared_hints": agent_shared_hints,
         "agent_embedded_hints": agent_embedded_hints,
         "memory_stores": heuristic_mem_stores,
@@ -2845,6 +2876,8 @@ def _parse_antigravity_directory(
                 # Merge recovered define_subagent blocks if GEMINI.md lacked them
                 rules_contract = _parse_routing_contract_markdown(plugin_rules_raw, "antigravity")
                 contract["agy_define_subagents"] = rules_contract.get("agy_define_subagents", {})
+                for k_ec, v_ec in (rules_contract.get("skill_edge_conditions") or {}).items():
+                    contract.setdefault("skill_edge_conditions", {}).setdefault(k_ec, v_ec)
 
     # Also check loose .agents/rules/ or .agent/rules/ if no contract yet
     loose_rules_texts: List[str] = []
@@ -2923,6 +2956,7 @@ def _parse_antigravity_directory(
     subagents: List[SubagentSpec] = []
     roles_by_id: Dict[str, RoleSpec] = {}
     skill_edges: List[tuple[str, str]] = list(contract.get("skill_edges", []))
+    skill_edge_conditions: Dict[tuple[str, str], str] = dict(contract.get("skill_edge_conditions") or {})
     for sk_id in orch_c.get("skill_ids", []):
         skill_edges.append((orch_id, sk_id))
 
@@ -3060,6 +3094,9 @@ def _parse_antigravity_directory(
 
             for sk_slug in [*body_info["assigned_skills"], *roster_info.get("skill_ids", [])]:
                 skill_edges.append((sa_id, sk_slug))
+            for sk_slug, cond in (body_info.get("skill_edge_conditions") or {}).items():
+                if cond:
+                    skill_edge_conditions[(sa_id, sk_slug)] = cond
 
             sa_prompt = body_info["system_prompt"] or f"Execute tasks assigned to {sa_name}."
             raw_fm_mem = str(meta.get("memory") or "").strip().lower()
@@ -3099,6 +3136,9 @@ def _parse_antigravity_directory(
         if body_info:
             for c_slug in body_info.get("assigned_commands") or []:
                 agent_cmd_hints.append((sa_id, c_slug))
+            for sk_slug, cond in (body_info.get("skill_edge_conditions") or {}).items():
+                if cond:
+                    skill_edge_conditions[(sa_id, sk_slug)] = cond
         if body_info and body_info["role_spec"] is not None:
             roles_by_id.setdefault(body_info["role_spec"].id, body_info["role_spec"])
 
@@ -3154,8 +3194,16 @@ def _parse_antigravity_directory(
                         else def_info.get("allow_shell", r_info.get("allow_shell", True))
                     ),
                     allow_network=bool(body_info["allow_network"] if body_info and body_info["allow_network"] is not None else False),
-                    allowed_commands=list(body_info["allowed_commands"] if body_info and body_info["allowed_commands"] else []),
-                    blocked_commands=list(body_info["blocked_commands"] if body_info and body_info["blocked_commands"] else ["rm -rf /", "git push --force"]),
+                    allowed_commands=list(
+                        body_info["allowed_commands"]
+                        if body_info and body_info["allowed_commands"] is not None
+                        else []
+                    ),
+                    blocked_commands=list(
+                        body_info["blocked_commands"]
+                        if body_info and body_info["blocked_commands"] is not None
+                        else ["rm -rf /", "git push --force"]
+                    ),
                 ),
                 max_turns=max(1, min(200, int(def_info.get("max_turns") or r_info.get("max_turns") or 20))),
             )
@@ -3332,6 +3380,7 @@ def _parse_antigravity_directory(
         "mcp_specs": mcp_specs,
         "contract": contract,
         "skill_edges": skill_edges,
+        "skill_edge_conditions": skill_edge_conditions,
         "agent_shared_hints": agent_shared_hints,
         "agent_embedded_hints": agent_embedded_hints,
         "memory_stores": heuristic_mem_stores,
@@ -3753,6 +3802,7 @@ def _parse_opencode_directory(
     subagents: List[SubagentSpec] = []
     roles_by_id: Dict[str, RoleSpec] = {}
     skill_edges: List[tuple[str, str]] = list(contract.get("skill_edges", []))
+    skill_edge_conditions: Dict[tuple[str, str], str] = dict(contract.get("skill_edge_conditions") or {})
     for sk_id in orch_c.get("skill_ids", []):
         skill_edges.append((orch_id, sk_id))
 
@@ -3905,6 +3955,9 @@ def _parse_opencode_directory(
 
         for sk_slug in [*body_info["assigned_skills"], *roster_info.get("skill_ids", [])]:
             skill_edges.append((ag_id, sk_slug))
+        for sk_slug, cond in (body_info.get("skill_edge_conditions") or {}).items():
+            if cond:
+                skill_edge_conditions[(ag_id, sk_slug)] = cond
 
         sa_prompt = body_info["system_prompt"] or f"Execute tasks assigned to {sa_name}."
         subagents.append(
@@ -4075,6 +4128,7 @@ def _parse_opencode_directory(
         "mcp_specs": mcp_specs,
         "contract": contract,
         "skill_edges": skill_edges,
+        "skill_edge_conditions": skill_edge_conditions,
         "agent_shared_hints": agent_shared_hints,
         "agent_embedded_hints": agent_embedded_hints,
         "memory_stores": heuristic_mem_stores,
@@ -4166,6 +4220,12 @@ def _parse_generic_directory(
             for k, v in _extract_mcp_map_from_json(m_data, warnings, mcp_rel, is_opencode=False).items():
                 mcp_specs.setdefault(k, v)
 
+    skill_edges: List[tuple[str, str]] = list(contract.get("skill_edges", []))
+    for sk_id in orch_c.get("skill_ids", []):
+        if (orch_id, sk_id) not in skill_edges:
+            skill_edges.append((orch_id, sk_id))
+    skill_edge_conditions: Dict[tuple[str, str], str] = dict(contract.get("skill_edge_conditions") or {})
+
     return {
         "metadata": contract.get("metadata", {}),
         "fallback_description": _extract_first_summary_line(raw_doc),
@@ -4179,7 +4239,8 @@ def _parse_generic_directory(
         "hooks": list(contract.get("hooks", [])),
         "mcp_specs": mcp_specs,
         "contract": contract,
-        "skill_edges": list(contract.get("skill_edges", [])),
+        "skill_edges": skill_edges,
+        "skill_edge_conditions": skill_edge_conditions,
         "agent_shared_hints": {orch_id: list(mcp_specs.keys())},
         "agent_embedded_hints": {},
         "has_hooks_or_runtime": False,
@@ -4593,6 +4654,9 @@ def preview_import_directory(
     mcp_specs: Dict[str, MCPServerSpec] = parsed["mcp_specs"]
     contract: Dict[str, Any] = parsed["contract"]
     raw_skill_edges: List[tuple[str, str]] = parsed["skill_edges"]
+    skill_edge_conditions: Dict[tuple[str, str], str] = dict(
+        parsed.get("skill_edge_conditions") or contract.get("skill_edge_conditions") or {}
+    )
     agent_shared_hints: Dict[str, List[str]] = parsed["agent_shared_hints"]
     agent_embedded_hints: Dict[str, List[tuple[str, str]]] = parsed["agent_embedded_hints"]
     has_hooks_or_runtime: bool = parsed["has_hooks_or_runtime"]
@@ -4650,7 +4714,7 @@ def preview_import_directory(
                     id=f"skill_edge_{ag_id}_{sk_slug}",
                     source=ag_id,
                     target=sk_slug,
-                    condition=f"Applies /{sk_slug}",
+                    condition=skill_edge_conditions.get((ag_id, sk_slug)) or f"Applies /{sk_slug}",
                     order=len(skill_binding_edges) + 1,
                     required=False,
                     max_loops=1,

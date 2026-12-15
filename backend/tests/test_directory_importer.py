@@ -1095,3 +1095,148 @@ def test_unified_commands_roundtrip_topology_and_heuristic_across_harnesses(tmp_
         assert "> Assigned Agents:" not in h_cmds["multi-audit"].prompt
 
 
+def test_shell_command_policies_roundtrip_all_harnesses_with_windows_paths(tmp_path: Path):
+    """Shell command policies (including Windows backslash paths and scoped-memory Permissions parenthetical)
+    roundtrip cleanly across all 4 harnesses both with and without topology_config.json."""
+    import shutil
+    from app.schemas.blueprint import MemoryStoreSpec
+
+    verifier_allowed = [
+        "pytest",
+        "python -m pytest",
+        r"backend\.venv\Scripts\python.exe -m pytest",
+        r".\backend\.venv\Scripts\python.exe -m pytest",
+        "git rev-parse",
+    ]
+    blocked = ["rm -rf /", "git push --force"]
+    orch_allowed = ["git status", r".\backend\.venv\Scripts\python.exe -m pytest"]
+
+    orig = AgentArchitecture(
+        metadata=BlueprintMetadata(
+            id="shell-policies-win-roundtrip",
+            name="Shell Policies Windows Roundtrip",
+            version="1.0.0",
+            description="Verify shell allowed_commands and blocked_commands with Windows paths.",
+        ),
+        orchestrator=OrchestratorSpec(
+            id="root_orchestrator",
+            name="Lead Orchestrator",
+            role="Coordinates verification",
+            model="default",
+            system_prompt="Delegate verification tasks to verifier.",
+            tools=["read", "grep", "glob", "bash", "subagent"],
+            permissions=AgentPermissions(
+                allow_write=False,
+                allow_shell=True,
+                allow_network=False,
+                allowed_commands=list(orch_allowed),
+                blocked_commands=list(blocked),
+            ),
+        ),
+        subagents=[
+            SubagentSpec(
+                id="verifier",
+                name="QA Verifier",
+                role="Independent tester executing pytest",
+                model="fast",
+                system_prompt="Run pytest and report VERDICT: PASS or VERDICT: FAIL.",
+                tools=["read", "grep", "bash"],
+                private_memory=[
+                    MemoryStoreSpec(
+                        id="verifier_history",
+                        name="Verifier History",
+                        description="Private test run log",
+                        backend="file",
+                        kind="episodic",
+                        lifetime="persistent",
+                        path=".harness-eval/memory/verifier/verifier_history.md",
+                        format="markdown",
+                        flush_on_stop=True,
+                    )
+                ],
+                permissions=AgentPermissions(
+                    allow_write=False,
+                    allow_shell=True,
+                    allow_network=False,
+                    allowed_commands=list(verifier_allowed),
+                    blocked_commands=list(blocked),
+                ),
+                max_turns=12,
+            )
+        ],
+        topology=TopologySpec(
+            pattern="generator-verifier-loop",
+            enforcement_mode="dual",
+            entry_node="root_orchestrator",
+            edges=[
+                TopologyEdge(
+                    id="e1",
+                    source="root_orchestrator",
+                    target="verifier",
+                    condition="Run verification",
+                    order=1,
+                    required=True,
+                    max_loops=2,
+                    edge_type="handoff",
+                )
+            ],
+        ),
+    )
+
+    for harness in ("antigravity", "claude_code", "opencode", "opencode_v2"):
+        ws = tmp_path / f"ws_shell_{harness}"
+        compiled = compile_architecture(orig, harness=harness, workspace_dir=str(ws))  # type: ignore[arg-type]
+        deploy_compiled_files(compiled, ws)
+
+        # 1. With topology_config.json
+        prev_tc = preview_import_directory(str(ws), harness=harness)  # type: ignore[arg-type]
+        assert prev_tc.diagnostics.used_topology_config is True
+        tc_ver = next(sa for sa in prev_tc.blueprint.subagents if sa.id == "verifier")
+        for parsed_perms, expected_perms in (
+            (prev_tc.blueprint.orchestrator.permissions, orig.orchestrator.permissions),
+            (tc_ver.permissions, orig.subagents[0].permissions),
+        ):
+            assert parsed_perms.allow_write is expected_perms.allow_write
+            assert parsed_perms.allow_shell is expected_perms.allow_shell
+            assert parsed_perms.allowed_commands == expected_perms.allowed_commands
+            assert parsed_perms.blocked_commands == expected_perms.blocked_commands
+
+        # 2. Without topology_config.json (removing .harness-eval)
+        shutil.rmtree(ws / ".harness-eval", ignore_errors=True)
+        shutil.rmtree(ws / ".agents" / "plugins" / orig.metadata.id / ".harness-eval", ignore_errors=True)
+        prev_heur = preview_import_directory(str(ws), harness=harness)  # type: ignore[arg-type]
+        assert prev_heur.diagnostics.used_topology_config is False
+        h_ver = next(sa for sa in prev_heur.blueprint.subagents if sa.id == "verifier")
+        for parsed_perms, expected_perms in (
+            (prev_heur.blueprint.orchestrator.permissions, orig.orchestrator.permissions),
+            (h_ver.permissions, orig.subagents[0].permissions),
+        ):
+            assert parsed_perms.allow_write is expected_perms.allow_write
+            assert parsed_perms.allow_shell is expected_perms.allow_shell
+            assert parsed_perms.allowed_commands == expected_perms.allowed_commands
+            assert parsed_perms.blocked_commands == expected_perms.blocked_commands
+
+        # 3. Verify scoped-memory parenthetical in - **Permissions**: parses directly and via define_subagent fallback
+        if harness == "antigravity":
+            from app.importers.directory_importer import _extract_subagent_body_sections
+
+            ver_md = ws / ".agents" / "plugins" / orig.metadata.id / "agents" / "verifier.md"
+            body_info = _extract_subagent_body_sections(ver_md.read_text(encoding="utf-8"), "verifier")
+            assert body_info["allow_write"] is False
+            assert body_info["allow_shell"] is True
+            assert body_info["allow_network"] is False
+            assert body_info["allowed_commands"] == verifier_allowed
+            assert body_info["blocked_commands"] == blocked
+
+            shutil.rmtree(ws / ".agents" / "plugins" / orig.metadata.id / "agents", ignore_errors=True)
+            prev_def = preview_import_directory(str(ws), harness="antigravity")
+            assert prev_def.diagnostics.used_topology_config is False
+            def_ver = next(sa for sa in prev_def.blueprint.subagents if sa.id == "verifier")
+            assert def_ver.permissions.allow_write is False
+            assert def_ver.permissions.allow_shell is True
+            assert def_ver.permissions.allowed_commands == verifier_allowed
+            assert def_ver.permissions.blocked_commands == blocked
+
+
+
+

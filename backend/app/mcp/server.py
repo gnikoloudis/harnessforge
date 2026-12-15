@@ -26,6 +26,7 @@ from app.compilers.base import (
     discover_and_inject_external_docs,
     find_missing_skill_references,
     inspect_skill_directory,
+    is_generic_skill_description,
     load_skill_bundle_files,
     resolve_compiled_mcp_registry,
     resolve_effective_skill_slug,
@@ -633,6 +634,12 @@ def _collect_blueprint_warnings(
             warnings.append(f"Hook '{hk.id}' targets unknown agent '{hk.target_agent}'.")
 
     for sk in bp.skills:
+        if is_generic_skill_description(sk.description):
+            warnings.append(
+                f"Skill '{sk.id}' has a generic placeholder or empty description; "
+                "write a specific trigger description (what it does and when to apply it) "
+                "so agents load it reliably via progressive disclosure."
+            )
         sk_slug = resolve_effective_skill_slug(sk)
         if sk.source_dir and sk.source_dir.strip():
             resolved_dir = resolve_skill_source_dir(sk.source_dir)

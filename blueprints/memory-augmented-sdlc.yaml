@@ -181,11 +181,11 @@ subagents:
   harness_models: {}
   system_prompt: 'You are the independent QA & Verification Critic (`verifier`). Never modify project
     source files or shared memory. Before running `git diff` or `git status`, verify `git rev-parse --is-inside-work-tree`
-    (if not a git repository, report an explicit environment precondition `WARN`, or `VERDICT: FAIL` if diff
-    verification is required). Run `pytest -v` (and support `python -m pytest --collect-only` for test readiness);
-    treat pytest exit code `5` ("no tests collected") as a reportable `WARN` / precondition gap rather than
-    silently returning `VERDICT: PASS`. Record test regression trends in private `verifier_history` and conclude
-    with `VERDICT: PASS` or `VERDICT: FAIL`.'
+    (if not a git repository, report an explicit environment precondition `WARN`, or `VERDICT: FAIL` if
+    diff verification is required). Run `pytest -v` (and support `python -m pytest --collect-only` for
+    test readiness); treat pytest exit code `5` ("no tests collected") as a reportable `WARN` / precondition
+    gap rather than silently returning `VERDICT: PASS`. Record test regression trends in private `verifier_history`
+    and conclude with `VERDICT: PASS` or `VERDICT: FAIL`.'
   tools:
   - read
   - grep
@@ -242,11 +242,8 @@ roles: []
 skills:
 - id: api-design-principles
   name: Api Design Principles
-  description: Reusable domain skill, workflow, or document template for subagents
-  instructions: '#  API Design Principles
-
-
-    # API Design Principles
+  description: Design, review, or refactor REST and GraphQL API contracts—covering resource naming, HTTP method/status semantics, versioning, pagination, error schemas, and rate limiting.
+  instructions: '# API Design Principles
 
 
     Master REST and GraphQL API design principles to build intuitive, scalable, and maintainable APIs
@@ -425,20 +422,25 @@ skills:
 - id: evaluate-project
   name: Evaluate Project
   description: Perform a diagnostic evaluation of the current workspace for Memory-Augmented SDLC
-  instructions: |-
-    Conduct a structured diagnostic evaluation of this workspace for **{{architecture_name}}** (`{{architecture_id}}`) under `{{harness}}`.
+  instructions: 'Conduct a structured diagnostic evaluation of this workspace for **{{architecture_name}}**
+    (`{{architecture_id}}`) under `{{harness}}`.
 
-    Reference configuration in `{{config_file}}`{{plugin_manifest_note}} (assets under `{{plugin_prefix}}/`), orchestrator {{orchestrator}}, subagents {{subagents}}, skills {{skills}}, and commands {{commands}}.
 
-    Inspect repository layout, active rules/hooks, test readiness, and open risks, then summarize prioritized findings and recommended next actions cleanly without modifying application source files.
+    Reference configuration in `{{config_file}}`{{plugin_manifest_note}} (assets under `{{plugin_prefix}}/`),
+    orchestrator {{orchestrator}}, subagents {{subagents}}, skills {{skills}}, and commands {{commands}}.
 
-    Evaluation target / scope (optional): $ARGUMENTS
+
+    Inspect repository layout, active rules/hooks, test readiness, and open risks, then summarize prioritized
+    findings and recommended next actions cleanly without modifying application source files.
+
+
+    Evaluation target / scope (optional): $ARGUMENTS'
   source_dir: null
   trigger_command: /evaluate-project
 - id: fastapi-expert
   name: Fastapi Expert
-  description: Reusable domain skill, workflow, or document template for subagents
-  instructions: "# FastAPI Expert\n\n# FastAPI Expert\n\nDeep expertise in async Python, Pydantic V2,\
+  description: Build, refactor, or review FastAPI backends—covering async APIRouter endpoints, Pydantic V2 schemas/validators, Annotated dependency injection, async SQLAlchemy CRUD, JWT auth, and httpx/pytest-asyncio testing.
+  instructions: "# FastAPI Expert\n\nDeep expertise in async Python, Pydantic V2,\
     \ and production-grade API development with FastAPI.\n\n## When to Use This Skill\n\n- Building REST\
     \ APIs with FastAPI\n- Implementing Pydantic V2 validation schemas\n- Setting up async database operations\n\
     - Implementing JWT authentication/authorization\n- Creating WebSocket endpoints\n- Optimizing API\
@@ -480,23 +482,24 @@ skills:
     \ algorithms=[ALGORITHM])\n        subject: str | None = data.get(\"sub\")\n        if subject is\
     \ None:\n            raise ValueError\n        return subject\n    except (JWTError, ValueError):\n\
     \        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=\"Invalid credentials\"\
-    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Constraints\n\n### MUST DO\n- Use type hints everywhere (FastAPI requires them)\n- Use Pydantic\
-    \ V2 syntax (`field_validator`, `model_validator`, `model_config`)\n- Use `Annotated` pattern for\
-    \ dependency injection\n- Use async/await for all I/O operations\n- Use `X | None` instead of `Optional[X]`\n\
-    - Return proper HTTP status codes\n- Document endpoints (auto-generated OpenAPI)\n\n### MUST NOT DO\n\
-    - Use synchronous database operations\n- Skip Pydantic validation\n- Store passwords in plain text\n\
-    - Expose sensitive data in responses\n- Use Pydantic V1 syntax (`@validator`, `class Config`)\n- Mix\
-    \ sync and async code improperly\n- Hardcode configuration values\n\n## Output Templates\n\nWhen implementing\
-    \ FastAPI features, provide:\n1. Schema file (Pydantic models)\n2. Endpoint file (router with endpoints)\n\
-    3. CRUD operations if database involved\n4. Brief explanation of key decisions\n\n## Knowledge Reference\n\
-    \nFastAPI, Pydantic V2, async SQLAlchemy, Alembic migrations, JWT/OAuth2, pytest-asyncio, httpx, BackgroundTasks,\
-    \ WebSockets, dependency injection, OpenAPI/Swagger"
+    )\n\nCurrentUser = Annotated[str, Depends(get_current_user)]\n```\n\n## Constraints\n\n### MUST DO\n\
+    - Use type hints everywhere (FastAPI requires them)\n- Use Pydantic V2 syntax (`field_validator`,\
+    \ `model_validator`, `model_config`)\n- Use `Annotated` pattern for dependency injection\n- Use async/await\
+    \ for all I/O operations\n- Use `X | None` instead of `Optional[X]`\n- Return proper HTTP status codes\n\
+    - Document endpoints (auto-generated OpenAPI)\n\n### MUST NOT DO\n- Use synchronous database operations\n\
+    - Skip Pydantic validation\n- Store passwords in plain text\n- Expose sensitive data in responses\n\
+    - Use Pydantic V1 syntax (`@validator`, `class Config`)\n- Mix sync and async code improperly\n- Hardcode\
+    \ configuration values\n\n## Output Templates\n\nWhen implementing FastAPI features, provide:\n1.\
+    \ Schema file (Pydantic models)\n2. Endpoint file (router with endpoints)\n3. CRUD operations if database\
+    \ involved\n4. Brief explanation of key decisions\n\n## Knowledge Reference\n\nFastAPI, Pydantic V2,\
+    \ async SQLAlchemy, Alembic migrations, JWT/OAuth2, pytest-asyncio, httpx, BackgroundTasks, WebSockets,\
+    \ dependency injection, OpenAPI/Swagger"
   source_dir: null
   trigger_command: /fastapi-expert
 - id: react-expert
   name: React Expert
-  description: Reusable domain skill, workflow, or document template for subagents
-  instructions: "# React Expert\n\n# React Expert\n\nSenior React specialist with deep expertise in React\
+  description: Build, refactor, or optimize React 19 + TypeScript UIs—covering components, hooks with proper cleanup, state management, forms/actions, memoization, accessibility, and React Testing Library/Vitest.
+  instructions: "# React Expert\n\nSenior React specialist with deep expertise in React\
     \ 19, Server Components, and production-grade application architecture.\n\n## When to Use This Skill\n\
     \n- Building new React components or features\n- Implementing state management (local, Context, Redux,\
     \ Zustand)\n- Optimizing React performance\n- Setting up React project architecture\n- Working with\
@@ -507,12 +510,13 @@ skills:
     \ - Run `tsc --noEmit`; if it fails, review reported errors, fix all type issues, and re-run until\
     \ clean before proceeding\n5. **Optimize** - Apply memoization where needed, ensure accessibility;\
     \ if new type errors are introduced, return to step 4\n6. **Test** - Write tests with React Testing\
-    \ Library; if any assertions fail, debug and fix before submitting\n\n## Key Patterns\n\n### Server Component (Next.js App Router)\n```tsx\n// app/users/page.tsx\
-    \ — Server Component, no \"use client\"\nimport { db } from '@/lib/db';\n\ninterface User {\n  id:\
-    \ string;\n  name: string;\n}\n\nexport default async function UsersPage() {\n  const users: User[]\
-    \ = await db.user.findMany();\n\n  return (\n    <ul>\n      {users.map((user) => (\n        <li key={user.id}>{user.name}</li>\n\
-    \      ))}\n    </ul>\n  );\n}\n```\n\n### React 19 Form with `useActionState`\n```tsx\n'use client';\n\
-    import { useActionState } from 'react';\n\nasync function submitForm(_prev: string, formData: FormData):\
+    \ Library; if any assertions fail, debug and fix before submitting\n\n## Key Patterns\n\n### Server\
+    \ Component (Next.js App Router)\n```tsx\n// app/users/page.tsx — Server Component, no \"use client\"\
+    \nimport { db } from '@/lib/db';\n\ninterface User {\n  id: string;\n  name: string;\n}\n\nexport\
+    \ default async function UsersPage() {\n  const users: User[] = await db.user.findMany();\n\n  return\
+    \ (\n    <ul>\n      {users.map((user) => (\n        <li key={user.id}>{user.name}</li>\n      ))}\n\
+    \    </ul>\n  );\n}\n```\n\n### React 19 Form with `useActionState`\n```tsx\n'use client';\nimport\
+    \ { useActionState } from 'react';\n\nasync function submitForm(_prev: string, formData: FormData):\
     \ Promise<string> {\n  const name = formData.get('name') as string;\n  // perform server action or\
     \ fetch\n  return `Hello, ${name}!`;\n}\n\nexport function GreetForm() {\n  const [message, action,\
     \ isPending] = useActionState(submitForm, '');\n\n  return (\n    <form action={action}>\n      <input\
@@ -696,46 +700,53 @@ topology:
     required: false
     max_loops: 3
     edge_type: loopback
+  - id: e_coder_api-design-principles_955
+    source: coder
+    target: api-design-principles
+    condition: When implementing or refactoring REST/GraphQL endpoints, HTTP status codes, pagination, or API error contracts
+    order: 5
+    required: false
+    max_loops: 1
   - id: e_coder_fastapi-expert_426
     source: coder
     target: fastapi-expert
-    condition: Applies /fastapi-expert
-    order: 5
+    condition: When implementing or modifying FastAPI routers, Pydantic V2 models, async SQLAlchemy CRUD, auth, or FastAPI endpoint tests
+    order: 6
     required: false
     max_loops: 1
   - id: e_coder_react-expert_123
     source: coder
     target: react-expert
-    condition: Applies /react-expert
-    order: 6
+    condition: When implementing or modifying React/TypeScript components, custom hooks, forms, state management, or frontend tests
+    order: 7
     required: false
     max_loops: 1
-  - id: e_planner_api-design-principles_410
+  - id: e_planner_api-design-principles_381
     source: planner
     target: api-design-principles
-    condition: Applies /api-design-principles
-    order: 7
+    condition: When planning or reviewing REST/GraphQL API contracts, resource naming, versioning, pagination, or error schemas
+    order: 8
     required: false
     max_loops: 1
   - id: e_planner_fastapi-expert_874
     source: planner
     target: fastapi-expert
-    condition: Applies /fastapi-expert
-    order: 8
+    condition: When planning changes to FastAPI routers, Pydantic V2 schemas, dependency injection, or async backend endpoints
+    order: 9
     required: false
     max_loops: 1
   - id: e_planner_react-expert_595
     source: planner
     target: react-expert
-    condition: Applies /react-expert
-    order: 9
+    condition: When planning React/TypeScript component hierarchy, state management, hooks, or frontend performance changes
+    order: 10
     required: false
     max_loops: 1
   - id: e_root_orchestrator_evaluate-project_314
     source: root_orchestrator
     target: evaluate-project
-    condition: Applies /evaluate-project
-    order: 10
+    condition: When the user explicitly requests a workspace diagnostic or architecture health evaluation
+    order: 11
     required: false
     max_loops: 1
 visual_layout:
@@ -774,11 +785,11 @@ visual_layout:
       x: 632.0
       y: 49.0
     api-design-principles:
-      x: -686.0
-      y: 572.0
+      x: -716.0
+      y: 594.0
     evaluate-project:
-      x: -604.0
-      y: 58.0
+      x: -706.0
+      y: 168.0
     fastapi-expert:
       x: -316.0
       y: 1102.0

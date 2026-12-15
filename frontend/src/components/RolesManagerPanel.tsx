@@ -269,11 +269,29 @@ export const RolesManagerPanel: React.FC<Props> = ({
                         </span>
                       )}
                       {hasPerms && role.default_permissions && (
-                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-950/80 text-indigo-200 border border-indigo-800/60">
-                          perms: W={role.default_permissions.allow_write ? "1" : "0"} S=
-                          {role.default_permissions.allow_shell ? "1" : "0"} N=
-                          {role.default_permissions.allow_network ? "1" : "0"}
-                        </span>
+                        <>
+                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-950/80 text-indigo-200 border border-indigo-800/60">
+                            perms: W={role.default_permissions.allow_write ? "1" : "0"} S=
+                            {role.default_permissions.allow_shell ? "1" : "0"} N=
+                            {role.default_permissions.allow_network ? "1" : "0"}
+                          </span>
+                          {(role.default_permissions.allowed_commands || []).length > 0 && (
+                            <span
+                              title={`Allowed shell commands:\n${(role.default_permissions.allowed_commands || []).join("\n")}`}
+                              className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-800/60"
+                            >
+                              allow: {(role.default_permissions.allowed_commands || []).length}
+                            </span>
+                          )}
+                          {(role.default_permissions.blocked_commands || []).length > 0 && (
+                            <span
+                              title={`Blocked shell commands:\n${(role.default_permissions.blocked_commands || []).join("\n")}`}
+                              className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-300 border border-rose-800/60"
+                            >
+                              block: {(role.default_permissions.blocked_commands || []).length}
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                   )}

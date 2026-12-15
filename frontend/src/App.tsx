@@ -47,6 +47,7 @@ import { ImportDirectoryModal } from "./components/ImportDirectoryModal";
 import { MemoryManagerPanel, MemoryStoreEditorCard } from "./components/MemoryManagerPanel";
 import { PatternConfigPanel } from "./components/PatternConfigPanel";
 import { RolesManagerPanel } from "./components/RolesManagerPanel";
+import { ShellCommandsPolicyEditor } from "./components/ShellCommandsPolicyEditor";
 import { SkillBundleEditor } from "./components/SkillBundleEditor";
 import {
   decodedSkillFileBytes,
@@ -1259,7 +1260,7 @@ export default function App() {
         {
           id: newId,
           name: `Custom Skill ${nextIdx}`,
-          description: "Reusable domain skill, workflow, or document template for subagents",
+          description: "Use when <specify the domain, files, or workflow that should trigger this skill>.",
           trigger_command: `/${newId}`,
           instructions: "1. Follow skill workflow.\n2. Include acceptance criteria and validation checks.",
         },
@@ -3039,6 +3040,30 @@ export default function App() {
                           <span>Allow Network</span>
                         </label>
                       </div>
+                      <ShellCommandsPolicyEditor
+                        key={`orch-shell-policy-${selectedBlueprint.metadata.id}-${selectedBlueprint.orchestrator.id}`}
+                        allowedCommands={
+                          selectedBlueprint.orchestrator.permissions.allowed_commands || []
+                        }
+                        blockedCommands={
+                          selectedBlueprint.orchestrator.permissions.blocked_commands || []
+                        }
+                        allowShell={selectedBlueprint.orchestrator.permissions.allow_shell}
+                        accent="indigo"
+                        onChange={({ allowed_commands, blocked_commands }) =>
+                          handleCanvasBlueprintChange({
+                            ...selectedBlueprint,
+                            orchestrator: {
+                              ...selectedBlueprint.orchestrator,
+                              permissions: {
+                                ...selectedBlueprint.orchestrator.permissions,
+                                allowed_commands,
+                                blocked_commands,
+                              },
+                            },
+                          })
+                        }
+                      />
                       <div>
                         <label className="block text-slate-400 mb-1">Allowed Tools</label>
                         <div className="flex flex-wrap gap-1.5">
@@ -3430,6 +3455,34 @@ export default function App() {
                           <span>Allow Network</span>
                         </label>
                       </div>
+                      <ShellCommandsPolicyEditor
+                        key={`subagent-shell-policy-${selectedBlueprint.metadata.id}-${selectedSubagent.id}`}
+                        allowedCommands={
+                          selectedSubagent.permissions.allowed_commands || []
+                        }
+                        blockedCommands={
+                          selectedSubagent.permissions.blocked_commands || []
+                        }
+                        allowShell={selectedSubagent.permissions.allow_shell}
+                        accent="cyan"
+                        onChange={({ allowed_commands, blocked_commands }) =>
+                          handleCanvasBlueprintChange({
+                            ...selectedBlueprint,
+                            subagents: selectedBlueprint.subagents.map((s) =>
+                              s.id === selectedSubagent.id
+                                ? {
+                                    ...s,
+                                    permissions: {
+                                      ...s.permissions,
+                                      allowed_commands,
+                                      blocked_commands,
+                                    },
+                                  }
+                                : s
+                            ),
+                          })
+                        }
+                      />
                       <div>
                         <label className="block text-slate-400 mb-1">Allowed Tools</label>
                         <div className="flex flex-wrap gap-1.5">

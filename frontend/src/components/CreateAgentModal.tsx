@@ -12,6 +12,7 @@ import type {
 import { canonicalModelHarness } from "../types";
 import { parseMcpServersPayload } from "../utils/mcpJson";
 import { AVAILABLE_AGENT_TOOLS } from "../utils/roles";
+import { ShellCommandsPolicyEditor } from "./ShellCommandsPolicyEditor";
 
 interface Props {
   isOpen: boolean;
@@ -61,6 +62,8 @@ export const CreateAgentModal: React.FC<Props> = ({
   const [allowWrite, setAllowWrite] = useState<boolean>(true);
   const [allowShell, setAllowShell] = useState<boolean>(true);
   const [allowNetwork, setAllowNetwork] = useState<boolean>(false);
+  const [allowedCommands, setAllowedCommands] = useState<string[]>([]);
+  const [blockedCommands, setBlockedCommands] = useState<string[]>(["rm -rf /"]);
   const [systemPrompt, setSystemPrompt] = useState<string>("");
   const [connectFromOrchestrator, setConnectFromOrchestrator] = useState<boolean>(true);
 
@@ -101,6 +104,8 @@ export const CreateAgentModal: React.FC<Props> = ({
     setAllowWrite(true);
     setAllowShell(true);
     setAllowNetwork(false);
+    setAllowedCommands([]);
+    setBlockedCommands(["rm -rf /"]);
     setSystemPrompt("");
     setConnectFromOrchestrator(true);
     setSelectedExistingMcpIds([]);
@@ -145,6 +150,10 @@ export const CreateAgentModal: React.FC<Props> = ({
       setAllowWrite(Boolean(matched.default_permissions.allow_write));
       setAllowShell(Boolean(matched.default_permissions.allow_shell));
       setAllowNetwork(Boolean(matched.default_permissions.allow_network));
+      setAllowedCommands([...(matched.default_permissions.allowed_commands ?? [])]);
+      setBlockedCommands([
+        ...(matched.default_permissions.blocked_commands ?? ["rm -rf /"]),
+      ]);
     }
   };
 
@@ -377,12 +386,8 @@ export const CreateAgentModal: React.FC<Props> = ({
         allow_write: allowWrite,
         allow_shell: allowShell,
         allow_network: allowNetwork,
-        allowed_commands: selectedRole?.default_permissions
-          ? [...(selectedRole.default_permissions.allowed_commands || [])]
-          : [],
-        blocked_commands: selectedRole?.default_permissions
-          ? [...(selectedRole.default_permissions.blocked_commands || ["rm -rf /"])]
-          : ["rm -rf /"],
+        allowed_commands: [...allowedCommands],
+        blocked_commands: [...blockedCommands],
       },
       max_turns: Math.max(1, Number(maxTurns) || 15),
     };
@@ -595,6 +600,18 @@ export const CreateAgentModal: React.FC<Props> = ({
                 <span>Allow Network</span>
               </label>
             </div>
+
+            <ShellCommandsPolicyEditor
+              allowedCommands={allowedCommands}
+              blockedCommands={blockedCommands}
+              allowShell={allowShell}
+              accent="cyan"
+              compact
+              onChange={({ allowed_commands, blocked_commands }) => {
+                setAllowedCommands(allowed_commands);
+                setBlockedCommands(blocked_commands);
+              }}
+            />
 
             <div>
               <label className="block text-slate-400 mb-1">System Prompt</label>
