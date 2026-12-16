@@ -10,6 +10,7 @@ from app.schemas.blueprint import (
     CompiledFile,
     HarnessType,
     MemoryStoreSpec,
+    TOPOLOGY_CONFIG_MAX_SEED_BYTES,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
@@ -44,6 +45,17 @@ def _build_default_memory_seed(store: MemoryStoreSpec, owner_agent_id: Optional[
 def _hash_normalized_text(content: str) -> str:
     norm = content.replace("\r\n", "\n").encode("utf-8", errors="replace")
     return hashlib.sha256(norm).hexdigest()
+
+
+def _serialize_store_for_topology_config(store: MemoryStoreSpec) -> Dict[str, Any]:
+    """Dump MemoryStoreSpec for topology_config.json while stripping oversized seed_content."""
+    payload = store.model_dump(mode="json")
+    raw_seed = payload.get("seed_content") or ""
+    # hook_runner.py only inspects paths, memory_seed_hashes, and metadata (never seed_content),
+    # so stripping >8 KiB seeds keeps topology_config.json fast while _register_file_store writes/hashes full seeds on disk.
+    if len(raw_seed.encode("utf-8", errors="ignore")) > TOPOLOGY_CONFIG_MAX_SEED_BYTES:
+        payload["seed_content"] = ""
+    return payload
 
 
 def generate_harness_eval_bundle(
@@ -160,7 +172,7 @@ def generate_harness_eval_bundle(
         agent_memories[ag.id] = {
             "native_memory_scope": ag.native_memory_scope,
             "memory_access": reconciled_access_payload,
-            "private_memory": [pm.model_dump(mode="json") for pm in ag.private_memory],
+            "private_memory": [_serialize_store_for_topology_config(pm) for pm in ag.private_memory],
             "readable_paths": readable_paths,
             "writable_paths": writable_paths,
             "readonly_paths": readonly_paths,
@@ -193,7 +205,7 @@ def generate_harness_eval_bundle(
         "subagents": subagent_map,
         "edges": [e.model_dump() for e in blueprint.workflow_handoff_edges()],
         "hooks": [h.model_dump() for h in blueprint.hooks],
-        "memory_stores": [m.model_dump(mode="json") for m in blueprint.memory_stores],
+        "memory_stores": [_serialize_store_for_topology_config(m) for m in blueprint.memory_stores],
         "memory_flows": [f.model_dump(mode="json") for f in blueprint.memory_flows],
         "memory_store_paths": shared_store_paths,
         "memory_path_to_id": memory_path_to_id,

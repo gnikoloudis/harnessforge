@@ -40,6 +40,7 @@ export interface MemoryStoreSpec {
   format: MemoryFileFormat;
   track_in_git: boolean;
   seed_content: string;
+  preload_in_context?: boolean | null;
   native_scope?: NativeMemoryScope | null;
   auto_memory_enabled?: boolean | null;
   mcp_server_id?: string | null;

@@ -73,6 +73,7 @@ from app.schemas.blueprint import (
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
+    should_preload_memory_store,
     OrchestratorSpec,
     RoleSpec,
     SkillSpec,
@@ -576,7 +577,11 @@ def _collect_blueprint_warnings(
                     )
 
     for mem in bp.memory_stores:
-        if mem.backend == "mcp":
+        if mem.backend == "file":
+            _, preload_warn = should_preload_memory_store(mem)
+            if preload_warn:
+                warnings.append(preload_warn)
+        elif mem.backend == "mcp":
             if mem.mcp_server is not None:
                 if not mem.mcp_server.id:
                     warnings.append(f"Shared MCP memory store '{mem.id}' has empty inline mcp_server.id.")
@@ -2692,6 +2697,7 @@ def upsert_blueprint_memory(
     description: str = "",
     agent_bindings_json: Union[List[Dict[str, Any]], Dict[str, str], str] = "",
     auto_generate_memory_skills: Optional[bool] = None,
+    preload_in_context: Optional[bool] = None,
 ) -> str:
     """Create or update a shared or agent-private memory store on an existing blueprint, including least-privilege agent bindings.
 
@@ -2720,6 +2726,7 @@ def upsert_blueprint_memory(
         description: Purpose summary for the memory store.
         agent_bindings_json: Optional JSON/dict (`{agent_id: "read"|"read_write"}`) or list (`[{"agent_id": ..., "access": "read"|"read_write", "instructions": ...}]`).
         auto_generate_memory_skills: Optional blueprint-level flag override.
+        preload_in_context: Optional startup context preload override for file-backed stores (None=auto: preload persistent Markdown <=64 KiB, load JSON/working/session on demand; True=always preload; False=never preload).
 
     Returns:
         JSON status, resolved_path, mcp_write_scope, warnings, memory summary, and updated YAML.
@@ -2790,6 +2797,7 @@ def upsert_blueprint_memory(
             format=format,  # type: ignore[arg-type]
             track_in_git=track_in_git,
             seed_content=seed_content,
+            preload_in_context=preload_in_context,
             native_scope=native_scope or None,  # type: ignore[arg-type]
             auto_memory_enabled=auto_memory_enabled,
             mcp_server_id=eff_mcp_id,

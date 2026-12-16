@@ -28,6 +28,7 @@ from app.schemas.blueprint import (
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
+    should_preload_memory_store,
 )
 
 
@@ -1891,10 +1892,17 @@ class OpenCodeAdapter(HarnessAdapter):
                 "models": prov_models,
             }
 
+        # Only shared file stores passing should_preload_memory_store() enter opencode.json["instructions"] (V1 & V2 parity);
+        # private_memory and skipped stores stay on-demand via /recall, read, and scoped write/edit permissions.
         instruction_files: List[str] = ["AGENTS.md"]
         for m in blueprint.memory_stores:
             eff_p = resolve_effective_memory_path(m)
-            if eff_p and m.backend == "file" and eff_p not in instruction_files:
+            if not eff_p or m.backend != "file":
+                continue
+            preload, preload_note = should_preload_memory_store(m)
+            if preload_note and preload_note not in opencode_notes:
+                opencode_notes.append(preload_note)
+            if preload and eff_p not in instruction_files:
                 instruction_files.append(eff_p)
 
         if is_v2:

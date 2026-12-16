@@ -62,8 +62,12 @@ def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
         if not isinstance(raw_list, list):
             return
         for item in raw_list:
-            if isinstance(item, dict) and item.get("mcp_server") is None:
+            if not isinstance(item, dict):
+                continue
+            if item.get("mcp_server") is None:
                 item.pop("mcp_server", None)
+            if item.get("preload_in_context") is None:
+                item.pop("preload_in_context", None)
 
     def _compact_command_list(raw_list: Any) -> None:
         if not isinstance(raw_list, list):

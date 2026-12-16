@@ -27,6 +27,7 @@ import {
   MEMORY_KG_MCP_PRESET,
   MEMORY_OBSIDIAN_REST_MCP_PRESET,
   MEMORY_OBSIDIAN_VAULT_MCP_PRESET,
+  MEMORY_PRELOAD_MAX_SEED_BYTES,
   MEMORY_STORAGE_TYPE_OPTIONS,
   MEMORY_TEMPLATES,
   type MemoryStorageTypeId,
@@ -371,6 +372,63 @@ export const MemoryStoreFieldsEditor: React.FC<MemoryStoreFieldsEditorProps> = (
               excluded from benchmark diff scoring)
             </span>
           </label>
+
+          {/* preload_in_context applies only to shared file stores (opencode.json["instructions"] / CLAUDE.md @imports);
+              private stores remain agent-scoped and on-demand. */}
+          {scope === "shared" ? (
+            <div className="space-y-1.5">
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">
+                  Startup Context Preload
+                </label>
+                <select
+                  value={
+                    store.preload_in_context === true
+                      ? "true"
+                      : store.preload_in_context === false
+                      ? "false"
+                      : ""
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onChangeStore((m) => ({
+                      ...m,
+                      preload_in_context:
+                        val === "true" ? true : val === "false" ? false : null,
+                    }));
+                  }}
+                  className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-[10px] text-slate-200 focus:outline-none focus:border-rose-500"
+                >
+                  <option value="">
+                    Auto (preload persistent Markdown only; JSON/working on-demand)
+                  </option>
+                  <option value="false">
+                    Never preload (read on-demand via /recall)
+                  </option>
+                  <option value="true">
+                    Always preload in startup instructions
+                  </option>
+                </select>
+              </div>
+              {store.preload_in_context === true &&
+                (store.format === "json" ||
+                  new TextEncoder().encode(store.seed_content || "").length >
+                    MEMORY_PRELOAD_MAX_SEED_BYTES) && (
+                  <div className="flex items-start gap-1.5 rounded border border-amber-600/60 bg-amber-950/50 px-2 py-1.5 text-[10px] text-amber-200">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      Preloading JSON or large (&gt;64 KiB) files into OpenCode/Claude
+                      Code startup instructions can overflow LLM context.
+                    </span>
+                  </div>
+                )}
+            </div>
+          ) : (
+            <div className="text-[9px] text-slate-500 italic">
+              Private stores are scoped to the owning agent and are never
+              preloaded into global startup instructions.
+            </div>
+          )}
 
           <div>
             <label className="block text-[10px] text-slate-400 mb-0.5">

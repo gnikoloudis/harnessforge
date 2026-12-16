@@ -33,6 +33,7 @@ from app.importers import preview_import_directory
 from app.main import app as fastapi_app
 from app.mcp.catalog import MCP_PRESETS
 from app.mcp.server import (
+    _collect_blueprint_warnings,
     compile_and_deploy_system,
     describe_and_build_system,
     inspect_blueprint,
@@ -43,6 +44,8 @@ from app.mcp.server import (
 from app.runner.executor import _run_architecture_simulation
 from app.runner.sandbox import create_isolated_sandbox, extract_sandbox_git_diff
 from app.schemas.blueprint import (
+    MEMORY_PRELOAD_MAX_SEED_BYTES,
+    TOPOLOGY_CONFIG_MAX_SEED_BYTES,
     AgentArchitecture,
     AgentMemoryBinding,
     AgentPermissions,
@@ -57,6 +60,7 @@ from app.schemas.blueprint import (
     TopologySpec,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
+    should_preload_memory_store,
 )
 from app.schemas.evaluation import RunRecordSchema, TelemetryEvent
 from app.schemas.task import TaskSpec, VerificationCheck
@@ -387,7 +391,8 @@ def test_compilers_claude_antigravity_opencode_emit_memory_artifacts(tmp_path: P
     assert "## 6c. Memory Architecture" in cc_map["CLAUDE.md"]
     assert "<!-- HarnessForge Memory Imports -->" in cc_map["CLAUDE.md"]
     assert "@.harness-eval/memory/project_memory.md" in cc_map["CLAUDE.md"]
-    assert "@docs/scratch_memory.md" in cc_map["CLAUDE.md"]
+    assert "@docs/ADR_MEMORY.md" in cc_map["CLAUDE.md"]
+    assert "@docs/scratch_memory.md" not in cc_map["CLAUDE.md"]
     assert "memory: project" in cc_map[".claude/agents/coder.md"]
     assert "## Memory Access" in cc_map[".claude/agents/coder.md"]
     assert "memory: local" in cc_map[".claude/agents/verifier.md"]
@@ -419,9 +424,9 @@ def test_compilers_claude_antigravity_opencode_emit_memory_artifacts(tmp_path: P
     assert oc_cfg["instructions"] == [
         "AGENTS.md",
         ".harness-eval/memory/project_memory.md",
-        "docs/scratch_memory.md",
         "docs/ADR_MEMORY.md",
     ]
+    assert "docs/scratch_memory.md" not in oc_cfg["instructions"]
     ts_plugin = oc_map[".opencode/plugin/harness_eval_telemetry.ts"]
     for ident in (
         "READONLY_MEMORY_BY_AGENT",
@@ -1242,3 +1247,506 @@ def test_export_api_cli_and_mcp_preserve_existing_memory_flags(tmp_path: Path, m
     assert mcp_res_3["files_count"] == len(mcp_res_3["deployed_files"])
     assert "MCP_KEEP_ME" not in pm_mcp.read_text(encoding="utf-8")
     assert not stale_mcp.exists()
+
+
+# =============================================================================
+# 1F. Startup Context Memory Preload Policy, Seed Capping & Round-Trip Tests
+# =============================================================================
+
+
+def test_should_preload_memory_store_policy_and_warnings():
+    # Default auto mode (preload_in_context=None)
+    md_persist = MemoryStoreSpec(
+        id="md_persist",
+        backend="file",
+        kind="semantic",
+        lifetime="persistent",
+        format="markdown",
+        seed_content="# Short\n",
+    )
+    assert should_preload_memory_store(md_persist) == (True, None)
+
+    json_persist = MemoryStoreSpec(
+        id="json_persist",
+        backend="file",
+        kind="semantic",
+        lifetime="persistent",
+        format="json",
+        seed_content="{}",
+    )
+    assert should_preload_memory_store(json_persist) == (False, None)
+
+    working_md = MemoryStoreSpec(
+        id="working_md",
+        backend="file",
+        kind="working",
+        lifetime="persistent",
+        format="markdown",
+    )
+    assert should_preload_memory_store(working_md) == (False, None)
+
+    session_md = MemoryStoreSpec(
+        id="session_md",
+        backend="file",
+        kind="episodic",
+        lifetime="session",
+        format="markdown",
+    )
+    assert should_preload_memory_store(session_md) == (False, None)
+
+    mcp_store = MemoryStoreSpec(
+        id="mcp_store",
+        backend="mcp",
+        kind="semantic",
+        lifetime="persistent",
+        mcp_server_id="memory-kg",
+    )
+    assert should_preload_memory_store(mcp_store) == (False, None)
+
+    native_store = MemoryStoreSpec(
+        id="native_store",
+        backend="native",
+        kind="semantic",
+        lifetime="persistent",
+        native_scope="project",
+        path="CLAUDE.md",
+    )
+    assert should_preload_memory_store(native_store) == (False, None)
+
+    # Boundary: exactly 64 KiB markdown in auto mode preloads without warning; +1 byte skips with note
+    exact_seed = "a" * MEMORY_PRELOAD_MAX_SEED_BYTES
+    assert should_preload_memory_store(
+        MemoryStoreSpec(id="exact_md", backend="file", kind="semantic", lifetime="persistent", format="markdown", seed_content=exact_seed)
+    ) == (True, None)
+
+    oversized_seed = "a" * (MEMORY_PRELOAD_MAX_SEED_BYTES + 1)
+    preload_big, note_big = should_preload_memory_store(
+        MemoryStoreSpec(id="big_md", backend="file", kind="semantic", lifetime="persistent", format="markdown", seed_content=oversized_seed)
+    )
+    assert preload_big is False
+    assert note_big is not None
+    assert "Skipped startup preload" in note_big
+    assert "`big_md`" in note_big
+
+    # Explicit overrides
+    assert should_preload_memory_store(
+        MemoryStoreSpec(
+            id="md_disabled",
+            backend="file",
+            kind="semantic",
+            lifetime="persistent",
+            format="markdown",
+            preload_in_context=False,
+        )
+    ) == (False, None)
+
+    # Explicit True on markdown <= 64 KiB (even working/session) has no warning
+    assert should_preload_memory_store(
+        MemoryStoreSpec(
+            id="working_forced",
+            backend="file",
+            kind="working",
+            lifetime="session",
+            format="markdown",
+            preload_in_context=True,
+        )
+    ) == (True, None)
+
+    # Explicit True on JSON or > 64 KiB seed emits warning
+    p_json_true, w_json_true = should_preload_memory_store(
+        MemoryStoreSpec(
+            id="json_forced",
+            backend="file",
+            kind="semantic",
+            lifetime="persistent",
+            format="json",
+            preload_in_context=True,
+            seed_content='{"k": 1}',
+        )
+    )
+    assert p_json_true is True
+    assert w_json_true is not None
+    assert "Warning:" in w_json_true
+    assert "preload_in_context=True" in w_json_true
+
+    p_big_true, w_big_true = should_preload_memory_store(
+        MemoryStoreSpec(
+            id="big_forced",
+            backend="file",
+            kind="semantic",
+            lifetime="persistent",
+            format="markdown",
+            preload_in_context=True,
+            seed_content=oversized_seed,
+        )
+    )
+    assert p_big_true is True
+    assert w_big_true is not None
+    assert "Warning:" in w_big_true
+    assert "preload_in_context=True" in w_big_true
+
+
+def test_compilers_omit_json_and_large_memory_from_startup_instructions_while_keeping_permissions():
+    # 1. Existing showcase blueprint: blueprints/to-do-sdlc.yaml
+    loaded = get_blueprint("to-do-sdlc")
+    assert loaded is not None
+    todo_bp, _, _ = loaded
+
+    for oc_harness in ("opencode", "opencode_v2"):
+        res = compile_architecture(todo_bp, oc_harness)
+        fmap = {f.relative_path: f.content for f in res.files}
+        oc_cfg = json.loads(fmap["opencode.json"])
+        assert oc_cfg["instructions"] == ["AGENTS.md", ".harness-eval/memory/project_memory.md"]
+        assert ".harness-eval/memory/session_notes.json" not in oc_cfg["instructions"]
+        assert ".harness-eval/memory/session_notes.json" in fmap
+        assert "## 6c. Memory Architecture" in fmap["AGENTS.md"]
+        assert "`session_notes`" in fmap["AGENTS.md"]
+
+    cc_todo = compile_architecture(todo_bp, "claude_code")
+    cc_todo_map = {f.relative_path: f.content for f in cc_todo.files}
+    assert "@.harness-eval/memory/project_memory.md" in cc_todo_map["CLAUDE.md"]
+    assert "@.harness-eval/memory/session_notes.json" not in cc_todo_map["CLAUDE.md"]
+    assert ".harness-eval/memory/session_notes.json" in cc_todo_map
+
+    # 2. Blueprint with a 60k-line JSON memory store + oversized Markdown store
+    huge_json_lines = ["["] + [f'  {{"idx": {i}}},' for i in range(59_998)] + ['  {"idx": 59998}', "]"]
+    huge_json_seed = "\n".join(huge_json_lines)
+    assert huge_json_seed.count("\n") >= 59_999
+    huge_md_seed = "# Giant Docs\n" + ("word " * 14_000)
+    assert len(huge_md_seed.encode("utf-8")) > MEMORY_PRELOAD_MAX_SEED_BYTES
+
+    bp = AgentArchitecture(
+        metadata=BlueprintMetadata(id="huge-mem-arch", name="Huge Mem Arch"),
+        orchestrator=OrchestratorSpec(
+            id="root_orchestrator",
+            memory_access=[
+                AgentMemoryBinding(memory_id="project_memory", access="read_write"),
+                AgentMemoryBinding(memory_id="huge_json_store", access="read_write"),
+                AgentMemoryBinding(memory_id="giant_md_store", access="read"),
+            ],
+            permissions=AgentPermissions(allow_write=False, allow_shell=False),
+        ),
+        subagents=[
+            SubagentSpec(
+                id="coder",
+                name="Coder",
+                system_prompt="Implement.",
+                memory_access=[
+                    AgentMemoryBinding(memory_id="project_memory", access="read_write"),
+                    AgentMemoryBinding(memory_id="huge_json_store", access="read_write"),
+                    AgentMemoryBinding(memory_id="giant_md_store", access="read"),
+                ],
+                permissions=AgentPermissions(allow_write=True, allow_shell=True),
+            ),
+            SubagentSpec(
+                id="reviewer",
+                name="Reviewer",
+                system_prompt="Review.",
+                memory_access=[
+                    AgentMemoryBinding(memory_id="huge_json_store", access="read"),
+                ],
+                permissions=AgentPermissions(allow_write=False, allow_shell=False),
+            ),
+        ],
+        memory_stores=[
+            MemoryStoreSpec(
+                id="project_memory",
+                backend="file",
+                kind="semantic",
+                lifetime="persistent",
+                format="markdown",
+            ),
+            MemoryStoreSpec(
+                id="huge_json_store",
+                backend="file",
+                kind="semantic",
+                lifetime="persistent",
+                path=".harness-eval/memory/huge_data.json",
+                format="json",
+                seed_content=huge_json_seed,
+            ),
+            MemoryStoreSpec(
+                id="giant_md_store",
+                backend="file",
+                kind="semantic",
+                lifetime="persistent",
+                path="docs/GIANT_MEM.md",
+                format="markdown",
+                seed_content=huge_md_seed,
+            ),
+        ],
+    )
+
+    for oc_harness in ("opencode", "opencode_v2"):
+        res = compile_architecture(bp, oc_harness)
+        fmap = {f.relative_path: f.content for f in res.files}
+        oc_cfg = json.loads(fmap["opencode.json"])
+        assert oc_cfg["instructions"] == ["AGENTS.md", ".harness-eval/memory/project_memory.md"]
+        assert ".harness-eval/memory/huge_data.json" not in oc_cfg["instructions"]
+        assert "docs/GIANT_MEM.md" not in oc_cfg["instructions"]
+        # Seed files still emitted on disk & Section 6c still lists them
+        assert ".harness-eval/memory/huge_data.json" in fmap
+        assert "docs/GIANT_MEM.md" in fmap
+        assert "`huge_json_store`" in fmap["AGENTS.md"]
+        assert "`giant_md_store`" in fmap["AGENTS.md"]
+        assert any("Skipped startup preload" in n and "giant_md_store" in n for n in res.notes)
+
+        # Scoped write/edit permissions & plugin tracking still include huge_data.json
+        plugin_rel = (
+            ".opencode/plugins/harness_eval_telemetry.ts"
+            if oc_harness == "opencode_v2"
+            else ".opencode/plugin/harness_eval_telemetry.ts"
+        )
+        plugin_src = fmap[plugin_rel]
+        assert ".harness-eval/memory/huge_data.json" in plugin_src
+        if oc_harness == "opencode":
+            orch_perm = oc_cfg["agent"]["root_orchestrator"]["permission"]
+            assert orch_perm["write"][".harness-eval/memory/huge_data.json"] == "allow"
+            assert oc_cfg["agent"]["coder"]["permission"]["write"]["docs/GIANT_MEM.md"] == "deny"
+        else:
+            orch_perms = oc_cfg["agents"]["root_orchestrator"]["permissions"]
+            assert {
+                "action": "write",
+                "resource": ".harness-eval/memory/huge_data.json",
+                "effect": "allow",
+            } in orch_perms
+            assert {
+                "action": "write",
+                "resource": "docs/GIANT_MEM.md",
+                "effect": "deny",
+            } in oc_cfg["agents"]["coder"]["permissions"]
+
+    cc_res = compile_architecture(bp, "claude_code")
+    cc_map = {f.relative_path: f.content for f in cc_res.files}
+    assert "@.harness-eval/memory/project_memory.md" in cc_map["CLAUDE.md"]
+    assert "@.harness-eval/memory/huge_data.json" not in cc_map["CLAUDE.md"]
+    assert "@docs/GIANT_MEM.md" not in cc_map["CLAUDE.md"]
+    assert ".harness-eval/memory/huge_data.json" in cc_map
+    assert "docs/GIANT_MEM.md" in cc_map
+    assert "`huge_json_store`" in cc_map["CLAUDE.md"]
+    assert any("Skipped startup preload" in n and "giant_md_store" in n for n in cc_res.notes)
+
+
+def test_topology_config_caps_large_seed_content_preserving_hashes_and_seed_files(tmp_path: Path):
+    large_shared = "x" * (TOPOLOGY_CONFIG_MAX_SEED_BYTES + 500)
+    large_priv = "y" * (TOPOLOGY_CONFIG_MAX_SEED_BYTES + 300)
+    small_exact = "z" * TOPOLOGY_CONFIG_MAX_SEED_BYTES
+
+    bp = AgentArchitecture(
+        metadata=BlueprintMetadata(id="seed-cap-arch", name="Seed Cap Arch"),
+        orchestrator=OrchestratorSpec(
+            id="root_orchestrator",
+            private_memory=[
+                MemoryStoreSpec(
+                    id="orch_big_priv",
+                    backend="file",
+                    kind="working",
+                    lifetime="session",
+                    format="markdown",
+                    seed_content=large_priv,
+                )
+            ],
+        ),
+        subagents=[
+            SubagentSpec(id="coder", name="Coder", system_prompt="Code."),
+        ],
+        memory_stores=[
+            MemoryStoreSpec(
+                id="big_shared",
+                backend="file",
+                kind="semantic",
+                lifetime="persistent",
+                format="markdown",
+                seed_content=large_shared,
+            ),
+            MemoryStoreSpec(
+                id="small_shared",
+                backend="file",
+                kind="semantic",
+                lifetime="persistent",
+                format="markdown",
+                seed_content=small_exact,
+            ),
+        ],
+    )
+
+    comp = compile_architecture(bp, "opencode_v2")
+    ws = tmp_path / "seed_cap_ws"
+    deploy_compiled_files(comp, ws, preserve_existing_memory=False)
+
+    topo_cfg = json.loads((ws / ".harness-eval" / "topology_config.json").read_text(encoding="utf-8"))
+    tc_stores = {m["id"]: m for m in topo_cfg["memory_stores"]}
+    assert tc_stores["big_shared"]["seed_content"] == ""
+    assert tc_stores["small_shared"]["seed_content"] == small_exact
+
+    tc_privs = {
+        m["id"]: m
+        for m in topo_cfg["agent_memories"]["root_orchestrator"]["private_memory"]
+    }
+    assert tc_privs["orch_big_priv"]["seed_content"] == ""
+
+    # Seed hashes and deployed seed files remain complete
+    assert ".harness-eval/memory/big_shared.md" in topo_cfg["memory_seed_hashes"]
+    assert ".harness-eval/memory/root_orchestrator/orch_big_priv.md" in topo_cfg["memory_seed_hashes"]
+    assert (ws / ".harness-eval" / "memory" / "big_shared.md").read_text(encoding="utf-8") == large_shared + "\n"
+    assert (ws / ".harness-eval" / "memory" / "root_orchestrator" / "orch_big_priv.md").read_text(encoding="utf-8") == large_priv + "\n"
+    assert (ws / ".harness-eval" / "memory" / "small_shared.md").read_text(encoding="utf-8") == small_exact + "\n"
+
+
+def test_preload_in_context_yaml_compat_and_directory_importer_roundtrip(tmp_path: Path):
+    bp = AgentArchitecture(
+        metadata=BlueprintMetadata(id="preload-rt", name="Preload RT"),
+        orchestrator=OrchestratorSpec(
+            id="root_orchestrator",
+            memory_access=[
+                AgentMemoryBinding(memory_id="auto_md", access="read_write"),
+                AgentMemoryBinding(memory_id="never_md", access="read_write"),
+                AgentMemoryBinding(memory_id="always_json", access="read_write"),
+            ],
+        ),
+        subagents=[SubagentSpec(id="coder", name="Coder", system_prompt="Code.")],
+        memory_stores=[
+            MemoryStoreSpec(
+                id="auto_md",
+                backend="file",
+                kind="semantic",
+                lifetime="persistent",
+                format="markdown",
+                preload_in_context=None,
+            ),
+            MemoryStoreSpec(
+                id="never_md",
+                backend="file",
+                kind="semantic",
+                lifetime="persistent",
+                format="markdown",
+                preload_in_context=False,
+            ),
+            MemoryStoreSpec(
+                id="always_json",
+                backend="file",
+                kind="working",
+                lifetime="session",
+                format="json",
+                preload_in_context=True,
+                seed_content="{}\n",
+            ),
+        ],
+    )
+
+    # 1. YAML compaction: None omitted, True/False preserved
+    raw_yaml = blueprint_to_yaml(bp)
+    assert "preload_in_context: false" in raw_yaml
+    assert "preload_in_context: true" in raw_yaml
+    assert "preload_in_context: null" not in raw_yaml
+    reloaded = yaml_to_blueprint(raw_yaml)
+    by_id = {m.id: m for m in reloaded.memory_stores}
+    assert by_id["auto_md"].preload_in_context is None
+    assert by_id["never_md"].preload_in_context is False
+    assert by_id["always_json"].preload_in_context is True
+
+    # 2. Directory importer round-trip via topology_config.json AND Section 6c fallback
+    for harness in ("claude_code", "opencode_v2"):
+        comp = compile_architecture(bp, harness)
+        fmap = {f.relative_path: f.content for f in comp.files}
+        contract_file = "CLAUDE.md" if harness == "claude_code" else "AGENTS.md"
+        assert "preload_in_context=False" in fmap[contract_file]
+        assert "preload_in_context=True" in fmap[contract_file]
+
+        ws_tc = tmp_path / f"ws_tc_{harness}"
+        deploy_compiled_files(comp, ws_tc, preserve_existing_memory=False)
+        imp_tc = preview_import_directory(str(ws_tc), harness=harness)
+        assert imp_tc.diagnostics.used_topology_config is True
+        tc_map = {m.id: m for m in imp_tc.blueprint.memory_stores}
+        assert tc_map["auto_md"].preload_in_context is None
+        assert tc_map["never_md"].preload_in_context is False
+        assert tc_map["always_json"].preload_in_context is True
+
+        # Remove topology_config.json -> Section 6c fallback
+        (ws_tc / ".harness-eval" / "topology_config.json").unlink()
+        imp_fb = preview_import_directory(str(ws_tc), harness=harness)
+        assert imp_fb.diagnostics.used_topology_config is False
+        fb_map = {m.id: m for m in imp_fb.blueprint.memory_stores}
+        assert fb_map["auto_md"].preload_in_context is None
+        assert fb_map["never_md"].preload_in_context is False
+        assert fb_map["always_json"].preload_in_context is True
+
+
+def test_mcp_preload_warnings_and_upsert_blueprint_memory_param(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Existing blueprints emit zero memory-preload warnings (and migrated showcase blueprints emit zero warnings overall)
+    loaded_todo = get_blueprint("to-do-sdlc")
+    assert loaded_todo is not None
+    assert not any("preload" in w.lower() for w in _collect_blueprint_warnings(loaded_todo[0]))
+    loaded_react_py = get_blueprint("memory-augmented-sdlc-react-python")
+    assert loaded_react_py is not None
+    assert _collect_blueprint_warnings(loaded_react_py[0]) == []
+
+    _setup_isolated_env(tmp_path, monkeypatch)
+
+    res_build = json.loads(
+        describe_and_build_system(
+            description="Preload MCP test system",
+            system_id="mcp-preload-sys",
+            system_name="MCP Preload Sys",
+            target_harness="opencode_v2",
+            topology_pattern="generator-verifier-loop",
+            save=True,
+        )
+    )
+    assert res_build["status"] == "success"
+
+    # Auto-excluded working JSON store returns no warning
+    res_auto_json = json.loads(
+        upsert_blueprint_memory(
+            blueprint_id="mcp-preload-sys",
+            memory_id="session_scratch",
+            scope="shared",
+            backend="file",
+            kind="working",
+            lifetime="session",
+            format="json",
+            seed_content='{"entries": []}',
+            preload_in_context=None,
+        )
+    )
+    assert res_auto_json["status"] == "success"
+    assert res_auto_json["warnings"] == []
+
+    # Explicit False persists cleanly with no warnings
+    res_false = json.loads(
+        upsert_blueprint_memory(
+            blueprint_id="mcp-preload-sys",
+            memory_id="decisions_md",
+            scope="shared",
+            backend="file",
+            kind="semantic",
+            lifetime="persistent",
+            format="markdown",
+            preload_in_context=False,
+        )
+    )
+    assert res_false["status"] == "success"
+    assert res_false["warnings"] == []
+    bp_after_false = get_blueprint("mcp-preload-sys")[0]
+    assert next(m for m in bp_after_false.memory_stores if m.id == "decisions_md").preload_in_context is False
+
+    # Explicit True on JSON triggers context-overflow warning in _collect_blueprint_warnings
+    res_true_json = json.loads(
+        upsert_blueprint_memory(
+            blueprint_id="mcp-preload-sys",
+            memory_id="session_scratch",
+            scope="shared",
+            backend="file",
+            kind="working",
+            lifetime="session",
+            format="json",
+            seed_content='{"entries": []}',
+            preload_in_context=True,
+        )
+    )
+    assert res_true_json["status"] == "success"
+    assert any("preload_in_context=True" in w and "session_scratch" in w for w in res_true_json["warnings"])
+    bp_after_true = get_blueprint("mcp-preload-sys")[0]
+    assert next(m for m in bp_after_true.memory_stores if m.id == "session_scratch").preload_in_context is True
+    assert any("preload_in_context=True" in w for w in _collect_blueprint_warnings(bp_after_true))
+

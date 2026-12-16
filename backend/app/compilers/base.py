@@ -2243,6 +2243,8 @@ class HarnessAdapter(ABC):
                         loc_parts.append(f"write_scope: `{store.mcp_write_scope}/`")
                     loc_str = f" ({', '.join(loc_parts)})" if loc_parts else ""
                     flags: List[str] = [f"flush_on_compact={store.flush_on_compact}", f"flush_on_stop={store.flush_on_stop}", f"track_in_git={store.track_in_git}"]
+                    if store.backend == "file" and store.preload_in_context is not None:
+                        flags.append(f"preload_in_context={store.preload_in_context}")
                     if store.max_entries is not None:
                         flags.append(f"max_entries={store.max_entries}")
                     if store.retention_policy:

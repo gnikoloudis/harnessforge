@@ -655,12 +655,14 @@ hooks:
           "Least-Privilege R vs. RW Enforcement & Contradiction Helper: Grant Read-Only (R) to Reviewers/Planners and Read/Write (RW) to Builders/Coordinators. Toggling R <-> RW updates stale guidance automatically, and Memory Manager shows an amber banner with a 1-click 'Fix Wording' button if shared RW grants conflict with read-only role/prompt text.",
           "Automatic Flush Triggers: Enable 'Flush on Compact' (triggers at orchestrator.budgets.context_compaction_threshold_pct via PreCompact) and 'Flush on Stop' so important discoveries aren't lost.",
           "One-Click /remember & /recall Skills: Toggle 'auto_generate_memory_skills' to compile ready-to-use /remember and /recall slash skills from your blueprint's memory bindings and active memory flows.",
+          "Startup Context Preload (Auto / Never preload / Always preload): Shared file stores default to Auto — compact (<= 64 KiB) persistent non-working Markdown files preload at startup, while JSON files, working/session scratchpads, private stores, and > 64 KiB seeds load on demand via /recall (forcing Always preload on JSON or > 64 KiB files shows an amber context-overflow warning). For large queryable JSON corpora, prefer the `memory-sqlite` MCP backend or keep a lightweight Markdown index store alongside workspace files.",
           "Shared vs. Agent Private: Shared stores appear as Rose canvas nodes wired to multiple agents; Agent Private stores stay encapsulated inside one agent unless promoted to Shared.",
         ],
         technicalSummary:
           "First-class MemoryStoreSpec definitions live in blueprint.memory_stores[] (shared, canvas key `memory:<id>`) and agent.private_memory[] (private), with optional inline `mcp_server` (`MCPServerSpec`), bound via agent.memory_access[] (`read` | `read_write`, `instructions`), and connected by blueprint.memory_flows[] (`MemoryFlowSpec`).",
         technicalBullets: [
           "File backend resolves default paths to `.harness-eval/memory/<id>.<md|json>` (shared) or `.harness-eval/memory/<agent_id>/<id>.<md|json>` (private); `track_in_git: false` adds non-.harness-eval paths to `CompilationResult.memory_excludes` and preserves existing user files via `preserve_if_exists`.",
+          "Startup preload & seed capping: `MemoryStoreSpec.preload_in_context` (`None | true | false`) drives `should_preload_memory_store()` (mirrored by `shouldPreloadMemoryStore()`), gating `CLAUDE.md` `@` imports and `opencode.json['instructions']` with `MEMORY_PRELOAD_MAX_SEED_BYTES` (`65_536` / 64 KiB), while `_serialize_store_for_topology_config()` strips `seed_content` > `TOPOLOGY_CONFIG_MAX_SEED_BYTES` (`8_192` / 8 KiB) in `topology_config.json` without altering deployed seed files or `memory_seed_hashes`.",
           "Runtime guardrails in `.harness-eval/hook_runner.py` enforce `read` vs `read_write` access on PreToolUse writes, track `written_memory_store_ids` in `state.json`, emit `PreCompact` reminders (including active flows), and block or remind on `Stop` for unwritten `memory_flows` targets.",
           "One-click Memory presets scaffold Project Knowledge, Episodic Lessons, Session Scratchpad, Knowledge Graph MCP (inline `memory-kg`), and Obsidian Vault MCP (inline `memory-obsidian-vault` with folder-scoped `mcp_write_scope` writes and full-vault reads) as single-box Rose nodes.",
         ],
@@ -1275,7 +1277,7 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     practicalDefinition:
       "Choose how memory is stored from one unified Storage Type selector: local Markdown/JSON workspace files ('file'), harness-native memory ('native'), or a self-contained single-box MCP backend ('mcp_server' inline for Obsidian Vault/REST, Knowledge Graph, SQLite, or Mem0).",
     technicalDefinition:
-      "`MemoryBackend`: `'file' | 'native' | 'mcp'`; `'file'` supports `path`, `format`, `track_in_git`, `seed_content`, and `preserve_if_exists`; `'mcp'` embeds `mcp_server` (`MCPServerSpec`, auto-syncing `mcp_server_id`) and optional `mcp_write_scope` (full-store reads + fail-closed subfolder writes).",
+      "`MemoryBackend`: `'file' | 'native' | 'mcp'`; `'file'` supports `path`, `format`, `track_in_git`, `seed_content`, `preload_in_context`, and `preserve_if_exists`; `'mcp'` embeds `mcp_server` (`MCPServerSpec`, auto-syncing `mcp_server_id`) and optional `mcp_write_scope` (full-store reads + fail-closed subfolder writes).",
   },
   {
     term: "Memory Flush & PreCompact",

@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import re
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import Field, field_validator, model_validator
 
 from app.utils.unicode import SanitizedBaseModel, sanitize_unicode_data
@@ -209,6 +209,12 @@ def _validate_safe_relative_memory_path(v: Any) -> Optional[str]:
     return normalized
 
 
+# Cap startup instruction preloading at 64 KiB to avoid LLM context overflow, while stripping
+# >8 KiB seeds from `.harness-eval/topology_config.json` keeps runtime hook_runner.py re-parsing fast.
+MEMORY_PRELOAD_MAX_SEED_BYTES: int = 65_536
+TOPOLOGY_CONFIG_MAX_SEED_BYTES: int = 8_192
+
+
 class MemoryStoreSpec(SanitizedBaseModel):
     """First-class persistent or session memory store definition."""
 
@@ -230,6 +236,10 @@ class MemoryStoreSpec(SanitizedBaseModel):
         description="When False, non-.harness-eval file paths are excluded from benchmark evaluation diffs",
     )
     seed_content: str = Field(default="", description="Initial seed text when deploying the file-backed store")
+    preload_in_context: Optional[bool] = Field(
+        default=None,
+        description="Whether to preload this file-backed store into startup instructions (None=auto: preload persistent Markdown <=64 KiB, load JSON/working/session on demand via /recall)",
+    )
 
     # Native-backed options
     native_scope: Optional[NativeMemoryScope] = Field(default=None)
@@ -299,6 +309,37 @@ def resolve_memory_mcp_server_id(store: MemoryStoreSpec) -> Optional[str]:
             return cleaned
     cleaned_legacy = (store.mcp_server_id or "").strip()
     return cleaned_legacy or None
+
+
+def should_preload_memory_store(store: MemoryStoreSpec) -> Tuple[bool, Optional[str]]:
+    """Determine whether a shared memory store should be preloaded into startup context instructions."""
+    if store.backend != "file":
+        return (False, None)
+    seed_bytes = len((store.seed_content or "").encode("utf-8", errors="ignore"))
+    if store.preload_in_context is False:
+        return (False, None)
+    if store.preload_in_context is True:
+        # Warn when forcing preload on JSON or >64 KiB files, which risk overflowing startup LLM context.
+        if store.format == "json" or seed_bytes > MEMORY_PRELOAD_MAX_SEED_BYTES:
+            return (
+                True,
+                f"Warning: memory store `{store.id}` has preload_in_context=True ({store.format}, seed={seed_bytes} bytes); "
+                "preloading JSON or large files into startup instructions can overflow LLM context.",
+            )
+        return (True, None)
+    # Auto mode (store.preload_in_context is None): exclude JSON, mutable working/session scratchpads
+    # (which invalidate prompt caches and rarely belong in global system context), and >64 KiB seeds.
+    if store.format == "json":
+        return (False, None)
+    if store.kind == "working" or store.lifetime == "session":
+        return (False, None)
+    if seed_bytes > MEMORY_PRELOAD_MAX_SEED_BYTES:
+        return (
+            False,
+            f"Skipped startup preload for file memory store `{store.id}` because seed_content exceeds "
+            f"{MEMORY_PRELOAD_MAX_SEED_BYTES} bytes ({seed_bytes} bytes); agents will read it on demand via `/recall` or `read`.",
+        )
+    return (True, None)
 
 
 class MemoryFlowSpec(SanitizedBaseModel):

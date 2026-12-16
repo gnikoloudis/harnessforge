@@ -24,6 +24,7 @@ from app.schemas.blueprint import (
     CompiledFile,
     HarnessType,
     resolve_effective_memory_path,
+    should_preload_memory_store,
 )
 
 
@@ -88,10 +89,18 @@ class ClaudeCodeAdapter(HarnessAdapter):
 
         # 1. CLAUDE.md (Root Orchestrator & Topology Routing Contract)
         claude_md_content = self.render_routing_contract_markdown(blueprint, compiled_registry=registry)
+        # Gate CLAUDE.md @ imports via should_preload_memory_store() so JSON/working/session/oversized seeds
+        # stay on-demand via /recall instead of bloating startup context.
         claude_import_paths: List[str] = []
+        memory_preload_notes: List[str] = []
         for m in blueprint.memory_stores:
             eff_p = resolve_effective_memory_path(m)
-            if eff_p and m.backend == "file" and eff_p not in claude_import_paths:
+            if not eff_p or m.backend != "file":
+                continue
+            preload, preload_note = should_preload_memory_store(m)
+            if preload_note and preload_note not in memory_preload_notes:
+                memory_preload_notes.append(preload_note)
+            if preload and eff_p not in claude_import_paths:
                 claude_import_paths.append(eff_p)
         if claude_import_paths:
             import_lines = "\n".join(f"@{p}" for p in claude_import_paths)
@@ -389,6 +398,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
                 f"Generated {len(blueprint.subagents)} subagent(s) under .claude/agents/",
                 "Injected dual-mode PreToolUse/PostToolUse/SubagentStop/Stop hooks in .claude/settings.local.json",
                 *skill_notes,
+                *memory_preload_notes,
             ],
             memory_excludes=memory_excludes,
         )

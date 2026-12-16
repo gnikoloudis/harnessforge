@@ -1105,6 +1105,11 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
             flush_compact = "flush_on_compact=True" in flags_raw
             flush_stop = "flush_on_stop=True" in flags_raw
             track_git = "track_in_git=True" in flags_raw
+            preload_val: Optional[bool] = (
+                True
+                if "preload_in_context=True" in flags_raw
+                else (False if "preload_in_context=False" in flags_raw else None)
+            )
             try:
                 result["memory_stores"].append(
                     MemoryStoreSpec(
@@ -1117,6 +1122,7 @@ def _parse_routing_contract_markdown(raw_md: str, harness: str) -> Dict[str, Any
                         path=path_val,
                         format="json" if (path_val and path_val.endswith(".json")) else "markdown",
                         track_in_git=track_git,
+                        preload_in_context=preload_val,
                         native_scope=native_scope,  # type: ignore[arg-type]
                         mcp_server_id=mcp_srv_id,
                         mcp_write_scope=write_scope_val,

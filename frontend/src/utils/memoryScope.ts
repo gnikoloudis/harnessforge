@@ -14,6 +14,19 @@ import {
   type AgentKind,
 } from "./mcpScope";
 
+// Mirrors backend MEMORY_PRELOAD_MAX_SEED_BYTES and should_preload_memory_store() in backend/app/schemas/blueprint.py.
+export const MEMORY_PRELOAD_MAX_SEED_BYTES = 65536;
+
+export function shouldPreloadMemoryStore(store: MemoryStoreSpec): boolean {
+  if (store.backend !== "file") return false;
+  if (store.preload_in_context === false) return false;
+  if (store.preload_in_context === true) return true;
+  if (store.format === "json") return false;
+  if (store.kind === "working" || store.lifetime === "session") return false;
+  const seedBytes = new TextEncoder().encode(store.seed_content || "").length;
+  return seedBytes <= MEMORY_PRELOAD_MAX_SEED_BYTES;
+}
+
 export interface MemoryTemplatePreset {
   templateId:
     | "project-knowledge"
@@ -499,6 +512,8 @@ export function cloneMemoryStoreSpec(
     format: store.format || "markdown",
     track_in_git: Boolean(store.track_in_git),
     seed_content: store.seed_content || "",
+    preload_in_context:
+      store.preload_in_context === undefined ? null : store.preload_in_context,
     native_scope: store.native_scope ?? null,
     auto_memory_enabled:
       store.auto_memory_enabled === undefined ? null : store.auto_memory_enabled,
@@ -531,6 +546,7 @@ export function createDefaultMemoryStore(
     format: overrides?.format ?? "markdown",
     track_in_git: overrides?.track_in_git ?? false,
     seed_content: overrides?.seed_content ?? "",
+    preload_in_context: overrides?.preload_in_context ?? null,
     native_scope: overrides?.native_scope ?? null,
     auto_memory_enabled: overrides?.auto_memory_enabled ?? null,
     mcp_server_id: inlineMcp?.id ?? overrides?.mcp_server_id ?? null,
