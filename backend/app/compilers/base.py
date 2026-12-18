@@ -819,6 +819,8 @@ def build_standard_mcp_servers_map(
                 }
             if srv.env:
                 entry["env"] = resolve_mcp_env(srv.env, workspace_dir)
+            if srv.timeout is not None:
+                entry["timeout"] = srv.timeout
             mcp_servers_map[srv.id] = entry
         else:
             entry = {
@@ -830,6 +832,8 @@ def build_standard_mcp_servers_map(
                 entry["cwd"] = resolved_cwd
             if srv.env:
                 entry["env"] = resolve_mcp_env(srv.env, workspace_dir)
+            if srv.timeout is not None:
+                entry["timeout"] = srv.timeout
             mcp_servers_map[srv.id] = entry
     return mcp_servers_map
 

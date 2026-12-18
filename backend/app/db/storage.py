@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import tempfile
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 import yaml
 
 from app.config import BLUEPRINTS_DIR, TASKS_DIR, ensure_directories
@@ -58,6 +58,18 @@ def _atomic_write_text(target_path: Path, content: str) -> None:
 def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
     data = sanitize_unicode_data(blueprint.model_dump(mode="json"))
 
+    def _compact_mcp_server_dict(srv_dict: Any) -> None:
+        if not isinstance(srv_dict, dict):
+            return
+        if srv_dict.get("timeout") is None:
+            srv_dict.pop("timeout", None)
+
+    def _compact_mcp_server_list(raw_list: Any) -> None:
+        if not isinstance(raw_list, list):
+            return
+        for srv in raw_list:
+            _compact_mcp_server_dict(srv)
+
     def _compact_memory_store_list(raw_list: Any) -> None:
         if not isinstance(raw_list, list):
             return
@@ -66,6 +78,8 @@ def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
                 continue
             if item.get("mcp_server") is None:
                 item.pop("mcp_server", None)
+            else:
+                _compact_mcp_server_dict(item.get("mcp_server"))
             if item.get("preload_in_context") is None:
                 item.pop("preload_in_context", None)
 
@@ -115,6 +129,8 @@ def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
                         if bf.get("executable") is None:
                             bf.pop("executable", None)
 
+    _compact_mcp_server_list(data.get("mcp_servers"))
+
     if not data.get("memory_stores"):
         data.pop("memory_stores", None)
     else:
@@ -127,6 +143,7 @@ def blueprint_to_yaml(blueprint: AgentArchitecture) -> str:
     def _compact_agent_memory_fields(agent_dict: Any) -> None:
         if not isinstance(agent_dict, dict):
             return
+        _compact_mcp_server_list(agent_dict.get("embedded_mcp_servers"))
         if not agent_dict.get("memory_access"):
             agent_dict.pop("memory_access", None)
         if not agent_dict.get("private_memory"):

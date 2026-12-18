@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.config import ROOT_DIR
-from app.schemas.blueprint import MCPServerSpec
+from app.schemas.blueprint import MCPServerSpec, parse_optional_mcp_timeout
 from app.utils.unicode import json_loads_sanitized, read_text_sanitized
 
 # Built-in Standard Presets for common agentic workflows
@@ -191,6 +191,7 @@ def _parse_mcp_servers_from_file(cfg_path: Path) -> List[MCPServerSpec]:
                     url=url,
                     headers=headers,
                     env=env,
+                    timeout=parse_optional_mcp_timeout(spec.get("timeout"), strict=False),
                 )
             )
         return parsed
@@ -341,6 +342,7 @@ def resolve_mcp_spec(
             url=custom_override.get("url"),
             headers=headers_val,
             env=custom_override.get("env", {}),
+            timeout=parse_optional_mcp_timeout(custom_override.get("timeout"), strict=False),
         )
 
     all_servers = {srv.id: srv for srv in get_all_available_mcp_servers(workspace_dir)}

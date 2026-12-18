@@ -83,6 +83,7 @@ from app.schemas.blueprint import (
     VisualLayout,
     canonical_model_harness,
     compact_pattern_config_dict,
+    parse_optional_mcp_timeout,
     validate_safe_slug_id,
 )
 from app.schemas.evaluation import RunMode
@@ -124,6 +125,7 @@ _MCP_CONFIG_KEYS = frozenset({
     "headers",
     "env",
     "environment",
+    "timeout",
 })
 
 
@@ -176,6 +178,7 @@ def _normalize_mcp_override_dict(mcp_id: str, cfg: Dict[str, Any]) -> Dict[str, 
         "url": str(url_val).strip() if (transport != "stdio" and url_val) else None,
         "headers": headers if transport != "stdio" else {},
         "env": env,
+        "timeout": parse_optional_mcp_timeout(cfg.get("timeout"), strict=True),
     }
 
 
@@ -890,6 +893,7 @@ def list_mcp_catalog(workspace_dir: str = "") -> str:
             "args": s.args,
             **({"cwd": s.cwd} if s.cwd else {}),
             **({"url": s.url} if s.url else {}),
+            **({"timeout": s.timeout} if s.timeout is not None else {}),
             "env": {k: "***" if "token" in k.lower() or "key" in k.lower() else v for k, v in s.env.items()},
         }
         for s in servers

@@ -29,6 +29,7 @@ dev = [
 [project.scripts]
 harnessforge = "app.cli:app"
 harnessforge-mcp = "app.mcp.server:main"
+task-outcome-mcp = "app.mcp.memory_mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

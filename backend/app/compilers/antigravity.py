@@ -15,8 +15,9 @@ Compiles AgentArchitecture into official Antigravity pure plugin architecture:
 from __future__ import annotations
 
 import json
+import re
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from app.compilers.base import HarnessAdapter
 from app.compilers.hook_templates import generate_harness_eval_bundle
@@ -26,10 +27,93 @@ from app.schemas.blueprint import (
     CompilationResult,
     CompiledFile,
     HarnessType,
+    MCPServerSpec,
     effective_memory_bindings_for_agent,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
 )
+
+
+ANTIGRAVITY_MAX_MCP_TOOL_NAME_LEN: int = 64
+ANTIGRAVITY_RECOMMENDED_MIN_TOOL_BUDGET: int = 24
+_ANTIGRAVITY_MCP_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def _known_longest_mcp_tool(srv: MCPServerSpec) -> Optional[str]:
+    """Return the longest known tool name for well-known MCP servers, or None for custom servers."""
+    sid = (srv.id or "").strip().lower()
+    cmd_and_args = " ".join([srv.command or "", *(srv.args or [])]).lower()
+
+    if re.search(r"(?:^|__)harnessforge(?:_\d+)?$", sid) or "app.mcp.server" in cmd_and_args:
+        return "evaluate_workspace_deliverables"
+    if (
+        re.search(r"(?:^|__)(?:task-outcome-memory|tom)(?:_\d+)?$", sid)
+        or "app.mcp.memory_mcp_server" in cmd_and_args
+    ):
+        return "prepare_retry_plan"
+    if re.search(r"(?:^|__)playwright(?:_\d+)?$", sid) or "@playwright/mcp" in cmd_and_args:
+        return "browser_console_messages"
+    if re.search(r"(?:^|__)memory-kg(?:_\d+)?$", sid) or "@modelcontextprotocol/server-memory" in cmd_and_args:
+        return "delete_observations"
+    if re.search(r"(?:^|__)code-graph(?:_\d+)?$", sid) or "@sdsrs/code-graph" in cmd_and_args:
+        return "semantic_code_search"
+    if re.search(r"(?:^|__)memory-obsidian-vault(?:_\d+)?$", sid) or "mcpvault" in cmd_and_args:
+        return "list_directory_contents"
+    return None
+
+
+def check_antigravity_mcp_tool_name_limits(
+    plugin_id: str,
+    specs: Sequence[MCPServerSpec],
+) -> List[str]:
+    """Validate Antigravity qualified MCP tool-name budgets and env timeout placement without renaming IDs."""
+    if not specs:
+        return []
+
+    warnings: List[str] = []
+    for srv in specs:
+        base_name = f"mcp_{plugin_id}_{srv.id}"
+        if not _ANTIGRAVITY_MCP_NAME_RE.match(base_name):
+            warnings.append(
+                f"Warning: Antigravity MCP server `{srv.id}` with blueprint ID `{plugin_id}` produces "
+                f"invalid qualified tool prefix `{base_name}` (only `[a-zA-Z0-9_-]` characters are valid; "
+                "dots `.` or special characters may be rejected). Shorten/sanitize the blueprint ID or MCP "
+                "server ID, or configure this server in global `~/.gemini/config/mcp_config.json`."
+            )
+
+        prefix = f"{base_name}_"
+        prefix_len = len(prefix)
+        remaining = ANTIGRAVITY_MAX_MCP_TOOL_NAME_LEN - prefix_len
+        safe_remaining = max(remaining, 0)
+
+        known_tool = _known_longest_mcp_tool(srv)
+        if known_tool is not None:
+            total_len = prefix_len + len(known_tool)
+            if total_len > ANTIGRAVITY_MAX_MCP_TOOL_NAME_LEN:
+                warnings.append(
+                    f"Warning: Antigravity MCP server `{srv.id}` has qualified tool prefix `{prefix}` "
+                    f"({prefix_len} chars, {safe_remaining} chars remaining of {ANTIGRAVITY_MAX_MCP_TOOL_NAME_LEN}), "
+                    f"so `{known_tool}` reaches {total_len} chars (> {ANTIGRAVITY_MAX_MCP_TOOL_NAME_LEN}). "
+                    "Shorten the blueprint ID or MCP server ID, or configure this server in global "
+                    "`~/.gemini/config/mcp_config.json`."
+                )
+        elif remaining < ANTIGRAVITY_RECOMMENDED_MIN_TOOL_BUDGET:
+            warnings.append(
+                f"Warning: Antigravity MCP server `{srv.id}` has qualified tool prefix `{prefix}` "
+                f"({prefix_len} chars), leaving only {safe_remaining} chars remaining out of "
+                f"{ANTIGRAVITY_MAX_MCP_TOOL_NAME_LEN} (recommended minimum: "
+                f"{ANTIGRAVITY_RECOMMENDED_MIN_TOOL_BUDGET} chars). Shorten the blueprint ID or MCP server ID, "
+                "or configure this server in global `~/.gemini/config/mcp_config.json`."
+            )
+
+        if srv.timeout is None and any(str(k).lower() == "timeout" for k in (srv.env or {})):
+            warnings.append(
+                f"Warning: Antigravity MCP server `{srv.id}` defines `timeout` inside `env`, where it is "
+                "passed as an env var rather than an MCP client timeout. Move it to top-level `timeout` "
+                "(integer ms, e.g. 240000)."
+            )
+
+    return warnings
 
 
 class AntigravityAdapter(HarnessAdapter):
@@ -476,6 +560,7 @@ class AntigravityAdapter(HarnessAdapter):
                 )
 
         if specs_to_emit:
+            notes.extend(check_antigravity_mcp_tool_name_limits(arch_id, specs_to_emit))
             mcp_servers_map = build_standard_mcp_servers_map(
                 specs_to_emit,
                 workspace_dir=workspace_dir,

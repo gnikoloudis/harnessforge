@@ -110,13 +110,40 @@ export function parseJsonLenient(raw: string): unknown {
   }
 }
 
+export function parseOptionalTimeoutMs(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || typeof raw === "boolean") {
+    return undefined;
+  }
+  let parsed: number;
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw)) {
+      return undefined;
+    }
+    parsed = raw;
+  } else if (typeof raw === "string") {
+    const cleaned = raw.trim();
+    if (!cleaned || !/^[+-]?\d+$/.test(cleaned)) {
+      return undefined;
+    }
+    parsed = Number.parseInt(cleaned, 10);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+      return undefined;
+    }
+  } else {
+    return undefined;
+  }
+  return parsed >= 1 ? parsed : undefined;
+}
+
 export function toStandardMcpEntry(srv: MCPServerSpec): Record<string, unknown> {
+  const timeout = parseOptionalTimeoutMs(srv.timeout);
   if (srv.transport === "sse" || srv.transport === "http") {
     return {
       type: srv.transport,
       url: srv.url || "",
       ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: srv.headers } : {}),
       ...(srv.env && Object.keys(srv.env).length > 0 ? { env: srv.env } : {}),
+      ...(timeout !== undefined ? { timeout } : {}),
     };
   }
   return {
@@ -124,6 +151,7 @@ export function toStandardMcpEntry(srv: MCPServerSpec): Record<string, unknown> 
     args: srv.args || [],
     ...(srv.cwd && srv.cwd.trim() ? { cwd: srv.cwd.trim() } : {}),
     ...(srv.env && Object.keys(srv.env).length > 0 ? { env: srv.env } : {}),
+    ...(timeout !== undefined ? { timeout } : {}),
   };
 }
 
@@ -252,6 +280,7 @@ export function parseMcpServersPayload(
       : transport === "stdio"
         ? `Stdio MCP server (${command || "npx"} ${args.slice(0, 2).join(" ")})`.trim()
         : `Remote MCP server (${urlVal || transport})`;
+    const timeout = parseOptionalTimeoutMs(cfg.timeout);
 
     deduped.set(id, {
       id,
@@ -263,6 +292,7 @@ export function parseMcpServersPayload(
       url: transport !== "stdio" ? urlVal || "" : undefined,
       headers: transport !== "stdio" ? headers : {},
       env,
+      ...(timeout !== undefined ? { timeout } : {}),
       _hasExplicitDescription: hasExplicitDescription,
     });
   }

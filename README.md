@@ -35,6 +35,7 @@
 > **User Manuals, Role Guides & Release Docs**
 > - **Business Analysts, Product Managers & Consultants (Zero Code):** Start with the **[Non-Technical User Manual](docs/NON_TECHNICAL_USER_MANUAL.md)** for a plain-English walkthrough of visual team design, copy-paste prompt playbooks, and no-code grading.
 > - **Engineers, Architects & Operators:** See the **[Full Technical User Guide](docs/USER_GUIDE.md)** for YAML schemas, per-tab workflows, CLI automation, and FastMCP integration.
+> - **TaskOutcomeMemory & Agent Retry Loop:** See **[`docs/TASK_OUTCOME_MEMORY.md`](docs/TASK_OUTCOME_MEMORY.md)** (plus [Antigravity](docs/examples/antigravity.mcp_config.json), [OpenCode v1](docs/examples/opencode.v1.json), and [OpenCode v2](docs/examples/opencode.v2.json) example configs) for standalone semantic outcome recall and LM Studio retry planning.
 > - **v1.0.0 Release Docs:** Read **[`RELEASE_NOTES.md`](RELEASE_NOTES.md)** for release highlights and **[`CHANGELOG.md`](CHANGELOG.md)** for the complete `v1.0.0` change log.
 
 ---
@@ -81,7 +82,7 @@ Every directed workflow arrow (`TopologyEdge`) carries an explicit `order` (`1..
 ### First-Class Blueprint Memory
 
 HarnessForge models persistent and ephemeral agent memory directly inside `AgentArchitecture` YAML and on the Studio canvas:
-- **3 Backends, Single-Box Embedded MCPs & 4 Memory Kinds:** Declare `file` (`.md`/`.json`), `native` (`project`/`user`/`local` harness memory), or self-contained single-box `mcp` (`MemoryStoreSpec.mcp_server` inline for Obsidian Vault, Obsidian REST API, Knowledge Graph, SQLite, Mem0, or custom MCP — no duplicate Purple `MCP` canvas node required) across **`semantic`**, **`episodic`**, **`working`**, and **`procedural`** memory kinds (`persistent` or `session` lifetime).
+- **3 Backends, Single-Box Embedded MCPs & 4 Memory Kinds:** Declare `file` (`.md`/`.json`), `native` (`project`/`user`/`local` harness memory), or self-contained single-box `mcp` (`MemoryStoreSpec.mcp_server` inline—supporting optional top-level `timeout` in ms—for Obsidian Vault, Obsidian REST API, Knowledge Graph, SQLite, Mem0, or custom MCP backends such as standalone [`TaskOutcomeMemory`](docs/TASK_OUTCOME_MEMORY.md) with no duplicate Purple `MCP` canvas node required) across **`semantic`**, **`episodic`**, **`working`**, and **`procedural`** memory kinds (`persistent` or `session` lifetime).
 - **Shared + Agent-Private Scoping, Memory-to-Memory Flows (`memory_flows`) & Least-Privilege `R` / `RW` Enforcement:** Share stores via `memory_stores` + `memory_access` (`read` [`R`] or `read_write` [`RW`]) or scope private stores inside an agent (`private_memory`). Connect Memory → Memory edges (`MemoryFlowSpec`: `promote`, `summarize`, `sync`, `archive`) with triggers (`on_stop_or_compact`, `on_stop`, `on_compact`, `on_demand`), optional executor assignment, and hard Stop write gates (`require_target_write_on_stop`). Optional `mcp_write_scope` enforces full-store reads alongside fail-closed subfolder-scoped writes across `.harness-eval/hook_runner.py`, OpenCode's TS plugin, and `trajectory.py`.
 - **Smart Startup-Context Preloading, `/remember` & `/recall` Skills + Compaction/Stop Flush Lifecycle:** `should_preload_memory_store()` (`preload_in_context`, mirrored in `shouldPreloadMemoryStore`) auto-preloads compact (`<= 64 KiB`) persistent non-`working` Markdown stores at startup while keeping `json`, `working`, `session`, and `> 64 KiB` file stores on-demand via `/recall` or `read` (and capping `topology_config.json` `seed_content` at `8 KiB` while keeping full seed files on disk). Automatically synthesizes `/recall` and `/remember` skills (including active Memory-to-Memory Flow instructions) when enabled, injects `SessionStart` recall reminders, surfaces active flows in `PreCompact`, and tracks `written_memory_store_ids` at runtime for `Stop` flow verification.
 - **Safe Workspace Persistence vs. Clean Sandbox Seeding:** Re-deploying into an existing workspace preserves persistent memory files by default (`preserve_existing_memory=True`), configurable via Studio **Deploy & Evaluate** (**Preserve existing memory** toggle), REST API (`POST /api/blueprints/{id}/export`), CLI (`--preserve-existing-memory/--no-preserve-existing-memory`), and MCP (`compile_and_deploy_system`). Disabling it safely purges `.harness-eval/memory/` and stale workspace file-backed memory paths (with path-traversal, `.git`, and symlink protections) before re-seeding, while benchmark sandboxes always seed fresh initial state (`preserve_existing_memory=False`) and exclude `track_in_git: false` non-`.harness-eval` memory from task diff scoring.
@@ -153,7 +154,7 @@ flowchart TD
 - **`dual`** *(default)*: Combines prompt contracts with deterministic runtime hook enforcement and live telemetry emission to `.harness-eval/telemetry.jsonl` (and HTTP SSE when Studio is running).
 - **Selectable OpenCode v1 (`opencode`) vs. OpenCode v2 (`opencode_v2`) & Least-Privilege Hardening:** Both V1 and V2 compile turn budgets as `steps` (never `max_turns`), subagents as `mode: subagent`, path-scoped file-memory `write`/`edit` exceptions (allowing writes solely to authorized `writable_memory_paths` when `allow_write=False`), narrowed read-only MCP tool permissions (`memory-kg` allowlists or generic write-verb denies), portable workspace-root stdio MCP `cwd` handling, `external_directory: "ask"`, `execute` lockdown when restricted, and orphan root `mcp.json` cleanup (`opencode.json` authoritative). V1 emits `HarnessForgeEvalPlugin`, while V2 emits ordered `permissions` rules (`shell` exact + `cmd *` allowlists with metacharacter denies) and `setup(ctx)` (`experimental.stopping` + `session.idle`/`session.execution.*`) wired directly to `.harness-eval/hook_runner.py`.
 - **Native Harness Memory Targets:** Compiles `CLAUDE.md` `@import` memory references (strictly for preload-eligible shared file stores passing `should_preload_memory_store`) + subagent `memory:` frontmatter + `autoMemoryEnabled` + `SessionStart`/`PreCompact` hooks for **Claude Code**, `.agents/plugins/<id>/rules/MEMORY.md` for **Antigravity**, `opencode.json["instructions"]` (preload-eligible shared file stores only) + OpenCode V1/V2 compaction/write guards for **OpenCode**, and shared `.harness-eval/memory/` seeds with SHA-256 `memory_seed_hashes` (while keeping non-preloaded stores on-demand and stripping `seed_content` > `8 KiB` from `topology_config.json` with full seed files preserved on disk).
-- **Antigravity Global MCP Deduplication & Telemetry Attribution:** By default (`skip_global_mcp_duplicates=True`), Antigravity compilation preserves full MCP docs/frontmatter while omitting servers already declared in `~/.gemini/config/mcp_config.json` or enabled `~/.gemini/config/plugins/*` from `.agents/plugins/<id>/mcp_config.json`, emits plugin-local `.agents/plugins/<id>/.harness-eval/` hook runtime files, attributes child conversations per `conversationId`, and overlays real `PLANNER_RESPONSE` token/cost usage from transcripts.
+- **Antigravity Global MCP Deduplication, 64-Char Tool-Name Guard & First-Class Top-Level `timeout`:** By default (`skip_global_mcp_duplicates=True`), Antigravity compilation preserves full MCP docs/frontmatter while omitting servers already declared in `~/.gemini/config/mcp_config.json` or enabled `~/.gemini/config/plugins/*` from `.agents/plugins/<id>/mcp_config.json`, emits plugin-local `.agents/plugins/<id>/.harness-eval/` hook runtime files, attributes child conversations per `conversationId`, and overlays real `PLANNER_RESPONSE` token/cost usage from transcripts. Post-deduplication, `check_antigravity_mcp_tool_name_limits()` validates emitted plugin servers without silent renaming—checking `^[a-zA-Z0-9_-]+$`, Antigravity's 64-character `mcp_<plugin>_<server>_<tool>` limit (plus a `24`-character minimum remaining tool budget for unknown/custom servers), and misplaced `env.timeout` keys. First-class top-level `MCPServerSpec.timeout` (integer ms) compiles cleanly across `.mcp.json` (Claude Code), `mcp_config.json` (Antigravity), and `opencode.json` (`opencode` & `opencode_v2`) for local and remote MCPs, compacts `timeout: None` out of `blueprint_to_yaml`, and round-trips through `frontend/src/utils/mcpJson.ts` and `directory_importer.py`.
 
 ### Directory-to-Architecture Reverse-Compiler (`Import Folder` / `harnessforge import-dir`)
 Already have agents configured in an existing repository? HarnessForge includes a deterministic + heuristic reverse-compiler (`backend/app/importers/directory_importer.py`):
@@ -333,7 +334,8 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 | `harnessforge import-dir <dir> [--harness auto\|antigravity\|claude_code\|opencode\|opencode_v2\|generic] [--plugin ID] [--id SLUG] [--name TITLE] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` | Reverse-compile an existing directory into a validated blueprint YAML with secret redaction and portable skill embedding |
 | `harnessforge run <arch_id> <task_id> [--harness ...] [--mode simulated_benchmark\|headless\|interactive] [--advisor/--no-advisor]` | Execute a benchmark in an isolated Git sandbox, score across 4 layers, and print AI Advisor v2 diff summary |
 | `harnessforge evaluate-dir <project_dir> [--task TASK_ID]` | Evaluate a deployed project directory using `.harness-eval/` telemetry & deliverables + AI Advisor |
-| `harnessforge mcp start [--transport stdio\|sse] [--port 8766]` | Start the FastMCP server (`stdio` default or `sse`) |
+| `harnessforge mcp start [--transport stdio\|sse\|streamable-http] [--port 8766]` | Start the FastMCP server (`stdio` default, `sse`, or `streamable-http`) |
+| `harnessforge mcp memory-start` *(or `task-outcome-mcp`)* | Start the standalone 3-tool `TaskOutcomeMemory` stdio MCP server (`app.mcp.memory_mcp_server`) |
 | `harnessforge mcp list` | Display all built-in MCP presets and host-detected MCP servers |
 
 </details>
@@ -369,7 +371,7 @@ Run via `harnessforge` (with `backend/.venv` activated) or `backend/.venv/Script
 `sqlite` &bull; `yahoofinance` &bull; `code-graph` (`npx -y @sdsrs/code-graph@latest serve`) &bull; `stitch` &bull; `postgres` &bull; `github` &bull; `playwright` (`npx -y @playwright/mcp@latest --headless`) &bull; `filesystem` &bull; `memory-kg` &bull; `memory-sqlite` &bull; `memory-mem0` &bull; `memory-obsidian-vault` (`npx -y @bitbonsai/mcpvault@latest ${OBSIDIAN_VAULT_PATH}`) &bull; `memory-obsidian-rest` (`uvx mcp-obsidian`) *(plus automatic host detection from workspace `mcp.json`, `.agent/mcp.json`, `.agents/mcp.json`, `opencode.json`, `~/.codegraphcontext/mcp.json`, and global Antigravity `~/.gemini/config/mcp_config.json` + enabled `~/.gemini/config/plugins/*/{mcp_config.json,.mcp.json}`)*.
 
 #### Cross-Platform `mcp.json` Configuration
-Replace `/path/to/harnessforge` with your local clone path (on Windows, use `C:/path/to/harnessforge/backend/.venv/Scripts/python.exe` with forward slashes):
+Replace `/path/to/harnessforge` with your local clone path (on Windows, use `C:/path/to/harnessforge/backend/.venv/Scripts/python.exe` with forward slashes). Optional top-level `"timeout"` (integer ms, e.g., `240000` for slow local LLM MCP servers) is supported natively on every server entry; for the standalone 3-tool retry-memory server (`app.mcp.memory_mcp_server`), see [`docs/TASK_OUTCOME_MEMORY.md`](docs/TASK_OUTCOME_MEMORY.md):
 
 ```json
 {
@@ -377,7 +379,8 @@ Replace `/path/to/harnessforge` with your local clone path (on Windows, use `C:/
     "harnessforge": {
       "command": "/path/to/harnessforge/backend/.venv/bin/python",
       "args": ["-m", "app.mcp.server"],
-      "cwd": "/path/to/harnessforge/backend"
+      "cwd": "/path/to/harnessforge/backend",
+      "timeout": 240000
     }
   }
 }
@@ -477,9 +480,9 @@ npm run build
 │   │   ├── db/             # SQLite run/telemetry DB & YAML storage
 │   │   ├── evaluator/      # 4-layer engine: deterministic, trajectory, judge, advisor + A/B matrix
 │   │   ├── importers/      # Directory-to-architecture reverse-compiler + secret redaction
-│   │   ├── mcp/            # FastMCP server (21 tools) & 13-preset catalog
+│   │   ├── mcp/            # FastMCP server (21 tools), standalone memory_mcp_server.py (3 tools) & 13-preset catalog
 │   │   ├── patterns/       # 7 canonical + 6 legacy pattern registry & scaffolder
-│   │   ├── runner/         # Isolated Git sandbox runner & transcript parsers
+│   │   ├── runner/         # Isolated Git sandbox runner, transcript parsers & agent_loop.py (MCP retry loop)
 │   │   ├── schemas/        # Pydantic v2 models (blueprint, task, evaluation)
 │   │   ├── cli.py          # Typer CLI entrypoint (`harnessforge`)
 │   │   ├── config.py       # AppUserConfig, token pricing, JudgeProviderConfig & binary overrides
@@ -493,7 +496,9 @@ npm run build
 ├── demos/                  # 3 runnable end-to-end MCP workflow scripts
 ├── docs/
 │   ├── assets/             # SVG hero banner & live Studio showcase screenshots
+│   ├── examples/           # TaskOutcomeMemory client templates (Antigravity Ollama & OpenCode v1/v2 LM Studio)
 │   ├── NON_TECHNICAL_USER_MANUAL.md
+│   ├── TASK_OUTCOME_MEMORY.md
 │   └── USER_GUIDE.md
 ├── CHANGELOG.md            # Keep a Changelog release history
 ├── LICENSE                 # MIT License
