@@ -102,7 +102,7 @@ Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to compl
 
 ### Step 2: Preview the Compiled Harness Files
 1. On the **outer-right vertical icon rail** of Tab 1, click **`Compile`** (`Compiled & Deploy`) and make sure the **`Preview Files`** sub-tab is active.
-2. Click between **`Claude Code`**, **`Antigravity (AGY)`**, **`OpenCode v1`** (`opencode`), and **`OpenCode v2`** (`opencode_v2`). When **`Antigravity (AGY)`** is selected, notice the **`Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)`** checkbox (checked by default) that omits servers already configured in `~/.gemini/config` from `.agents/plugins/<id>/mcp_config.json` while keeping full MCP docs and frontmatter intact.
+2. Click between **`Claude Code`**, **`Antigravity (AGY)`**, **`OpenCode v1`** (`opencode`), and **`OpenCode v2`** (`opencode_v2`). When **`Antigravity (AGY)`** is selected, notice the **`Skip global Antigravity MCP duplicates (reuse ~/.gemini/config)`** checkbox (checked by default) that omits servers already configured in `~/.gemini/config` from `.agents/plugins/<id>/mcp_config.json` while keeping full MCP docs and frontmatter intact. Any compilation warnings—such as `check_antigravity_mcp_tool_name_limits()` alerting when an emitted Antigravity plugin MCP server approaches/exceeds the 64-character `mcp_<plugin>_<server>_<tool>` limit or places `timeout` inside `env`—appear in the compilation notes list.
 3. Click the file pills (`CLAUDE.md`, `.claude/agents/planner.md`, `.claude/settings.local.json`, `.harness-eval/hook_runner.py`, `.agents/plugins/<id>/...`, `opencode.json`, `.opencode/agent(s)/*.md`, `.opencode/skills/*`, etc.) to inspect native files—or preview decoded binary skill images/assets cleanly inside the built-in asset viewer.
 
 ### Step 3: Run Your First Benchmark
@@ -164,8 +164,8 @@ Follow these 6 simple steps in the Web Studio (`http://localhost:5173`) to compl
   - Use clickable `{{var}}` chips (`{{architecture_name}}`, `{{architecture_id}}`, `{{orchestrator}}`, `{{subagents}}`, `{{skills}}`, `{{commands}}`, `{{config_file}}`, `{{plugin_prefix}}`, `{{plugin_manifest_note}}`, `{{harness}}`) plus pass-through `$ARGUMENTS` (rendered in a single pass leaving `${ENV}` and JSON braces untouched) and inspect the collapsible **Live Compiled Preview** across Claude Code (`.claude/commands/<slug>.md`), **OpenCode v1** (`.opencode/command/<slug>.md`), **OpenCode v2** (`.opencode/commands/<slug>.md`), and Antigravity (`.agents/plugins/<id>/skills/<slug>/SKILL.md` with `# Command: /<slug>`). Explicit commands override colliding skill slugs cleanly via `upsert_compiled_file`, emit Section 5b + `## Assigned Commands`, and populate `commands` & `bypass_stop_gate_commands` in `.harness-eval/topology_config.json` for boundary-safe Stop-gate bypass in `.harness-eval/hook_runner.py`.
   - Toggle command participation per agent under **Assigned Slash Commands** (`AgentCommandsConfigPanel`) inside the Node Inspector, and view Amber `/<slug>` badges directly on Orchestrator and Subagent canvas cards.
 - **MCP Scopes: Embedded (`embedded_mcp_servers`) vs. Independent (`mcp_servers`)**:
-  - Attach **Embedded MCPs** privately inside an individual agent's Inspector (`embedded_mcp_servers`, auto-namespaced if identical raw IDs appear on multiple agents), or wire **Independent MCPs** as shared purple canvas nodes (`mcp_servers`).
-  - Paste standard `{"mcpServers": {...}}` configs via the JSON Importer (with automatic `"/path/to/directory"` → `"${WORKSPACE}"` replacement) and promote or move/clone MCPs between Embedded and Independent scopes in one click. On OpenCode v1/v2, stdio MCP servers whose `cwd` points to the workspace root omit redundant shell `cd` wrappers automatically (`_is_workspace_root_cwd()`).
+  - Attach **Embedded MCPs** privately inside an individual agent's Inspector (`embedded_mcp_servers`, auto-namespaced if identical raw IDs appear on multiple agents), wire **Independent MCPs** as shared purple canvas nodes (`mcp_servers`), or embed an inline `mcp_server` inside a Rose `MemoryStoreSpec` (**Memory → Custom MCP Memory Server**).
+  - Paste standard `{"mcpServers": {...}}` configs via the JSON Importer (with automatic `"/path/to/directory"` → `"${WORKSPACE}"` replacement and preservation of optional top-level `"timeout"` in integer milliseconds, e.g. `240000`, via `mcpJson.ts`) and promote or move/clone MCPs between Embedded and Independent scopes in one click. On OpenCode v1/v2, stdio MCP servers whose `cwd` points to the workspace root omit redundant shell `cd` wrappers automatically (`_is_workspace_root_cwd()`).
 - **Permission Guardrails (`Read-Only` vs `Write: ON`) & Least-Privilege Scoping**:
   - For a multi-agent setup, uncheck **`Allow Direct File Write`** on the `Root Orchestrator` and on your `Planner` / `Verifier` subagents, leaving it checked **only** on your `Coder` subagent.
   - **OpenCode v1 & v2 Enforcement**: When a read-only agent holds declared `read_write` file memory stores (e.g., `session_notes` or a private scratchpad), OpenCode denies wildcard `*` writes/edits while granting scoped `write`/`edit` access solely to those authorized `writable_memory_paths` (and explicitly denies `readonly_memory_paths` on writable agents). Agents bound solely to `read` MCP memory stores (`memory-kg` or custom MCPs) receive narrowed read-only MCP tool permissions; shell allowlists emit exact `cmd` + `cmd *` rules with chaining/subshell metacharacter denies (`SHELL_CHAIN_METACHAR_RE`); and top-level `external_directory` defaults to `"ask"`.
@@ -381,7 +381,8 @@ Everything you can do in the Web Studio can also be automated from PowerShell us
 | **Import / reverse-compile a directory into a blueprint** | `.\.venv\Scripts\harnessforge.exe import-dir "D:\MyProject" --harness auto --dry-run` *(or `--harness antigravity\|claude_code\|opencode\|opencode_v2\|generic`)* |
 | **Run a benchmark & AI Advisor from terminal** | `.\.venv\Scripts\harnessforge.exe run planner-coder-verifier bugfix-auth-token --harness claude_code` |
 | **Evaluate a deployed project directory** | `.\.venv\Scripts\harnessforge.exe evaluate-dir "D:\MyProject" --task tba-focusflow-todo-app` |
-| **Start the FastMCP server** | `.\.venv\Scripts\harnessforge.exe mcp start [--transport stdio\|sse] [--port 8766]` |
+| **Start the FastMCP server** | `.\.venv\Scripts\harnessforge.exe mcp start [--transport stdio\|sse\|streamable-http] [--port 8766]` |
+| **Start the standalone `TaskOutcomeMemory` MCP server** | `.\.venv\Scripts\harnessforge.exe mcp memory-start` *(or installed script `task-outcome-mcp`)* |
 | **List built-in & host-detected MCP servers** | `.\.venv\Scripts\harnessforge.exe mcp list` |
 | **Start the Backend API server** | `.\.venv\Scripts\harnessforge.exe serve --port 8765` |
 
@@ -488,9 +489,11 @@ When your **OpenCode workspace** lives in one folder (e.g. `tba_opencode_workspa
 
 HarnessForge exposes a **FastMCP server** (`harnessforge-mcp` / `app.mcp.server`) so AI assistants inside **Claude Code**, **Antigravity**, or **OpenCode** can inspect catalogs, design custom architectures, reverse-compile directories, import multi-file skill bundles, manage MCP scopes and memory stores, deploy to workspaces, run benchmarks, evaluate deliverables, and request AI Advisor v2 diffs directly from chat.
 
+> **Standalone Semantic Retry Memory (`TaskOutcomeMemory`)**: `app.mcp.memory_mcp_server` (`task-outcome-mcp` / `harnessforge mcp memory-start`) provides a standalone 3-tool stdio MCP server (`record_outcome`, `recall_outcomes`, `prepare_retry_plan`) backed by SQLite float32 embeddings and OpenAI-compatible LM Studio (`http://localhost:1234/v1`) or Ollama (`http://localhost:11434/v1/`) APIs (supporting `reasoning_content` / `reasoning` fallback, descriptive `httpx` error translation, verbatim `ToolError` surfacing under `mcp>=2.0.0`, and Windows `pytest` stderr capture safety in `app.runner.agent_loop`). See **[`docs/TASK_OUTCOME_MEMORY.md`](TASK_OUTCOME_MEMORY.md)** and the `"timeout": 240000` templates in [`docs/examples/`](examples/).
+
 ### 9.1 Copyable `mcp.json` Configuration
 
-Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\harnessforge.exe mcp start` / `--transport sse --port 8766`):
+Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\harnessforge.exe mcp start` / `--transport sse --port 8766` / `--transport streamable-http --port 8766`):
 
 ```json
 {
@@ -498,7 +501,8 @@ Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\ha
     "harnessforge": {
       "command": "d:/Python_Projects/Harness Evaluation Tool/backend/.venv/Scripts/python.exe",
       "args": ["-m", "app.mcp.server"],
-      "cwd": "d:/Python_Projects/Harness Evaluation Tool/backend"
+      "cwd": "d:/Python_Projects/Harness Evaluation Tool/backend",
+      "timeout": 240000
     }
   }
 }
@@ -529,3 +533,40 @@ Add the following entry to your harness's `mcp.json` (or run `.\.venv\Scripts\ha
 | **Benchmark** | `run_benchmark_task` | Executes a benchmark task (`simulated_benchmark`, `headless`, or `interactive`) in an isolated sandbox. |
 | **Evaluate** | `evaluate_workspace_deliverables` | Evaluates a deployed workspace folder against a task's verifiers (or auto-synthesized checks) and returns the 4-layer scorecard. |
 | **Advise** | `get_advisor_recommendations` | Generates trace diagnoses (`critical`/`warning`/`optimization`) and a proposed v2 YAML diff for `run_id`. |
+
+### 9.3 Custom MCP Memory Stores (`MemoryStoreSpec`), Top-Level `timeout`, and Antigravity 64-Char Tool Name Limits
+
+1. **Inline Custom MCP Memory (`MemoryStoreSpec.mcp_server`)**:
+   - Any shared (`memory_stores`) or agent-private (`private_memory`) store with `backend: mcp` can embed its `mcp_server` inline (`MemoryStoreSpec` auto-syncs `mcp_server_id` from `mcp_server.id` when `mcp_server_id` is omitted, and you can select **Custom MCP Memory Server** (`mcp_custom`) in the Studio **Memory** panel).
+   - **YAML example** (using short `id: tom` for Antigravity compatibility and top-level `timeout: 240000` ms):
+     ```yaml
+     memory_stores:
+       - id: task_outcomes
+         name: Task Outcome Memory
+         backend: mcp
+         kind: episodic
+         lifetime: persistent
+         mcp_server:
+           id: tom
+           transport: stdio
+           command: "${WORKSPACE}/backend/.venv/Scripts/python.exe"
+           args: ["-m", "app.mcp.memory_mcp_server"]
+           cwd: "${WORKSPACE}/backend"
+           timeout: 240000
+           env:
+             LM_STUDIO_BASE_URL: "http://localhost:11434/v1/"
+             LM_STUDIO_EMBED_MODEL: "nomic-embed-text"
+             LM_STUDIO_MODEL: "gemma4:e4b"
+     ```
+   - **MCP tool (`upsert_blueprint_memory`)**: Pass `backend="mcp"`, `mcp_server_json={"id": "tom", "transport": "stdio", "command": "...", "args": ["-m", "app.mcp.memory_mcp_server"], "timeout": 240000, "env": {...}}`, and `agent_bindings_json={"coder": "read_write", "verifier": "read"}` (`mcp_server_id` auto-syncs from `mcp_server_json["id"]`).
+
+2. **First-Class Top-Level `timeout` (Milliseconds)**:
+   - `MCPServerSpec.timeout` (`Optional[int]`, `>= 1`, validated by `parse_optional_mcp_timeout`) sets the MCP client request timeout in milliseconds at the **top level** of the server object—never inside `env` or `environment`.
+   - Compilers emit top-level `"timeout"` across Claude Code (`.mcp.json`), Antigravity (`.agents/plugins/<id>/mcp_config.json`), OpenCode v1 (`opencode.json` `mcp`), and OpenCode v2 (`opencode.json` `mcp.servers`) for both local `stdio` and remote `sse`/`http` servers.
+   - `blueprint_to_yaml` compacts `timeout: None` cleanly out of YAML, `frontend/src/utils/mcpJson.ts` (`parseOptionalTimeoutMs`, `parseMcpServersPayload`, `toStandardMcpEntry`) preserves top-level `"timeout"` during Studio JSON import/export, and `directory_importer.py` round-trips `"timeout"` losslessly.
+
+3. **Antigravity 64-Character Qualified Tool-Name Guard (`check_antigravity_mcp_tool_name_limits`)**:
+   - Antigravity registers plugin-local MCP tools as `mcp_<plugin_id>_<server_id>_<tool_name>`, which must match `^[a-zA-Z0-9_-]{1,64}$`.
+   - `AntigravityAdapter.compile()` preserves IDs without silent renaming and runs `check_antigravity_mcp_tool_name_limits(arch_id, specs_to_emit)` **after** `skip_global_mcp_duplicates` filtering (skipping checks if all servers are globally deduplicated).
+   - It warns automatically when: (a) `mcp_<plugin_id>_<server_id>` contains invalid characters (such as `.`), (b) known servers (`harnessforge`, `tom`/`task-outcome-memory`, `playwright`, `memory-kg`, `code-graph`, `memory-obsidian-vault`) exceed 64 chars with their longest tool, (c) unknown/custom servers leave fewer than `24` characters for tool names, or (d) `timeout` is placed inside `env` while top-level `timeout` is `None`.
+   - **Remediation**: Shorten the MCP server ID (e.g., `"tom"` instead of `"task-outcome-memory"`, keeping `mcp_memory-augmented-sdlc-react-python_tom_prepare_retry_plan` at 61 chars), shorten the blueprint ID, or move the MCP entry into global `~/.gemini/config/mcp_config.json` (no plugin prefix).

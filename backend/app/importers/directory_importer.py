@@ -58,6 +58,7 @@ from app.schemas.blueprint import (
     VisualLayout,
     canonical_model_harness,
     is_opencode_harness,
+    parse_optional_mcp_timeout,
     resolve_effective_memory_path,
     resolve_memory_mcp_server_id,
     validate_safe_slug_id,
@@ -1419,6 +1420,7 @@ def _normalize_mcp_entry_from_dict(raw_id: str, cfg: Dict[str, Any]) -> MCPServe
         url=str(url_val).strip() if (transport != "stdio" and url_val) else None,
         headers=headers if transport != "stdio" else {},
         env=env,
+        timeout=parse_optional_mcp_timeout(cfg.get("timeout"), strict=False),
     )
 
 

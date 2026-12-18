@@ -1,0 +1,26 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "task-outcome-memory": {
+        "type": "local",
+        "command": [
+          "${WORKSPACE}/backend/.venv/bin/python",
+          "-m",
+          "app.mcp.memory_mcp_server"
+        ],
+        "enabled": true,
+        "timeout": 240000,
+        "environment": {
+          "LM_STUDIO_BASE_URL": "http://localhost:1234/v1",
+          "LM_STUDIO_EMBED_MODEL": "text-embedding-qwen3-embedding-0.6b",
+          "LM_STUDIO_MODEL": "deepseek/deepseek-r1-0528-qwen3-8b",
+          "LM_STUDIO_MAX_TOKENS": "768",
+          "LM_STUDIO_TIMEOUT_SEC": "180.0",
+          "TASK_OUTCOME_DB_PATH": "${WORKSPACE}/.harness-data/task_outcomes.db",
+          "TASK_OUTCOME_LOG_LEVEL": "INFO"
+        }
+      }
+    }
+  }
+}

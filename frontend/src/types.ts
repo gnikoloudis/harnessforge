@@ -217,6 +217,7 @@ export interface MCPServerSpec {
   url?: string | null;
   headers?: Record<string, string>;
   env: Record<string, string>;
+  timeout?: number | null;
 }
 
 export interface MCPCatalogItem extends MCPServerSpec {

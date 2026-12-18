@@ -471,7 +471,7 @@ export const USER_GUIDE_CHAPTERS: UserGuideChapter[] = [
             title: "Compilation & Runtime Enforcement Pipeline",
             language: "text",
             code: `Blueprint YAML (blueprints/*.yaml)
-   └─▶ Harness Compiler (claude_code | antigravity | opencode)
+   └─▶ Harness Compiler (claude_code | antigravity | opencode | opencode_v2)
          ├─▶ Native Agent Prompts, Skills, Commands & mcp.json
          └─▶ .harness-eval/hook_runner.py + topology_config.json
                └─▶ Isolated Git Sandbox (.harness-workspaces/run-*)
@@ -617,26 +617,27 @@ hooks:
         practicalBullets: [
           "Independent MCP (Purple Canvas Card): Best when multiple agents share one tool (like GitHub or CodeGraph). Wire purple edges or check boxes per agent.",
           "Embedded MCP (Private to Agent): Lives inside a specific agent's Inspector panel — keeps the canvas clean when only one specialist needs a private server.",
-          "One-Click Scope Conversion: Promote an Embedded MCP to Independent or move/clone an Independent MCP onto a single agent anytime.",
-          "Import MCP JSON: Paste any standard {\"mcpServers\": {...}} block; keep Auto-replace '/path/to/directory' with '${WORKSPACE}' checked for portable projects.",
+          "Custom MCP Memory Store (Single-Box Rose Node): Choose 'Custom MCP Memory Server' inside the Memory panel to embed an inline mcp_server (such as TaskOutcomeMemory with id: tom) directly inside a Memory Store.",
+          "Import MCP JSON & Request Timeout: Paste any standard {\"mcpServers\": {...}} block; keep Auto-replace '/path/to/directory' with '${WORKSPACE}' checked, and place optional top-level \"timeout\": 240000 (ms) at the server root for slow local LLM MCPs.",
         ],
         technicalSummary:
-          "Independent MCPs live in blueprint.mcp_servers[] with agent bindings in agent.mcp_servers[]; Embedded MCPs live in agent.embedded_mcp_servers[] and are compiled via resolve_compiled_mcp_registry.",
+          "Independent MCPs live in blueprint.mcp_servers[] with agent bindings in agent.mcp_servers[]; Embedded MCPs live in agent.embedded_mcp_servers[]; MemoryStoreSpec.mcp_server embeds inline MCPs directly inside memory stores via resolve_compiled_mcp_registry.",
         technicalBullets: [
-          "Supports stdio (command, args, cwd, env) as well as remote sse / http (url, headers, env) transports.",
-          "Placeholder '${WORKSPACE}' expands to the target workspace path during compile_architecture / export.",
-          "If two agents define embedded MCPs with the same raw ID, the compiler namespaces them cleanly (<agent_id>__<mcp_id>) in native mcp.json / opencode.json.",
+          "Supports stdio (command, args, cwd, env) and remote sse / http (url, headers, env) transports, plus optional top-level `timeout` (integer ms >= 1 validated via parse_optional_mcp_timeout).",
+          "Top-level `timeout` compiles cleanly across .mcp.json, Antigravity mcp_config.json, and OpenCode v1/v2 opencode.json, compacts None out of blueprint_to_yaml, and round-trips via frontend/src/utils/mcpJson.ts and directory_importer.py.",
+          "Placeholder '${WORKSPACE}' expands to the target workspace path during compile_architecture / export, and colliding embedded IDs namespace cleanly (<agent_id>__<mcp_id>).",
         ],
         codeSnippets: [
           {
             id: "arch-mcp-json",
-            title: "Standard mcpServers Import JSON with ${WORKSPACE}",
+            title: "Standard mcpServers Import JSON with ${WORKSPACE} & Top-Level timeout",
             language: "json",
             code: `{
   "mcpServers": {
     "codegraph": {
       "command": "npx",
-      "args": ["-y", "@cartographai/mcp-server-codegraph", "\${WORKSPACE}"]
+      "args": ["-y", "@cartographai/mcp-server-codegraph", "\${WORKSPACE}"],
+      "timeout": 240000
     }
   }
 }`,
@@ -726,7 +727,7 @@ memory_flows:
           "CompilationResult generates harness-specific file trees plus .harness-eval/ scripts; '1. Deploy & Link Docs' calls deploy_compiled_files(..., preserve_existing_memory) returning {files_written, preserved_memory_files, purged_memory_files} plus discover_and_inject_external_docs manifests, and '2. Evaluate Project' invokes POST /api/runs/evaluate-directory.",
         technicalBullets: [
           "Claude Code targets: CLAUDE.md, .claude/agents/*.md, .claude/skills/*/SKILL.md, .claude/commands/*.md, .claude/settings.local.json, .mcp.json.",
-          "Antigravity (AGY) targets: GEMINI.md, .agents/plugins/<arch_id>/plugin.json, rules/AGENTS.md, rules/MEMORY.md, agents/*.md, skills/*/SKILL.md (incl. /commands), hooks.json, mcp_config.json, and .harness-eval/.",
+          "Antigravity (AGY) targets: GEMINI.md, .agents/plugins/<arch_id>/plugin.json, rules/AGENTS.md, rules/MEMORY.md, agents/*.md, skills/*/SKILL.md (incl. /commands), hooks.json, mcp_config.json (omitting global ~/.gemini/config duplicates when skip_global_mcp_duplicates=True; post-dedup check_antigravity_mcp_tool_name_limits() warns on 64-char `mcp_<plugin>_<server>_<tool>` overflows, invalid `[a-zA-Z0-9_-]` chars, `< 24`-char unknown budgets, or misplaced `env.timeout` without silent renaming), and .harness-eval/.",
           "OpenCode v1 (`opencode`) targets: AGENTS.md, opencode.json (`agent`/`permission`/`mcp`), .opencode/agent/*.md, .opencode/skills/**, .opencode/command/*.md, .opencode/plugin/harness_eval_telemetry.ts (`HarnessForgeEvalPlugin`).",
           "OpenCode v2 (`opencode_v2`) targets: AGENTS.md, opencode.json (`default_agent`/`agents`/`permissions` using `shell`/`mcp.servers`), .opencode/agents/*.md, .opencode/skills/**, .opencode/commands/*.md, .opencode/plugins/harness_eval_telemetry.ts (`export default { id, setup(ctx) }`) — with scoped memory write/edit rules, narrowed read-only MCP tool allowlists, hardened shell allowlists, portable root cwd handling, and orphan root mcp.json cleanup.",
         ],
@@ -1064,14 +1065,15 @@ verifiers:
         practicalSummary:
           "Add this block to your Claude Code, Antigravity, or OpenCode MCP config so your AI assistant can design, inspect, deploy, and score HarnessForge blueprints conversationally.",
         practicalBullets: [
-          "Works over stdio (default) or SSE (`harnessforge mcp start --transport sse --port 8766`).",
-          "Replace the path below if your HarnessForge repository is in a different directory.",
+          "Works over stdio (default), sse, or streamable-http (`harnessforge mcp start --transport streamable-http --port 8766`).",
+          "For standalone semantic retry memory across attempts (`TaskOutcomeMemory`), run `harnessforge mcp memory-start` (or `task-outcome-mcp`).",
+          "Set optional top-level \"timeout\": 240000 (ms) at the server root for slow local LLM backends — never inside env.",
         ],
         technicalSummary:
-          "Entry point registered in pyproject.toml as `harnessforge-mcp = \"app.mcp.server:main\"` (or run via `harnessforge mcp start`).",
+          "Entry points registered in pyproject.toml: `harnessforge-mcp = \"app.mcp.server:main\"` (21 core tools) and `task-outcome-mcp = \"app.mcp.memory_mcp_server:main\"` (3 standalone retry-memory tools).",
         technicalBullets: [
           "Supports dual-mode local storage access directly against blueprints/*.yaml, tasks/*.yaml, and .harness-data/harnessforge.db.",
-          "Run `harnessforge mcp list` to inspect all catalog presets and host-detected MCP servers.",
+          "Run `harnessforge mcp list` to inspect all 13 built-in catalog presets and host-detected MCP servers (preserving optional `timeout` in ms).",
         ],
         codeSnippets: [
           {
@@ -1083,7 +1085,8 @@ verifiers:
     "harnessforge": {
       "command": "d:/Python_Projects/Harness Evaluation Tool/backend/.venv/Scripts/python.exe",
       "args": ["-m", "app.mcp.server"],
-      "cwd": "d:/Python_Projects/Harness Evaluation Tool/backend"
+      "cwd": "d:/Python_Projects/Harness Evaluation Tool/backend",
+      "timeout": 240000
     }
   }
 }`,
@@ -1105,7 +1108,7 @@ verifiers:
         technicalSummary:
           "Complete reference of all 21 `@mcp_server.tool()` endpoints in `backend/app/mcp/server.py`:",
         technicalBullets: [
-          "1. `list_mcp_catalog(workspace_dir='')` — Lists 13 built-in presets (including `memory-obsidian-vault` & `memory-obsidian-rest`) and host-detected MCP servers.",
+          "1. `list_mcp_catalog(workspace_dir='')` — Lists 13 built-in presets (including `memory-obsidian-vault` & `memory-obsidian-rest`) and host-detected MCP servers (including optional top-level `timeout` in ms).",
           "2. `list_architecture_patterns()` — Returns all 7 canonical patterns, trade-offs, and default_pattern_config.",
           "3. `list_blueprints_and_tasks()` — Summarizes saved blueprints (with MCP bindings) and benchmark tasks.",
           "4. `inspect_blueprint(blueprint_id)` — Returns full YAML, topology, roles, skills, commands, hooks, memory, and MCP summaries.",
@@ -1114,7 +1117,7 @@ verifiers:
           "7. `update_blueprint(blueprint_id, patch_spec, patch_yaml, merge_lists_by_id, ...)` — Deep-merges partial patches onto an existing blueprint.",
           "8. `delete_blueprint(blueprint_id)` — Deletes a saved blueprint YAML file.",
           "9. `validate_and_save_blueprint(...)` — Schema-validates YAML/spec, preserves/populates visual layout, returns authoring warnings (including memory grant contradictions and unknown command `agent` / `assigned_agents` references), and saves.",
-          "10. `upsert_blueprint_mcp_server(blueprint_id, mcp_id, scope, owner_agent_id, ...)` — Adds/updates an independent or embedded MCP server.",
+          "10. `upsert_blueprint_mcp_server(blueprint_id, mcp_id, scope, owner_agent_id, ...)` — Adds/updates an independent or embedded MCP server (accepting optional top-level `timeout` in integer ms with strict validation).",
           "11. `convert_blueprint_mcp_scope(blueprint_id, mcp_id, target_scope, agent_id, keep_shared_copy)` — Converts MCPs between embedded and independent scopes.",
           "12. `remove_blueprint_mcp_server(blueprint_id, mcp_id, scope, agent_id, detach_only)` — Removes or detaches an MCP server.",
           "13. `compile_and_deploy_system(blueprint_id, harness, target_workspace_dir, external_docs_dir, ..., skip_global_mcp_duplicates=True, preserve_existing_memory=True)` — Compiles & deploys native files for `claude_code`, `antigravity`, `opencode`, or `opencode_v2` + external docs manifests (reusing global Antigravity MCPs and preserving persistent memory files by default).",
@@ -1147,7 +1150,7 @@ verifiers:
           "`harnessforge import-dir <directory> [--harness auto|antigravity|claude_code|opencode|opencode_v2|generic] [--plugin <id>] [--id <slug>] [--name <title>] [--dry-run] [--overwrite] [--redact/--no-redact] [--link-skills/--no-link-skills]` — Reverse-compile an existing directory into a blueprint YAML.",
           "`harnessforge run <arch_id> <task_id> --harness <...> [--mode simulated_benchmark|headless|interactive] [--advisor/--no-advisor]` — Execute & grade in sandbox.",
           "`harnessforge evaluate-dir <project_dir> [--task <task_id>]` — Score a deployed folder and generate AI Advisor diagnoses.",
-          "`harnessforge mcp start [--transport stdio|sse] [--port 8766]` / `harnessforge mcp list` — Start FastMCP server or list MCP catalog.",
+          "`harnessforge mcp start [--transport stdio|sse|streamable-http] [--port 8766]` / `harnessforge mcp memory-start` (`task-outcome-mcp`) / `harnessforge mcp list` — Start core 21-tool FastMCP server, start standalone 3-tool TaskOutcomeMemory stdio server, or list MCP catalog.",
         ],
         codeSnippets: [
           {
@@ -1170,6 +1173,50 @@ verifiers:
 
 # Evaluate deliverables inside an already-deployed project directory
 .\\.venv\\Scripts\\harnessforge.exe evaluate-dir "D:\\MyProject" --task tba-focusflow-todo-app`,
+          },
+        ],
+      },
+      {
+        id: "task-outcome-memory",
+        title: "Standalone TaskOutcomeMemory MCP Server & Custom MCP MemoryStoreSpec",
+        practicalSummary:
+          "Pair HarnessForge with the optional 3-tool TaskOutcomeMemory server (`task-outcome-mcp`) so agents record past outcomes in SQLite and synthesize cleaner retry plans from LM Studio or Ollama before retrying failed steps.",
+        practicalBullets: [
+          "3 Standalone Retry-Memory Tools: `record_outcome` (save attempt + embedding), `recall_outcomes` (semantic similarity search with status/harness/metadata filters), and `prepare_retry_plan` (synthesize actionable retry advice).",
+          "LM Studio & Ollama Compatible: Works out of the box with both LM Studio (`http://localhost:1234/v1`) and local Ollama (`http://localhost:11434/v1/`), stripping `<think>` reasoning tags automatically.",
+          "Wire Inside Any Blueprint: In Tab 1 -> Memory -> + New Store, choose 'Custom MCP Memory Server' (`mcp_custom`), set server ID to short `tom` for Antigravity compatibility, and configure top-level `timeout: 240000` (ms).",
+        ],
+        technicalSummary:
+          "Standalone `MCPServer(\"TaskOutcomeMemory\")` in `backend/app/mcp/memory_mcp_server.py` paired with `app.runner.agent_loop` (`run_agent_loop`, `run_agent_loop_with_session`), zero extra runtime dependencies beyond `httpx` and `mcp>=2.0.0`.",
+        technicalBullets: [
+          "`extract_and_clean_llm_message()` checks `content` first (`used_reasoning_fallback=False`), then falls back across `(\"reasoning_content\", \"reasoning\")` (`used_reasoning_fallback=True`) for LM Studio and Ollama reasoning models.",
+          "`LMStudioClient._post_json()` translates `httpx.HTTPStatusError` (<=500-char snippet + `reason_phrase` fallback), `httpx.TimeoutException`, `httpx.RequestError`, and JSON errors into descriptive `RuntimeError`s.",
+          "`_run_tool_json()` translates errors into `TaskOutcomeValidationError` / `TaskOutcomeToolError` (`ToolError` subclasses) for verbatim MCP client surfacing under `mcp>=2.0.0`, while `_resolve_errlog()` falls back `sys.stderr -> sys.__stderr__ -> subprocess.DEVNULL` for Windows pytest `stdio_client` capture.",
+          "Start via `harnessforge mcp memory-start`, `task-outcome-mcp`, or `python -m app.mcp.memory_mcp_server`; see `docs/TASK_OUTCOME_MEMORY.md` and `docs/examples/` (Antigravity Ollama + OpenCode v1/v2 LM Studio presets).",
+        ],
+        codeSnippets: [
+          {
+            id: "tom-memory-store-yaml",
+            title: "Custom MCP MemoryStoreSpec YAML (id: tom, Top-Level timeout: 240000)",
+            language: "yaml",
+            code: `memory_stores:
+  - id: task_outcomes
+    name: Task Outcome Memory
+    backend: mcp
+    kind: episodic
+    lifetime: persistent
+    mcp_server:
+      id: tom
+      transport: stdio
+      command: "\${WORKSPACE}/backend/.venv/Scripts/python.exe"
+      args: ["-m", "app.mcp.memory_mcp_server"]
+      cwd: "\${WORKSPACE}/backend"
+      timeout: 240000
+      env:
+        LM_STUDIO_BASE_URL: "http://localhost:11434/v1/"
+        LM_STUDIO_EMBED_MODEL: "nomic-embed-text"
+        LM_STUDIO_MODEL: "gemma4:e4b"
+        TASK_OUTCOME_DB_PATH: "\${WORKSPACE}/.harness-data/task_outcomes.db"`,
           },
         ],
       },
@@ -1196,11 +1243,14 @@ verifiers:
           "Out-of-Order Edges or Hook Blocks: Check Workflow Handoff Edges (#1, #2, #3...) in the Inspector and verify whether a PreToolUse hook blocked a read-only agent from writing files.",
           "Stale Runs & Sandbox Cleanup: Click 'Clear Stale' in Tab 3 Execution History to purge interrupted runs and orphan sandboxes without losing valid evaluations.",
           "Backend Connection (Port 8765 / Frontend 5173): Verify the backend terminal is running `harnessforge serve` and `http://127.0.0.1:8765/api/health` returns `{\"status\":\"ok\"}`.",
+          "Antigravity MCP Tool-Name 64-Char Limit ('not enabled' / 'parameters: null'): Antigravity joins plugin + server + tool (`mcp_<blueprint_id>_<server_id>_<tool>` <= 64 chars). Shorten long server IDs (e.g. use `tom` instead of `task-outcome-memory`) or blueprint IDs, or move the MCP into global `~/.gemini/config/mcp_config.json` (which has no plugin prefix).",
+          "Slow Local LLM MCP Timeouts: Set top-level \"timeout\": 240000 (integer ms) on the MCP server object rather than placing `timeout` inside `env`.",
           "Unresolved role_id Quick-Fix: Open Tab 1 -> Roles panel; click 'Create Role' on the amber warning banner to scaffold the missing Role definition, or 'Unlink' to clear it.",
         ],
         technicalSummary:
-          "Environment variable overrides, storage reset paths, and validator diagnostics.",
+          "Environment variable overrides, storage reset paths, Antigravity MCP limits, and validator diagnostics.",
         technicalBullets: [
+          "Antigravity 64-char guard: `check_antigravity_mcp_tool_name_limits(arch_id, specs_to_emit)` runs post-dedup without silent renaming, verifying `^[a-zA-Z0-9_-]+$`, known longest-tool lengths + `24`-char minimum budget for custom servers, and misplaced `env.timeout` keys.",
           "Custom CLI paths: Set `$env:CLAUDE_BINARY`, `$env:OPENCODE_BINARY`, or `$env:AGY_BINARY` before launching `harnessforge serve`.",
           "Reset run history cleanly: Remove `.harness-data/harnessforge.db` and `.harness-workspaces/` while keeping `blueprints/*.yaml` and `tasks/*.yaml` untouched.",
           "Validate YAML & warnings programmatically via MCP `validate_and_save_blueprint` or `inspect_blueprint`.",
@@ -1403,9 +1453,9 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     term: "MCP Server",
     category: "MCP & Harness",
     practicalDefinition:
-      "A Model Context Protocol plug-in that connects AI specialists to tools like CodeGraph, GitHub, Figma, or databases (or exposes HarnessForge itself).",
+      "A Model Context Protocol plug-in that connects AI specialists to tools like CodeGraph, GitHub, Figma, or databases (supporting top-level `timeout` in ms for slow local servers, or exposing HarnessForge itself).",
     technicalDefinition:
-      "External `stdio`, `sse`, or `http` tool server; HarnessForge also exposes 21 authoring, reverse-compilation, skill-bundle import, memory & evaluation tools via `harnessforge-mcp`.",
+      "External `stdio`, `sse`, or `http` tool server (`MCPServerSpec` with optional top-level `timeout` in ms >= 1, checked against Antigravity's 64-char `mcp_<plugin>_<server>_<tool>` limit by `check_antigravity_mcp_tool_name_limits`); HarnessForge also exposes 21 core tools via `harnessforge-mcp` and 3 retry-memory tools via `task-outcome-mcp`.",
   },
   {
     term: "Model Tier",
@@ -1478,6 +1528,14 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
       "A decentralized peer-to-peer team communicating directly and via a shared blackboard with loop limits.",
     technicalDefinition:
       "Canonical pattern `swarm-p2p` featuring `.harness-eval/blackboard.md`, `max_peer_handoffs`, `deadlock_guard`, and ABAB oscillation detection.",
+  },
+  {
+    term: "TaskOutcomeMemory",
+    category: "MCP & Harness",
+    practicalDefinition:
+      "HarnessForge's optional standalone 3-tool semantic retry-memory server (`task-outcome-mcp` / short ID `tom`) that stores task outcomes in SQLite and prepares cleaner retry plans from LM Studio or Ollama before an agent retries.",
+    technicalDefinition:
+      "Standalone `MCPServer(\"TaskOutcomeMemory\")` (`backend/app/mcp/memory_mcp_server.py`) exposing `record_outcome`, `recall_outcomes`, and `prepare_retry_plan` paired with `app.runner.agent_loop` (`run_agent_loop`, `_resolve_errlog`, `LMStudioClient._post_json`, `extract_and_clean_llm_message` `content` -> `(\"reasoning_content\", \"reasoning\")` fallback, and `ToolError` subclasses via `_run_tool_json`).",
   },
   {
     term: "TopologyViolation",

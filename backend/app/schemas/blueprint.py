@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -154,6 +155,45 @@ class ExecutionBudgets(SanitizedBaseModel):
     context_compaction_threshold_pct: int = Field(default=80, ge=20, le=99)
 
 
+def parse_optional_mcp_timeout(value: Any, *, strict: bool = False) -> Optional[int]:
+    """Parse an optional MCP request timeout in milliseconds (>= 1), rejecting bool/non-integer/<=0."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        if strict:
+            raise ValueError("MCP timeout must be a positive integer (milliseconds), not bool.")
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not re.match(r"^[+-]?\d+$", cleaned):
+            if strict:
+                raise ValueError(f"MCP timeout must be a positive integer (milliseconds), got {value!r}.")
+            return None
+        parsed = int(cleaned)
+    elif isinstance(value, float):
+        if not (math.isfinite(value) and value.is_integer()):
+            if strict:
+                raise ValueError(f"MCP timeout must be a positive integer (milliseconds), got {value!r}.")
+            return None
+        parsed = int(value)
+    elif isinstance(value, int):
+        parsed = value
+    else:
+        if strict:
+            raise ValueError(
+                f"MCP timeout must be a positive integer (milliseconds), got {type(value).__name__}."
+            )
+        return None
+
+    if parsed < 1:
+        if strict:
+            raise ValueError("MCP timeout must be >= 1 millisecond.")
+        return None
+    return parsed
+
+
 class MCPServerSpec(SanitizedBaseModel):
     id: str = Field(..., description="MCP server name")
     description: str = Field(default="", description="What tools or external systems this MCP server exposes")
@@ -164,6 +204,16 @@ class MCPServerSpec(SanitizedBaseModel):
     url: Optional[str] = Field(default=None, description="Endpoint URL for sse/http MCP server")
     headers: Dict[str, str] = Field(default_factory=dict, description="Optional HTTP headers for sse/http MCP server")
     env: Dict[str, str] = Field(default_factory=dict)
+    timeout: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Optional MCP request timeout in milliseconds (e.g. 240000 for slow local LLM servers)",
+    )
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _validate_timeout(cls, v: Any) -> Optional[int]:
+        return parse_optional_mcp_timeout(v, strict=True)
 
 
 def _dedup_and_validate_embedded_mcps(servers: List[MCPServerSpec]) -> List[MCPServerSpec]:
@@ -1144,7 +1194,7 @@ class AgentArchitecture(SanitizedBaseModel):
                 else {}
             )
 
-            return {
+            entry: Dict[str, Any] = {
                 "id": raw_id,
                 "description": str(cfg.get("description") or "").strip(),
                 "transport": transport,
@@ -1155,6 +1205,9 @@ class AgentArchitecture(SanitizedBaseModel):
                 "headers": headers if transport != "stdio" else {},
                 "env": env,
             }
+            if "timeout" in cfg:
+                entry["timeout"] = cfg["timeout"]
+            return entry
 
         def _extract_inline_entries(item: Dict[str, Any]) -> List[Dict[str, Any]]:
             if isinstance(item.get("mcpServers"), dict):

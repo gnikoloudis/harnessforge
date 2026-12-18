@@ -1976,6 +1976,8 @@ class OpenCodeAdapter(HarnessAdapter):
                             k: resolve_mcp_placeholder(v, workspace_dir)
                             for k, v in srv.headers.items()
                         }
+                    if srv.timeout is not None:
+                        oc_remote_entry["timeout"] = srv.timeout
                     mcp_map[srv.id] = oc_remote_entry
                 else:
                     resolved_command = resolve_mcp_command(srv.command, workspace_dir)
@@ -1993,6 +1995,8 @@ class OpenCodeAdapter(HarnessAdapter):
                     }
                     if srv.env:
                         oc_mcp_entry["environment"] = resolve_mcp_env(srv.env, workspace_dir)
+                    if srv.timeout is not None:
+                        oc_mcp_entry["timeout"] = srv.timeout
                     if effective_cwd:
                         opencode_notes.append(
                             f"OpenCode local MCP `{srv.id}` uses shell-wrapped command emulation for cwd={effective_cwd}"

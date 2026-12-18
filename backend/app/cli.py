@@ -350,6 +350,14 @@ def cmd_mcp_start(
         mcp_server.run(transport="stdio")
 
 
+@mcp_app.command("memory-start")
+def cmd_mcp_memory_start() -> None:
+    """Start the standalone TaskOutcomeMemory MCP server over stdio."""
+    from app.mcp.memory_mcp_server import main as memory_mcp_main
+
+    memory_mcp_main()
+
+
 @mcp_app.command("list")
 def cmd_mcp_list() -> None:
     """List available MCP presets and host-detected servers."""
